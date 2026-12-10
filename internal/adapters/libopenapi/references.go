@@ -75,6 +75,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 			if err != nil {
 				return err
 			}
+			s.recordPointerTarget(source, pointer)
 			node.Value = "#" + pointer
 			if ref.SchemaIdBase != "" {
 				// The pointer is relative to the file, including when $id changes the base.
@@ -85,6 +86,13 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 					node.Value += "#" + pointer
 				}
 			}
+		} else {
+			if s.anchors && ref.SchemaIdBase != "" {
+				if resource := probe.GetSchemaById(ref.SchemaIdBase); resource != nil {
+					fragment = schemaResourcePointer(resource.DefinitionPath, role, fragment)
+				}
+			}
+			s.recordPointerTarget(source, fragment)
 		}
 		return nil
 	}
@@ -118,12 +126,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 					return err
 				}
 			} else {
-				pointer := strings.TrimPrefix(resource.DefinitionPath, "#")
-				if role == namedEntries {
-					pointer = strings.TrimPrefix(pointer, "/properties")
-				}
-				pointer = strings.ReplaceAll(pointer, "/"+pointerProbePrefix, "/")
-				fragment = (&url.URL{Fragment: pointer}).EscapedFragment() + fragment
+				fragment = schemaResourcePointer(resource.DefinitionPath, role, fragment)
 			}
 			path, plainName = source, false
 		}
@@ -146,6 +149,15 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 	return nil
 }
 
+func schemaResourcePointer(definition string, role fieldRole, fragment string) string {
+	pointer := strings.TrimPrefix(definition, "#")
+	if role == namedEntries {
+		pointer = strings.TrimPrefix(pointer, "/properties")
+	}
+	pointer = strings.ReplaceAll(pointer, "/"+pointerProbePrefix, "/")
+	return (&url.URL{Fragment: pointer}).EscapedFragment() + fragment
+}
+
 type referenceTargets map[string]referenceTargets
 
 func (s *sourceReader) recordPointerTarget(path, fragment string) {
@@ -162,6 +174,9 @@ func (s *sourceReader) recordPointerTarget(path, fragment string) {
 		key := escapes.Replace(segment)
 		if target[key] == nil {
 			target[key] = make(referenceTargets)
+			if s.files[path] != nil || s.parsed[path] != nil {
+				s.retry = true
+			}
 		}
 		target = target[key]
 	}

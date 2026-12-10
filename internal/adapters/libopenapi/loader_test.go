@@ -299,6 +299,87 @@ properties:
 	}
 }
 
+func TestLoaderCapturesDependenciesOfLaterPointerTargets(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "root.yaml", responseContract(version, "catalog.yaml#/First")+`  /second:
+    get:
+      responses:
+        '200': {$ref: second.yaml}
+`)
+			writeFile(t, dir, "catalog.yaml", `First:
+  description: OK
+Folder:
+  example:
+    properties:
+      member: {$ref: leaf.yaml}
+`)
+			writeFile(t, dir, "second.yaml", `description: OK
+content:
+  application/json:
+    schema: {$ref: 'catalog.yaml#/Folder/example'}
+`)
+			leaf := filepath.Join(dir, "leaf.yaml")
+			_, err := (libopenapi.Loader{}).Load(root)
+			var loadError *contract.LoadError
+			if !errors.As(err, &loadError) || !slices.Equal(loadError.MissingPaths, []string{leaf}) {
+				t.Errorf("expected typed error for missing leaf, got %#v (%v)", loadError, err)
+			}
+			want := "type: string\n"
+			writeFile(t, dir, "leaf.yaml", want)
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := c.Sources().Bytes(leaf); !ok || string(got) != want {
+				t.Fatalf("captured leaf = %q, present = %t", got, ok)
+			}
+		})
+	}
+}
+
+func TestLoaderCapturesDependenciesOfSameDocumentPointerTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, rootRef, rootSuffix, external string
+	}{
+		{"root", "#/components/responses/Member", `components:
+  responses:
+    Member:
+      description: OK
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Folder/example'}
+  schemas:
+    Folder:
+      example:
+        properties:
+          member: {$ref: leaf.yaml}
+`, ""},
+		{"external", "response.yaml#/Member", "", responseFile("#/Folder/example") + `Folder:
+  example:
+    properties:
+      member: {$ref: leaf.yaml}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", tc.rootRef)+tc.rootSuffix)
+			if tc.external != "" {
+				writeFile(t, dir, "response.yaml", tc.external)
+			}
+			leaf := writeFile(t, dir, "leaf.yaml", "type: string\n")
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Sources().Bytes(leaf); !ok {
+				t.Fatalf("expected captured leaf, got %v", c.Sources().Paths())
+			}
+		})
+	}
+}
+
 func TestLoaderResolvesLocalSchemaAnchors(t *testing.T) {
 	for _, tc := range []struct {
 		name, reference, schema string

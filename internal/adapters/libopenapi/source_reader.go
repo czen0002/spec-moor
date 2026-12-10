@@ -26,8 +26,10 @@ type sourceReader struct {
 	rolodex *index.Rolodex
 
 	mu         sync.Mutex
+	reads      map[string]sourceRead
 	references map[string]string
 	targets    map[string]referenceTargets
+	retry      bool
 	files      map[string]*capturedFile
 	parsed     map[string]*capturedFile
 	readErrors map[string]error
@@ -40,11 +42,12 @@ var (
 	_ index.RolodexFSWithContext = (*sourceReader)(nil)
 )
 
-func newSourceReader(root string) *sourceReader {
+func newSourceReader(root string, reads map[string]sourceRead, targets map[string]referenceTargets) *sourceReader {
 	return &sourceReader{
 		base:       filepath.Dir(root),
+		reads:      reads,
 		references: make(map[string]string),
-		targets:    make(map[string]referenceTargets),
+		targets:    targets,
 		files:      make(map[string]*capturedFile),
 		parsed:     make(map[string]*capturedFile),
 		readErrors: make(map[string]error),
@@ -80,14 +83,7 @@ func (s *sourceReader) OpenWithContext(ctx context.Context, name string) (fs.Fil
 		idx.BuildIndex()
 		file.idx.Store(idx)
 		s.rolodex.AddIndex(idx)
-		// The vendor's normal walk skips these explicitly referenced example-named entries.
-		var unresolved []error
-		for _, ref := range file.pointerReferences {
-			if idx.FindComponent(ctx, ref) == nil {
-				unresolved = append(unresolved, fmt.Errorf("reference %q not found from %q", ref, file.path))
-			}
-		}
-		if err := errors.Join(unresolved...); err != nil {
+		if err := file.resolvePointerReferences(ctx, idx); err != nil {
 			s.mu.Lock()
 			s.readErrors[file.path] = err
 			s.mu.Unlock()
@@ -131,10 +127,10 @@ func (s *sourceReader) parse(path string) (*capturedFile, error) {
 	if file := s.parsed[path]; file != nil {
 		return file, nil
 	}
-	data, info, err := readSource(path)
-	file := &capturedFile{path: path, data: data, FileInfo: info, node: new(yaml.Node)}
+	file, err := s.read(path)
 	if err == nil {
-		err = yaml.Unmarshal(data, file.node)
+		file.node = new(yaml.Node)
+		err = yaml.Unmarshal(file.data, file.node)
 		if err != nil {
 			err = fmt.Errorf("parse referenced file %q: %w", path, err)
 		} else {
@@ -175,6 +171,24 @@ func (s *sourceReader) errors() error {
 	return errors.Join(errs...)
 }
 
+type sourceRead struct {
+	data []byte
+	info fs.FileInfo
+	err  error
+}
+
+func (s *sourceReader) read(path string) (*capturedFile, error) {
+	read, ok := s.reads[path]
+	if !ok {
+		read.data, read.info, read.err = readSource(path)
+		s.reads[path] = read
+	}
+	if read.err != nil {
+		return nil, read.err
+	}
+	return &capturedFile{path: path, data: read.data, FileInfo: read.info}, nil
+}
+
 func readSource(path string) ([]byte, fs.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -208,6 +222,17 @@ type capturedFile struct {
 	rootSchemaBase    string
 	pointerReferences []string
 	idx               atomic.Pointer[index.SpecIndex]
+}
+
+func (f *capturedFile) resolvePointerReferences(ctx context.Context, idx *index.SpecIndex) error {
+	// The vendor's normal walk skips these explicitly referenced example-named entries.
+	var unresolved []error
+	for _, ref := range f.pointerReferences {
+		if idx.FindComponent(ctx, ref) == nil {
+			unresolved = append(unresolved, fmt.Errorf("reference %q not found from %q", ref, f.path))
+		}
+	}
+	return errors.Join(unresolved...)
 }
 
 func (f *capturedFile) GetContent() string { return string(f.data) }

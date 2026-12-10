@@ -2,6 +2,7 @@
 package libopenapi
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -24,21 +25,30 @@ func (Loader) Load(path string) (*contract.Contract, error) {
 	if err != nil {
 		return nil, &contract.LoadError{Path: path, Err: err}
 	}
-	sources := newSourceReader(root)
-	c, err := load(root, sources)
-	if err != nil {
-		return nil, &contract.LoadError{Path: root, MissingPaths: sources.missingPaths(), Err: err}
+	reads := make(map[string]sourceRead)
+	targets := make(map[string]referenceTargets)
+	for {
+		sources := newSourceReader(root, reads, targets)
+		c, err := load(root, sources)
+		// A newly discovered target can change how an earlier source is probed.
+		// Rebuild its parser state from the same captured input bytes.
+		if sources.retry {
+			continue
+		}
+		if err != nil {
+			return nil, &contract.LoadError{Path: root, MissingPaths: sources.missingPaths(), Err: err}
+		}
+		return c, nil
 	}
-	return c, nil
 }
 
 func load(root string, sources *sourceReader) (*contract.Contract, error) {
-	data, info, err := readSource(root)
+	rootFile, err := sources.read(root)
 	if err != nil {
 		sources.readErrors[root] = err
 		return nil, err
 	}
-	sources.files[root] = &capturedFile{data: data, FileInfo: info, path: root}
+	sources.files[root] = rootFile
 	config := datamodel.NewDocumentConfiguration()
 	config.SpecFilePath = indexPath(root)
 	config.BasePath = sources.base
@@ -49,7 +59,7 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	config.ExtractRefsSequentially = true
 	config.Logger = slog.New(slog.DiscardHandler)
 
-	doc, err := parser.NewDocumentWithConfiguration(data, config)
+	doc, err := parser.NewDocumentWithConfiguration(rootFile.data, config)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +69,6 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	}
 	rootNode := doc.GetSpecInfo().RootNode
 	sources.anchors = strings.HasPrefix(doc.GetVersion(), "3.1.")
-	rootFile := sources.files[root]
 	rootFile.node = rootNode
 	if err := sources.prepare(rootFile); err != nil {
 		return nil, err
@@ -67,7 +76,18 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	if err := sources.normalizeReferences(rootFile); err != nil {
 		return nil, err
 	}
+	if sources.retry {
+		return nil, nil
+	}
 	model, err := doc.BuildV3Model()
+	if rolodex := doc.GetRolodex(); rolodex != nil && rolodex.GetRootIndex() != nil {
+		if refErr := rootFile.resolvePointerReferences(context.Background(), rolodex.GetRootIndex()); refErr != nil {
+			sources.readErrors[root] = refErr
+		}
+	}
+	if sources.retry {
+		return nil, nil
+	}
 	sources.restoreLiteralKeys()
 	if readErr := sources.errors(); readErr != nil {
 		return nil, readErr
