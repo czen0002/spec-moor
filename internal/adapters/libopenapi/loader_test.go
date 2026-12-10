@@ -151,6 +151,22 @@ func TestLoaderPreservesLiteralExampleReferences(t *testing.T) {
 	}
 }
 
+func TestLoaderPreservesLiteralContractExtensions(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "responses.yaml#/Member")+
+		"x-instance: {$ref: missing.yaml}\n")
+	writeFile(t, dir, "responses.yaml", responseFile("schema.yaml"))
+	writeFile(t, dir, "schema.yaml", "properties: {x-member: {$ref: member.yaml}}\n")
+	member := writeFile(t, dir, "member.yaml", "type: string\n")
+	c, err := (libopenapi.Loader{}).Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Sources().Bytes(member); !ok {
+		t.Fatalf("expected x-member's dependency, got %v", c.Sources().Paths())
+	}
+}
+
 func TestLoaderPreservesLiteralSchemaReferences(t *testing.T) {
 	for _, version := range []string{"3.0.3", "3.1.0"} {
 		t.Run(version, func(t *testing.T) {
@@ -203,6 +219,45 @@ func TestLoaderResolvesExternalSchemaNamedDefault(t *testing.T) {
 	}
 }
 
+func TestLoaderCapturesDependenciesOfKeywordNamedEntries(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		for _, tc := range []struct {
+			name, rootRef, contents, bridge string
+		}{
+			{"same file", "schema.yaml#/Member", responseFile("#/default") + "default: {$ref: leaf.yaml}\n", ""},
+			{"other file", "schema.yaml#/Member", responseFile("bridge.yaml") + "default: {$ref: leaf.yaml}\n", "$ref: 'schema.yaml#/default'\n"},
+			{"example", "response.yaml#/Member", "example: {properties: {member: {$ref: leaf.yaml}}}\n", ""},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				root := writeFile(t, dir, "root.yaml", responseContract(version, tc.rootRef))
+				writeFile(t, dir, "schema.yaml", tc.contents)
+				if tc.name == "example" {
+					writeFile(t, dir, "response.yaml", responseFile("schema.yaml#/example"))
+				}
+				if tc.bridge != "" {
+					writeFile(t, dir, "bridge.yaml", tc.bridge)
+				}
+				leaf := filepath.Join(dir, "leaf.yaml")
+				_, err := (libopenapi.Loader{}).Load(root)
+				var loadError *contract.LoadError
+				if !errors.As(err, &loadError) || !slices.Equal(loadError.MissingPaths, []string{leaf}) {
+					t.Errorf("expected typed error for missing leaf, got %#v (%v)", loadError, err)
+				}
+				want := "type: string\n"
+				writeFile(t, dir, "leaf.yaml", want)
+				c, err := (libopenapi.Loader{}).Load(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, ok := c.Sources().Bytes(leaf); !ok || string(got) != want {
+					t.Fatalf("captured leaf = %q, present = %t", got, ok)
+				}
+			})
+		}
+	}
+}
+
 func TestLoaderResolvesLocalSchemaAnchors(t *testing.T) {
 	for _, tc := range []struct {
 		name, reference, schema string
@@ -250,6 +305,25 @@ func TestLoaderReportsOnlyMissingSchemaAnchorFile(t *testing.T) {
 	}
 }
 
+func TestLoaderReportsMissingFilesAlongsideMissingSchemaAnchor(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "missing-response.yaml#/Member")+`components:
+  schemas:
+    A: {$ref: missing-schema.yaml}
+    B: {$ref: 'missing-anchor.json#item'}
+`)
+	_, err := (libopenapi.Loader{}).Load(root)
+	var loadError *contract.LoadError
+	want := []string{
+		filepath.Join(dir, "missing-anchor.json"),
+		filepath.Join(dir, "missing-response.yaml"),
+		filepath.Join(dir, "missing-schema.yaml"),
+	}
+	if !errors.As(err, &loadError) || !slices.Equal(loadError.MissingPaths, want) {
+		t.Fatalf("expected all missing dependency files, got %#v (%v)", loadError, err)
+	}
+}
+
 func TestLoaderResolvesAnchorsWithinSchemaIDs(t *testing.T) {
 	dir := t.TempDir()
 	root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", "responses.yaml#/Member"))
@@ -278,6 +352,32 @@ $defs:
 	}
 	if paths := c.Sources().Paths(); !slices.Contains(paths, first) || !slices.Contains(paths, second) {
 		t.Fatalf("anchors did not resolve within both schema IDs: %v", paths)
+	}
+}
+
+func TestLoaderResolvesEmbeddedSchemaIDs(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "response.yaml#/Member"))
+	writeFile(t, dir, "response.yaml", responseFile("schema.yaml"))
+	writeFile(t, dir, "schema.yaml", `$id: schema.yaml
+type: object
+$defs:
+  embedded:
+    $id: embedded.yaml
+    $defs:
+      Item: {$ref: item.yaml}
+    properties:
+      nested: {$ref: '#/$defs/Item'}
+properties:
+  value: {$ref: 'embedded.yaml#/$defs/Item'}
+`)
+	item := writeFile(t, dir, "item.yaml", "type: string\n")
+	c, err := (libopenapi.Loader{}).Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Sources().Bytes(item); !ok || len(c.Sources().Paths()) != 4 {
+		t.Fatalf("expected embedded schema's physical dependencies, got %v", c.Sources().Paths())
 	}
 }
 

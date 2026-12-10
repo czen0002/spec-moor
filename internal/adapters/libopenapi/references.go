@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"path/filepath"
@@ -27,7 +28,15 @@ func (s *sourceReader) prepare(file *capturedFile) error {
 }
 
 func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
-	s.maskLiteralKeys(node.Content[0], objectFields, s.targets[path])
+	targets := s.targets[path]
+	role := objectFields
+	var seenPath []string
+	if externalEntryMap(node.Content[0], targets) {
+		role = namedEntries
+		// Give the extractor a name slot for entries called "example" or "examples".
+		seenPath = []string{"properties"}
+	}
+	s.maskLiteralKeys(node.Content[0], role, targets)
 	// Reuse the parser's reference walk without supplying any filesystem to the probe.
 	config := index.CreateClosedAPIIndexConfig()
 	config.SpecAbsolutePath = path
@@ -35,19 +44,19 @@ func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
 	config.Logger = slog.New(slog.DiscardHandler)
 	probe := index.NewSpecIndexWithConfig(nil, config)
 	defer probe.Release()
-	probe.ExtractRefs(context.Background(), node.Content[0], node, nil, 0, false, "")
+	probe.ExtractRefs(context.Background(), node.Content[0], node, seenPath, 0, false, "")
 	if err := errors.Join(probe.GetReferenceIndexErrors()...); err != nil {
 		return err
 	}
 	for _, ref := range probe.GetRawReferencesSequenced() {
-		if err := s.normalizeReference(path, ref); err != nil {
+		if err := s.normalizeReference(path, ref, role, probe); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *sourceReader) normalizeReference(source string, ref *index.Reference) error {
+func (s *sourceReader) normalizeReference(source string, ref *index.Reference, role fieldRole, probe *index.SpecIndex) error {
 	if ref.RawRef == "" {
 		return nil
 	}
@@ -94,9 +103,28 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference) e
 		path = filepath.Join(filepath.Dir(source), path)
 	}
 	path = filepath.Clean(path)
+	if s.anchors && !plainName {
+		id := (&url.URL{Path: filepath.ToSlash(path)}).String()
+		if resource := probe.GetSchemaById(id); resource != nil {
+			pointer := strings.TrimPrefix(resource.DefinitionPath, "#")
+			if role == namedEntries {
+				pointer = strings.TrimPrefix(pointer, "/properties")
+			}
+			// An embedded resource shares the source file even when its $id looks like a filename.
+			node.Value = indexPath(source)
+			s.references[node.Value] = source
+			pointer = (&url.URL{Fragment: pointer}).EscapedFragment() + fragment
+			if pointer != "" {
+				node.Value += "#" + pointer
+			}
+			return nil
+		}
+	}
 	if plainName {
-		fragment, err = s.localSchemaAnchor(path, "", anchor)
-		if err != nil {
+		pointer, err := s.localSchemaAnchor(path, "", anchor)
+		if err == nil {
+			fragment = pointer
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
