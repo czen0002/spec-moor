@@ -99,10 +99,15 @@ func TestLoadServiceRejectsInvalidConfiguration(t *testing.T) {
 		yaml string
 	}{
 		{"version", "version: 2\ncontract: ../contract.yaml\n"},
+		{"fractional version", "version: 1.9\ncontract: ../contract.yaml\n"},
 		{"missing Contract", "version: 1\n"},
 		{"port", "version: 1\ncontract: ../contract.yaml\nserver: {port: 65536}\n"},
+		{"fractional port", "version: 1\ncontract: ../contract.yaml\nserver: {port: 65535.9}\n"},
 		{"history limit", "version: 1\ncontract: ../contract.yaml\nhistory: {maxEntries: 0}\n"},
+		{"fractional history limit", "version: 1\ncontract: ../contract.yaml\nhistory: {maxEntries: 1.9}\n"},
 		{"generation retries", "version: 1\ncontract: ../contract.yaml\ngeneration: {maxRetries: 11}\n"},
+		{"fractional generation retries", "version: 1\ncontract: ../contract.yaml\ngeneration: {maxRetries: 10.9}\n"},
+		{"fractional generation seed", "version: 1\ncontract: ../contract.yaml\ngeneration: {seed: 1.9}\n"},
 		{"security", "version: 1\ncontract: ../contract.yaml\nvalidation: {security: strict}\n"},
 		{"mode", "version: 1\ncontract: ../contract.yaml\nvalidation: {mode: off}\n"},
 	} {

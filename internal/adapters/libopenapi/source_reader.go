@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -23,12 +22,16 @@ import (
 
 type sourceReader struct {
 	base    string
+	anchors bool
 	rolodex *index.Rolodex
 
 	mu         sync.Mutex
-	references map[string]bool
+	references map[string]string
+	targets    map[string]referenceTargets
 	files      map[string]*capturedFile
+	parsed     map[string]*capturedFile
 	readErrors map[string]error
+	literals   []literalKey
 }
 
 var (
@@ -40,8 +43,10 @@ var (
 func newSourceReader(root string) *sourceReader {
 	return &sourceReader{
 		base:       filepath.Dir(root),
-		references: make(map[string]bool),
+		references: make(map[string]string),
+		targets:    make(map[string]referenceTargets),
 		files:      make(map[string]*capturedFile),
+		parsed:     make(map[string]*capturedFile),
 		readErrors: make(map[string]error),
 	}
 }
@@ -83,32 +88,52 @@ func (s *sourceReader) capture(path string) (*capturedFile, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	resolved, ok := s.references[path]
+	if !ok {
+		return nil, false, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	path = resolved
 	if file := s.files[path]; file != nil {
 		return file, false, nil
 	}
-	if err := s.readErrors[path]; err != nil {
-		return nil, false, err
-	}
-	if !s.references[path] {
-		return nil, false, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
-	}
-	data, info, err := readSource(path)
-	var node yaml.Node
+	file, err := s.parse(path)
 	if err == nil {
-		err = yaml.Unmarshal(data, &node)
-		if err != nil {
-			err = fmt.Errorf("parse referenced file %q: %w", path, err)
-		} else {
-			err = s.normalizeReferences(path, &node)
-		}
+		err = s.normalizeReferences(path, file.node)
 	}
 	if err != nil {
 		s.readErrors[path] = err
 		return nil, false, err
 	}
-	file := &capturedFile{path: path, data: data, FileInfo: info, node: &node}
 	s.files[path] = file
 	return file, true, nil
+}
+
+func (s *sourceReader) parse(path string) (*capturedFile, error) {
+	if err := s.readErrors[path]; err != nil {
+		return nil, err
+	}
+	if file := s.files[path]; file != nil {
+		return file, nil
+	}
+	if file := s.parsed[path]; file != nil {
+		return file, nil
+	}
+	data, info, err := readSource(path)
+	file := &capturedFile{path: path, data: data, FileInfo: info, node: new(yaml.Node)}
+	if err == nil {
+		err = yaml.Unmarshal(data, file.node)
+		if err != nil {
+			err = fmt.Errorf("parse referenced file %q: %w", path, err)
+		} else {
+			err = s.prepare(file)
+		}
+	}
+	if err != nil {
+		s.readErrors[path] = err
+		return nil, err
+	}
+	s.parsed[path] = file
+	return file, nil
 }
 
 func (s *sourceReader) bundle(root string) contract.SourceBundle {
@@ -122,7 +147,7 @@ func (s *sourceReader) bundle(root string) contract.SourceBundle {
 func (s *sourceReader) missingPaths() []string {
 	var missing []string
 	for _, path := range slices.Sorted(maps.Keys(s.readErrors)) {
-		if errors.Is(s.readErrors[path], fs.ErrNotExist) {
+		if missingFile, ok := s.readErrors[path].(*fs.PathError); ok && missingFile.Path == path && errors.Is(missingFile, fs.ErrNotExist) {
 			missing = append(missing, path)
 		}
 	}
@@ -163,14 +188,18 @@ func readSource(path string) ([]byte, fs.FileInfo, error) {
 
 type capturedFile struct {
 	fs.FileInfo
-	path string
-	data []byte
-	node *yaml.Node
-	idx  atomic.Pointer[index.SpecIndex]
+	path           string
+	data           []byte
+	node           *yaml.Node
+	schemaAnchors  map[schemaAnchor]string
+	rootSchemaBase string
+	idx            atomic.Pointer[index.SpecIndex]
 }
 
-func (f *capturedFile) GetContent() string                        { return string(f.data) }
-func (f *capturedFile) GetFileExtension() index.FileExtension     { return index.ExtractFileType(f.path) }
+func (f *capturedFile) GetContent() string { return string(f.data) }
+func (f *capturedFile) GetFileExtension() index.FileExtension {
+	return index.ExtractFileType(indexPath(f.path))
+}
 func (f *capturedFile) GetFullPath() string                       { return f.path }
 func (f *capturedFile) GetErrors() []error                        { return nil }
 func (f *capturedFile) GetContentAsYAMLNode() (*yaml.Node, error) { return f.node, nil }
@@ -184,12 +213,3 @@ type sourceHandle struct {
 
 func (f *sourceHandle) Stat() (fs.FileInfo, error) { return f.FileInfo, nil }
 func (f *sourceHandle) Close() error               { return nil }
-
-func yamlOrJSON(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".yaml", ".yml", ".json":
-		return true
-	default:
-		return false
-	}
-}

@@ -91,6 +91,29 @@ func TestLoaderNestedLocalReferences(t *testing.T) {
 	}
 }
 
+func TestLoaderLocalReferenceURI(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, file, contents string
+	}{
+		{"empty fragment", "part.yaml#", "part.yaml", "description: OK"},
+		{"extensionless JSON", "part#/Member", "part", `{"Member":{"description":"OK"}}`},
+		{"extensionless YAML", "part#/Member", "part", "Member: {description: OK}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", tc.ref))
+			part := writeFile(t, dir, tc.file, tc.contents)
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := c.Sources().Bytes(part); !ok || string(data) != tc.contents {
+				t.Fatalf("captured file = %q, present = %t", data, ok)
+			}
+		})
+	}
+}
+
 func TestLoaderResolvesOverlappingDirectoryNames(t *testing.T) {
 	dir := t.TempDir()
 	root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", "parts/responses.yaml#/Member"))
@@ -125,6 +148,196 @@ func TestLoaderPreservesLiteralExampleReferences(t *testing.T) {
 	}
 	if got := c.Sources().Paths(); len(got) != 2 {
 		t.Fatalf("example payload referenced files: %v", got)
+	}
+}
+
+func TestLoaderPreservesLiteralSchemaReferences(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "contract.yaml", responseContract(version, "responses.yaml#/Member"))
+			writeFile(t, dir, "responses.yaml", responseFile("schema.json"))
+			schema := `{
+  "properties": {
+    "default": {"$ref": "values.json"},
+    "example": {"$ref": "values.json"},
+    "enum": {"$ref": "values.json"}
+  },
+  "default": {"$ref": "urn:literal:default"},
+  "enum": [{"nested": {"$ref": "urn:literal:enum"}}],
+  "example": {"$ref": "urn:literal:example"}`
+			if version == "3.1.0" {
+				schema += `,
+  "const": {"$ref": "urn:literal:const"},
+  "examples": [{"$ref": "urn:literal:examples"}]`
+			}
+			schema += "\n}"
+			schemaPath := writeFile(t, dir, "schema.json", schema)
+			values := writeFile(t, dir, "values.json", `{"type":"string"}`)
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if paths := c.Sources().Paths(); len(paths) != 4 || !slices.Contains(paths, values) {
+				t.Fatalf("expected only the real dependencies, got %v", paths)
+			}
+			if data, ok := c.Sources().Bytes(schemaPath); !ok || string(data) != schema {
+				t.Fatalf("captured schema changed: %q", data)
+			}
+		})
+	}
+}
+
+func TestLoaderResolvesExternalSchemaNamedDefault(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", "responses.yaml#/Member"))
+	writeFile(t, dir, "responses.yaml", responseFile("schemas.yaml#/default"))
+	writeFile(t, dir, "schemas.yaml", `default: {$ref: value.json}`)
+	value := writeFile(t, dir, "value.json", `{"type":"string"}`)
+	c, err := (libopenapi.Loader{}).Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Sources().Bytes(value); !ok {
+		t.Fatalf("expected schema's dependency, got %v", c.Sources().Paths())
+	}
+}
+
+func TestLoaderResolvesLocalSchemaAnchors(t *testing.T) {
+	for _, tc := range []struct {
+		name, reference, schema string
+	}{
+		{"external root", "values.json#item", `{"$anchor":"item","type":"string"}`},
+		{"external nested", "values.json#item", `{"$defs":{"a/b~c":{"$anchor":"item","type":"string"}}}`},
+		{"same document", "#item", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			input := responseContract("3.1.0", "responses.yaml#/Member") + `components:
+  schemas:
+    Test:
+      $ref: ` + fmt.Sprintf("%q", tc.reference) + `
+    Anchored:
+      $anchor: item
+      type: string
+`
+			root := writeFile(t, dir, "contract.yaml", input)
+			writeFile(t, dir, "responses.yaml", "Member: {description: OK}")
+			if tc.schema != "" {
+				writeFile(t, dir, "values.json", tc.schema)
+			}
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.schema != "" {
+				if data, ok := c.Sources().Bytes(filepath.Join(dir, "values.json")); !ok || string(data) != tc.schema {
+					t.Fatalf("captured schema = %q, present = %t", data, ok)
+				}
+			}
+		})
+	}
+}
+
+func TestLoaderReportsOnlyMissingSchemaAnchorFile(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", "responses.yaml#/Member"))
+	writeFile(t, dir, "responses.yaml", responseFile("missing.json#item"))
+	_, err := (libopenapi.Loader{}).Load(root)
+	var loadError *contract.LoadError
+	if !errors.As(err, &loadError) || !slices.Equal(loadError.MissingPaths, []string{filepath.Join(dir, "missing.json")}) {
+		t.Fatalf("expected only the missing anchored file, got %#v (%v)", loadError, err)
+	}
+}
+
+func TestLoaderResolvesAnchorsWithinSchemaIDs(t *testing.T) {
+	dir := t.TempDir()
+	root := writeFile(t, dir, "contract.yaml", responseContract("3.1.0", "responses.yaml#/Member"))
+	writeFile(t, dir, "responses.yaml", responseFile("values.yaml"))
+	writeFile(t, dir, "values.yaml", `
+$id: values.yaml
+$defs:
+  First:
+    $id: first.yaml
+    $defs:
+      Item: {$anchor: item, $ref: first-target.yaml}
+    properties:
+      value: {$ref: '#item'}
+  Second:
+    $id: second.yaml
+    $defs:
+      Item: {$anchor: item, $ref: second-target.yaml}
+    properties:
+      value: {$ref: '#item'}
+`)
+	first := writeFile(t, dir, "first-target.yaml", `type: string`)
+	second := writeFile(t, dir, "second-target.yaml", `type: integer`)
+	c, err := (libopenapi.Loader{}).Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := c.Sources().Paths(); !slices.Contains(paths, first) || !slices.Contains(paths, second) {
+		t.Fatalf("anchors did not resolve within both schema IDs: %v", paths)
+	}
+}
+
+func TestLoaderResolvesScalarReferenceAlias(t *testing.T) {
+	dir := t.TempDir()
+	input := strings.Replace(responseContract("3.1.0", "target"), `$ref: "target"`, `$ref: *response`, 1)
+	input = strings.Replace(input, "paths:", "x-response: &response responses.yaml#/Member\npaths:", 1)
+	root := writeFile(t, dir, "contract.yaml", input)
+	part := writeFile(t, dir, "responses.yaml", "Member: {description: OK}")
+	c, err := (libopenapi.Loader{}).Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Sources().Bytes(part); !ok {
+		t.Fatalf("expected the resolved alias dependency, got %v", c.Sources().Paths())
+	}
+}
+
+func TestLoaderResolvesSharedAliasWithinEachSchemaBase(t *testing.T) {
+	for _, use := range []string{"*value", "{<<: *value}"} {
+		t.Run(use, func(t *testing.T) {
+			dir := t.TempDir()
+			input := responseContract("3.1.0", "responses.yaml#/Member") + fmt.Sprintf(`components:
+  schemas:
+    First:
+      $id: first/root.json
+      properties:
+        value: &value {$ref: target.json}
+    Second:
+      $id: second/root.json
+      properties:
+        value: %s
+`, use)
+			root := writeFile(t, dir, "contract.yaml", input)
+			writeFile(t, dir, "responses.yaml", "Member: {description: OK}")
+			first := writeFile(t, dir, "first/target.json", `{"type":"string"}`)
+			second := writeFile(t, dir, "second/target.json", `{"type":"integer"}`)
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if paths := c.Sources().Paths(); !slices.Contains(paths, first) || !slices.Contains(paths, second) {
+				t.Fatalf("shared reference did not resolve against both bases: %v", paths)
+			}
+		})
+	}
+}
+
+func TestLoaderBoundsYAMLAliasExpansion(t *testing.T) {
+	dir := t.TempDir()
+	input := "openapi: 3.1.0\ninfo: {title: Alias, version: '1'}\npaths: {}\nx-0: &level0 [value]\n"
+	for i := 1; i <= 5; i++ {
+		prev := fmt.Sprintf("*level%d, ", i-1)
+		input += fmt.Sprintf("x-%d: &level%d [%s]\n", i, i, strings.Repeat(prev, 10))
+	}
+	root := writeFile(t, dir, "contract.yaml", input)
+	_, err := (libopenapi.Loader{}).Load(root)
+	var loadError *contract.LoadError
+	if !errors.As(err, &loadError) || !strings.Contains(err.Error(), "excessive aliasing") {
+		t.Fatalf("expected a bounded alias expansion error, got %v", err)
 	}
 }
 

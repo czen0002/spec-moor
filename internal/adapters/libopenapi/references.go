@@ -13,10 +13,21 @@ import (
 	"github.com/pb33f/libopenapi/index"
 )
 
-func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
-	if len(node.Content) == 0 {
-		return fmt.Errorf("Contract source %q is empty", path)
+func (s *sourceReader) prepare(file *capturedFile) error {
+	if len(file.node.Content) == 0 {
+		return fmt.Errorf("Contract source %q is empty", file.path)
 	}
+	if err := expandYAMLAliases(file.node); err != nil {
+		return fmt.Errorf("expand aliases in %q: %w", file.path, err)
+	}
+	if s.anchors {
+		file.collectSchemaAnchors()
+	}
+	return nil
+}
+
+func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
+	s.maskLiteralKeys(node.Content[0], objectFields, s.targets[path])
 	// Reuse the parser's reference walk without supplying any filesystem to the probe.
 	config := index.CreateClosedAPIIndexConfig()
 	config.SpecAbsolutePath = path
@@ -37,11 +48,32 @@ func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
 }
 
 func (s *sourceReader) normalizeReference(source string, ref *index.Reference) error {
-	if ref.RawRef == "" || strings.HasPrefix(ref.RawRef, "#") {
+	if ref.RawRef == "" {
 		return nil
 	}
 	node := ref.KeyNode
-	file, fragment, hasFragment := strings.Cut(ref.RawRef, "#")
+	file, fragment, _ := strings.Cut(ref.RawRef, "#")
+	anchor, hasAnchor := url.PathUnescape(fragment)
+	plainName := s.anchors && hasAnchor == nil && anchor != "" && !strings.HasPrefix(anchor, "/")
+	if file == "" {
+		if plainName {
+			pointer, err := s.localSchemaAnchor(source, ref.SchemaIdBase, anchor)
+			if err != nil {
+				return err
+			}
+			node.Value = "#" + pointer
+			if ref.SchemaIdBase != "" {
+				// The pointer is relative to the file, including when $id changes the base.
+				path := indexPath(source)
+				s.references[path] = source
+				node.Value = path
+				if pointer != "" {
+					node.Value += "#" + pointer
+				}
+			}
+		}
+		return nil
+	}
 	uri, err := localPathURI(file)
 	if err != nil {
 		return fmt.Errorf("invalid Contract reference at %s:%d:%d", source, node.Line, node.Column)
@@ -62,16 +94,49 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference) e
 		path = filepath.Join(filepath.Dir(source), path)
 	}
 	path = filepath.Clean(path)
-	if !yamlOrJSON(path) {
-		return fmt.Errorf("Contract reference at %s:%d:%d must point to a YAML or JSON file", source, node.Line, node.Column)
+	if plainName {
+		fragment, err = s.localSchemaAnchor(path, "", anchor)
+		if err != nil {
+			return err
+		}
 	}
-	s.references[path] = true
 	// Supply an absolute path to bypass the resolver's root fallback and directory overlap heuristic.
-	node.Value = path
-	if hasFragment {
+	node.Value = indexPath(path)
+	s.references[node.Value] = path
+	if fragment != "" {
+		s.recordPointerTarget(path, fragment)
 		node.Value += "#" + fragment
 	}
 	return nil
+}
+
+type referenceTargets map[string]referenceTargets
+
+func (s *sourceReader) recordPointerTarget(path, fragment string) {
+	pointer, err := url.PathUnescape(fragment)
+	if err != nil || !strings.HasPrefix(pointer, "/") {
+		return
+	}
+	if s.targets[path] == nil {
+		s.targets[path] = make(referenceTargets)
+	}
+	target := s.targets[path]
+	escapes := strings.NewReplacer("~1", "/", "~0", "~")
+	for segment := range strings.SplitSeq(pointer[1:], "/") {
+		key := escapes.Replace(segment)
+		if target[key] == nil {
+			target[key] = make(referenceTargets)
+		}
+		target = target[key]
+	}
+}
+
+func indexPath(path string) string {
+	if filepath.Ext(path) == "" {
+		// libopenapi treats extensionless paths as in-document references.
+		return path + "\x00.yaml"
+	}
+	return path
 }
 
 func localPathURI(path string) (*url.URL, error) {
@@ -84,5 +149,6 @@ func localPathURI(path string) (*url.URL, error) {
 
 func isLocalPathURI(uri *url.URL) bool {
 	return uri.Scheme == "" && uri.Host == "" && !uri.ForceQuery && uri.RawQuery == "" &&
+		!strings.ContainsRune(uri.Path, '\x00') &&
 		!strings.HasPrefix(strings.ReplaceAll(uri.Path, "\\", "/"), "//") && !strings.HasPrefix(uri.Path, "\\")
 }

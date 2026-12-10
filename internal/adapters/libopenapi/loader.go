@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/czen/specmoor/internal/contract"
 	parser "github.com/pb33f/libopenapi"
@@ -39,7 +40,7 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	}
 	sources.files[root] = &capturedFile{data: data, FileInfo: info, path: root}
 	config := datamodel.NewDocumentConfiguration()
-	config.SpecFilePath = root
+	config.SpecFilePath = indexPath(root)
 	config.BasePath = sources.base
 	config.LocalFS = sources
 	config.AllowFileReferences = true
@@ -57,11 +58,17 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 		return nil, fmt.Errorf("unsupported Contract version %q, expected OpenAPI 3.0.x or 3.1.x", doc.GetVersion())
 	}
 	rootNode := doc.GetSpecInfo().RootNode
-	sources.files[root].node = rootNode
+	sources.anchors = strings.HasPrefix(doc.GetVersion(), "3.1.")
+	rootFile := sources.files[root]
+	rootFile.node = rootNode
+	if err := sources.prepare(rootFile); err != nil {
+		return nil, err
+	}
 	if err := sources.normalizeReferences(root, rootNode); err != nil {
 		return nil, err
 	}
 	model, err := doc.BuildV3Model()
+	sources.restoreLiteralKeys()
 	if readErr := sources.errors(); readErr != nil {
 		return nil, readErr
 	}
@@ -82,11 +89,17 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 
 func releaseDocument(doc parser.Document) {
 	if rolodex := doc.GetRolodex(); rolodex != nil {
-		root := rolodex.GetRootIndex()
+		// Indexes borrow the Rolodex, and the root index borrows the document's SpecInfo.
 		for _, child := range rolodex.GetIndexes() {
+			child.SetRolodex(nil)
 			child.Release()
 		}
-		root.Release()
+		if root := rolodex.GetRootIndex(); root != nil {
+			root.SetRolodex(nil)
+			root.GetConfig().SpecInfo = nil
+			root.Release()
+		}
+		rolodex.Release()
 	}
 	doc.Release()
 }

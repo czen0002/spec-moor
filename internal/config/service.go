@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -83,11 +84,10 @@ func LoadService(startDir, explicitDir string) (Service, error) {
 }
 
 func readService(path string) (Service, error) {
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Service{}, err
 	}
-	defer file.Close()
 
 	service := Service{
 		Server:     Server{Host: "127.0.0.1", Port: 8080},
@@ -95,7 +95,7 @@ func readService(path string) (Service, error) {
 		Generation: Generation{MaxRetries: 3},
 		History:    History{MaxEntries: 10000, RedactSensitive: true},
 	}
-	decoder := yaml.NewDecoder(file)
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&service); err != nil {
 		return Service{}, err
@@ -108,10 +108,36 @@ func readService(path string) (Service, error) {
 		return Service{}, errors.New("service.yaml must contain one YAML document")
 	}
 
+	// yaml.v3 coerces floating-point numbers to Go integers during decoding.
+	var integers struct {
+		Version strictInteger `yaml:"version"`
+		Server  struct {
+			Port strictInteger `yaml:"port"`
+		} `yaml:"server"`
+		Generation struct {
+			Seed       strictInteger `yaml:"seed"`
+			MaxRetries strictInteger `yaml:"maxRetries"`
+		} `yaml:"generation"`
+		History struct {
+			MaxEntries strictInteger `yaml:"maxEntries"`
+		} `yaml:"history"`
+	}
+	if err := yaml.Unmarshal(data, &integers); err != nil {
+		return Service{}, err
+	}
 	if err := service.validate(); err != nil {
 		return Service{}, err
 	}
 	return service, nil
+}
+
+type strictInteger struct{}
+
+func (*strictInteger) UnmarshalYAML(node *yaml.Node) error {
+	if node.Tag != "!!int" {
+		return fmt.Errorf("line %d: expected an integer", node.Line)
+	}
+	return nil
 }
 
 func (s Service) validate() error {
