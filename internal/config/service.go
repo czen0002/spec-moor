@@ -1,0 +1,145 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+type ValidationMode string
+
+const (
+	Strict   ValidationMode = "strict"
+	Warning  ValidationMode = "warning"
+	Disabled ValidationMode = "disabled"
+)
+
+func (m ValidationMode) valid() bool {
+	return m == Strict || m == Warning || m == Disabled
+}
+
+type Service struct {
+	Directory  string                       `yaml:"-"`
+	Version    int                          `yaml:"version"`
+	Name       string                       `yaml:"name"`
+	Contract   string                       `yaml:"contract"`
+	Server     Server                       `yaml:"server"`
+	Validation Validation                   `yaml:"validation"`
+	Generation Generation                   `yaml:"generation"`
+	History    History                      `yaml:"history"`
+	Operations map[string]OperationOverride `yaml:"operations"`
+}
+
+type Server struct {
+	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
+}
+
+type Validation struct {
+	Mode     ValidationMode `yaml:"mode"`
+	Security string         `yaml:"security"`
+}
+
+type Generation struct {
+	Seed           int64 `yaml:"seed"`
+	IgnoreExamples bool  `yaml:"ignoreExamples"`
+	MaxRetries     int   `yaml:"maxRetries"`
+}
+
+type History struct {
+	MaxEntries      int  `yaml:"maxEntries"`
+	RedactSensitive bool `yaml:"redactSensitive"`
+	CaptureBodies   bool `yaml:"captureBodies"`
+}
+
+type OperationOverride struct {
+	ValidationMode ValidationMode `yaml:"validationMode"`
+}
+
+// LoadService reads service.yaml from the explicit configuration directory or discovers it from startDir.
+func LoadService(startDir, explicitDir string) (Service, error) {
+	dir, err := serviceDirectory(startDir, explicitDir)
+	if err != nil {
+		return Service{}, err
+	}
+	path := filepath.Join(dir, "service.yaml")
+	service, err := readService(path)
+	if err != nil {
+		return Service{}, fmt.Errorf("load Service configuration %q: %w", path, err)
+	}
+	service.Directory = dir
+	if !filepath.IsAbs(service.Contract) {
+		service.Contract = filepath.Join(dir, service.Contract)
+	}
+	service.Contract = filepath.Clean(service.Contract)
+	return service, nil
+}
+
+func readService(path string) (Service, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Service{}, err
+	}
+	defer file.Close()
+
+	service := Service{
+		Server:     Server{Host: "127.0.0.1", Port: 8080},
+		Validation: Validation{Mode: Strict, Security: "presence"},
+		Generation: Generation{MaxRetries: 3},
+		History:    History{MaxEntries: 10000, RedactSensitive: true},
+	}
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&service); err != nil {
+		return Service{}, err
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return Service{}, err
+		}
+		return Service{}, errors.New("service.yaml must contain one YAML document")
+	}
+
+	if err := service.validate(); err != nil {
+		return Service{}, err
+	}
+	return service, nil
+}
+
+func (s Service) validate() error {
+	if err := ValidateVersion(s.Version); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.Contract) == "" {
+		return errors.New("contract is required")
+	}
+	if s.Server.Port < 0 || s.Server.Port > 65535 {
+		return fmt.Errorf("server.port must be in 0–65535, got %d", s.Server.Port)
+	}
+	if !s.Validation.Mode.valid() {
+		return fmt.Errorf("invalid validation.mode %q", s.Validation.Mode)
+	}
+	if s.Validation.Security != "presence" && s.Validation.Security != "off" {
+		return fmt.Errorf("invalid validation.security %q", s.Validation.Security)
+	}
+	if s.Generation.MaxRetries < 0 || s.Generation.MaxRetries > 10 {
+		return fmt.Errorf("generation.maxRetries must be in 0–10, got %d", s.Generation.MaxRetries)
+	}
+	if s.History.MaxEntries < 1 {
+		return fmt.Errorf("history.maxEntries must be at least 1, got %d", s.History.MaxEntries)
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Operations)) {
+		if mode := s.Operations[key].ValidationMode; !mode.valid() {
+			return fmt.Errorf("invalid validationMode %q for Operation override %q", mode, key)
+		}
+	}
+	return nil
+}

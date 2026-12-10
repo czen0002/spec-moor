@@ -1,0 +1,195 @@
+package libopenapi
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/czen/specmoor/internal/contract"
+	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/index"
+)
+
+type sourceReader struct {
+	base    string
+	rolodex *index.Rolodex
+
+	mu         sync.Mutex
+	references map[string]bool
+	files      map[string]*capturedFile
+	readErrors map[string]error
+}
+
+var (
+	_ index.RolodexFS            = (*sourceReader)(nil)
+	_ index.Rolodexable          = (*sourceReader)(nil)
+	_ index.RolodexFSWithContext = (*sourceReader)(nil)
+)
+
+func newSourceReader(root string) *sourceReader {
+	return &sourceReader{
+		base:       filepath.Dir(root),
+		references: make(map[string]bool),
+		files:      make(map[string]*capturedFile),
+		readErrors: make(map[string]error),
+	}
+}
+
+func (s *sourceReader) SetRolodex(r *index.Rolodex)            { s.rolodex = r }
+func (s *sourceReader) SetLogger(*slog.Logger)                 {}
+func (s *sourceReader) GetFiles() map[string]index.RolodexFile { return nil }
+
+func (s *sourceReader) Open(name string) (fs.File, error) {
+	return s.OpenWithContext(context.Background(), name)
+}
+
+func (s *sourceReader) OpenWithContext(ctx context.Context, name string) (fs.File, error) {
+	path := filepath.FromSlash(name)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(s.base, path)
+	}
+	path = filepath.Clean(path)
+	file, first, err := s.capture(path)
+	if err != nil {
+		return nil, err
+	}
+	if first {
+		// Publish the parsed file before indexing it so recursive local references can inspect its nodes.
+		config := *s.rolodex.GetConfig()
+		config.SpecAbsolutePath = path
+		config.SpecInfo = nil
+		config.AvoidBuildIndex = true
+		idx := index.NewSpecIndexWithConfigAndContext(ctx, file.node, &config)
+		index.NewResolver(idx)
+		idx.BuildIndex()
+		file.idx.Store(idx)
+		s.rolodex.AddIndex(idx)
+	}
+	return &sourceHandle{Reader: bytes.NewReader(file.data), capturedFile: file}, nil
+}
+
+func (s *sourceReader) capture(path string) (*capturedFile, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if file := s.files[path]; file != nil {
+		return file, false, nil
+	}
+	if err := s.readErrors[path]; err != nil {
+		return nil, false, err
+	}
+	if !s.references[path] {
+		return nil, false, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	data, info, err := readSource(path)
+	var node yaml.Node
+	if err == nil {
+		err = yaml.Unmarshal(data, &node)
+		if err != nil {
+			err = fmt.Errorf("parse referenced file %q: %w", path, err)
+		} else {
+			err = s.normalizeReferences(path, &node)
+		}
+	}
+	if err != nil {
+		s.readErrors[path] = err
+		return nil, false, err
+	}
+	file := &capturedFile{path: path, data: data, FileInfo: info, node: &node}
+	s.files[path] = file
+	return file, true, nil
+}
+
+func (s *sourceReader) bundle(root string) contract.SourceBundle {
+	data := make(map[string][]byte, len(s.files))
+	for path, file := range s.files {
+		data[path] = file.data
+	}
+	return contract.NewSourceBundle(root, data)
+}
+
+func (s *sourceReader) missingPaths() []string {
+	var missing []string
+	for _, path := range slices.Sorted(maps.Keys(s.readErrors)) {
+		if errors.Is(s.readErrors[path], fs.ErrNotExist) {
+			missing = append(missing, path)
+		}
+	}
+	return missing
+}
+
+func (s *sourceReader) errors() error {
+	var errs []error
+	for _, path := range slices.Sorted(maps.Keys(s.readErrors)) {
+		errs = append(errs, s.readErrors[path])
+	}
+	return errors.Join(errs...)
+}
+
+func readSource(path string) ([]byte, fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("Contract source %q must be a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("Contract source %q must be a regular file", path)
+	}
+	data, err := io.ReadAll(file)
+	return data, info, err
+}
+
+type capturedFile struct {
+	fs.FileInfo
+	path string
+	data []byte
+	node *yaml.Node
+	idx  atomic.Pointer[index.SpecIndex]
+}
+
+func (f *capturedFile) GetContent() string                        { return string(f.data) }
+func (f *capturedFile) GetFileExtension() index.FileExtension     { return index.ExtractFileType(f.path) }
+func (f *capturedFile) GetFullPath() string                       { return f.path }
+func (f *capturedFile) GetErrors() []error                        { return nil }
+func (f *capturedFile) GetContentAsYAMLNode() (*yaml.Node, error) { return f.node, nil }
+func (f *capturedFile) GetIndex() *index.SpecIndex                { return f.idx.Load() }
+func (f *capturedFile) WaitForIndexing()                          {}
+
+type sourceHandle struct {
+	*bytes.Reader
+	*capturedFile
+}
+
+func (f *sourceHandle) Stat() (fs.FileInfo, error) { return f.FileInfo, nil }
+func (f *sourceHandle) Close() error               { return nil }
+
+func yamlOrJSON(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yaml", ".yml", ".json":
+		return true
+	default:
+		return false
+	}
+}
