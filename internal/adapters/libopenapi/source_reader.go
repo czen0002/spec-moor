@@ -80,6 +80,19 @@ func (s *sourceReader) OpenWithContext(ctx context.Context, name string) (fs.Fil
 		idx.BuildIndex()
 		file.idx.Store(idx)
 		s.rolodex.AddIndex(idx)
+		// The vendor's normal walk skips these explicitly referenced example-named entries.
+		var unresolved []error
+		for _, ref := range file.pointerReferences {
+			if idx.FindComponent(ctx, ref) == nil {
+				unresolved = append(unresolved, fmt.Errorf("reference %q not found from %q", ref, file.path))
+			}
+		}
+		if err := errors.Join(unresolved...); err != nil {
+			s.mu.Lock()
+			s.readErrors[file.path] = err
+			s.mu.Unlock()
+			return nil, err
+		}
 	}
 	return &sourceHandle{Reader: bytes.NewReader(file.data), capturedFile: file}, nil
 }
@@ -98,7 +111,7 @@ func (s *sourceReader) capture(path string) (*capturedFile, bool, error) {
 	}
 	file, err := s.parse(path)
 	if err == nil {
-		err = s.normalizeReferences(path, file.node)
+		err = s.normalizeReferences(file)
 	}
 	if err != nil {
 		s.readErrors[path] = err
@@ -188,12 +201,13 @@ func readSource(path string) ([]byte, fs.FileInfo, error) {
 
 type capturedFile struct {
 	fs.FileInfo
-	path           string
-	data           []byte
-	node           *yaml.Node
-	schemaAnchors  map[schemaAnchor]string
-	rootSchemaBase string
-	idx            atomic.Pointer[index.SpecIndex]
+	path              string
+	data              []byte
+	node              *yaml.Node
+	schemaAnchors     map[schemaAnchor]string
+	rootSchemaBase    string
+	pointerReferences []string
+	idx               atomic.Pointer[index.SpecIndex]
 }
 
 func (f *capturedFile) GetContent() string { return string(f.data) }

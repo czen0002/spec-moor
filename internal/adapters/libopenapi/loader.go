@@ -64,7 +64,7 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	if err := sources.prepare(rootFile); err != nil {
 		return nil, err
 	}
-	if err := sources.normalizeReferences(root, rootNode); err != nil {
+	if err := sources.normalizeReferences(rootFile); err != nil {
 		return nil, err
 	}
 	model, err := doc.BuildV3Model()

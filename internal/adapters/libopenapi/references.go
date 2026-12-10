@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/index"
 )
 
@@ -22,21 +21,21 @@ func (s *sourceReader) prepare(file *capturedFile) error {
 		return fmt.Errorf("expand aliases in %q: %w", file.path, err)
 	}
 	if s.anchors {
-		file.collectSchemaAnchors()
+		file.collectSchemaAnchors(s.targets[file.path])
 	}
 	return nil
 }
 
-func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
+func (s *sourceReader) normalizeReferences(file *capturedFile) error {
+	path, node := file.path, file.node
 	targets := s.targets[path]
-	role := objectFields
+	role := referenceRootRole(node.Content[0], targets)
 	var seenPath []string
-	if externalEntryMap(node.Content[0], targets) {
-		role = namedEntries
+	if role == namedEntries {
 		// Give the extractor a name slot for entries called "example" or "examples".
 		seenPath = []string{"properties"}
 	}
-	s.maskLiteralKeys(node.Content[0], role, targets)
+	probeNode := s.referenceProbeNode(node.Content[0], role, targets)
 	// Reuse the parser's reference walk without supplying any filesystem to the probe.
 	config := index.CreateClosedAPIIndexConfig()
 	config.SpecAbsolutePath = path
@@ -44,13 +43,19 @@ func (s *sourceReader) normalizeReferences(path string, node *yaml.Node) error {
 	config.Logger = slog.New(slog.DiscardHandler)
 	probe := index.NewSpecIndexWithConfig(nil, config)
 	defer probe.Release()
-	probe.ExtractRefs(context.Background(), node.Content[0], node, seenPath, 0, false, "")
+	probe.ExtractRefs(context.Background(), probeNode, node, seenPath, 0, false, "")
 	if err := errors.Join(probe.GetReferenceIndexErrors()...); err != nil {
 		return err
 	}
 	for _, ref := range probe.GetRawReferencesSequenced() {
 		if err := s.normalizeReference(path, ref, role, probe); err != nil {
 			return err
+		}
+		for _, segment := range ref.SourcePath {
+			if strings.HasPrefix(segment, pointerProbePrefix) {
+				file.pointerReferences = append(file.pointerReferences, ref.KeyNode.Value)
+				break
+			}
 		}
 	}
 	return nil
@@ -103,21 +108,24 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 		path = filepath.Join(filepath.Dir(source), path)
 	}
 	path = filepath.Clean(path)
-	if s.anchors && !plainName {
+	if s.anchors {
 		id := (&url.URL{Path: filepath.ToSlash(path)}).String()
 		if resource := probe.GetSchemaById(id); resource != nil {
-			pointer := strings.TrimPrefix(resource.DefinitionPath, "#")
-			if role == namedEntries {
-				pointer = strings.TrimPrefix(pointer, "/properties")
-			}
 			// An embedded resource shares the source file even when its $id looks like a filename.
-			node.Value = indexPath(source)
-			s.references[node.Value] = source
-			pointer = (&url.URL{Fragment: pointer}).EscapedFragment() + fragment
-			if pointer != "" {
-				node.Value += "#" + pointer
+			if plainName {
+				fragment, err = s.localSchemaAnchor(source, id, anchor)
+				if err != nil {
+					return err
+				}
+			} else {
+				pointer := strings.TrimPrefix(resource.DefinitionPath, "#")
+				if role == namedEntries {
+					pointer = strings.TrimPrefix(pointer, "/properties")
+				}
+				pointer = strings.ReplaceAll(pointer, "/"+pointerProbePrefix, "/")
+				fragment = (&url.URL{Fragment: pointer}).EscapedFragment() + fragment
 			}
-			return nil
+			path, plainName = source, false
 		}
 	}
 	if plainName {

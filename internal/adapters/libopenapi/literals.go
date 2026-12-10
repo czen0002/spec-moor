@@ -23,6 +23,13 @@ type literalKey struct {
 	name string
 }
 
+func referenceRootRole(node *yaml.Node, targets referenceTargets) fieldRole {
+	if externalEntryMap(node, targets) {
+		return namedEntries
+	}
+	return objectFields
+}
+
 func externalEntryMap(node *yaml.Node, targets referenceTargets) bool {
 	if node.Kind != yaml.MappingNode || len(targets) == 0 {
 		return false
@@ -51,31 +58,58 @@ func externalEntryMap(node *yaml.Node, targets referenceTargets) bool {
 	return namedTarget
 }
 
-func (s *sourceReader) maskLiteralKeys(node *yaml.Node, role fieldRole, targets referenceTargets) {
+const pointerProbePrefix = "\x00pointer-target:"
+
+func (s *sourceReader) referenceProbeNode(node *yaml.Node, role fieldRole, targets referenceTargets) *yaml.Node {
+	probe := node
+	setProbeChild := func(i int, child *yaml.Node) {
+		if probe == node {
+			probe = cloneNode(node)
+		}
+		probe.Content[i] = child
+	}
 	if node.Kind == yaml.SequenceNode {
 		for i, child := range node.Content {
-			s.maskLiteralKeys(child, role, targets[strconv.Itoa(i)])
+			if cleaned := s.referenceProbeNode(child, role, targets[strconv.Itoa(i)]); cleaned != child {
+				setProbeChild(i, cleaned)
+			}
 		}
-		return
+		return probe
 	}
 	if node.Kind != yaml.MappingNode {
-		return
+		return node
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
-		nextRole := childRole(role, key.Value, value.Kind)
 		nextTargets := targets[key.Value]
-		if role != literalFields && nextRole == literalFields && nextTargets != nil {
-			// Standalone files can use schema keywords as names for reference targets.
-			nextRole = objectFields
+		nextRole := referenceChildRole(role, key.Value, value.Kind, nextTargets)
+		if role != literalFields && nextTargets != nil {
+			if key.Value == "example" || key.Value == "examples" {
+				// The vendor probe skips example data by key. Probe pointed-to entries in their structural role.
+				probeKey := *key
+				probeKey.Value = pointerProbePrefix + key.Value
+				setProbeChild(i, &probeKey)
+			}
 		}
 		if role == literalFields && (key.Value == "$ref" || key.Value == "$id") {
 			// The vendor index also scans arbitrary instance data for references.
 			s.literals = append(s.literals, literalKey{key, key.Value})
 			key.Value = "\x00" + key.Value
 		}
-		s.maskLiteralKeys(value, nextRole, nextTargets)
+		if cleaned := s.referenceProbeNode(value, nextRole, nextTargets); cleaned != value {
+			setProbeChild(i+1, cleaned)
+		}
 	}
+	return probe
+}
+
+func referenceChildRole(role fieldRole, key string, kind yaml.Kind, target referenceTargets) fieldRole {
+	next := childRole(role, key, kind)
+	if role != literalFields && next == literalFields && target != nil {
+		// Standalone files can use schema keywords as names for reference targets.
+		return objectFields
+	}
+	return next
 }
 
 func childRole(role fieldRole, key string, kind yaml.Kind) fieldRole {

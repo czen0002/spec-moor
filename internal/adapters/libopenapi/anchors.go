@@ -30,20 +30,22 @@ func (s *sourceReader) localSchemaAnchor(path, base, name string) (string, error
 	return (&url.URL{Fragment: pointer}).EscapedFragment(), nil
 }
 
-func (f *capturedFile) collectSchemaAnchors() {
+func (f *capturedFile) collectSchemaAnchors(targets referenceTargets) {
+	node := f.node.Content[0]
 	f.schemaAnchors = make(map[schemaAnchor]string)
-	f.indexSchemaAnchors(f.node.Content[0], objectFields, f.path, "")
+	f.indexSchemaAnchors(node, referenceRootRole(node, targets), targets, f.path, "")
 }
 
 var pointerEscapes = strings.NewReplacer("~", "~0", "/", "~1")
 
-func (f *capturedFile) indexSchemaAnchors(node *yaml.Node, role fieldRole, base, pointer string) {
+func (f *capturedFile) indexSchemaAnchors(node *yaml.Node, role fieldRole, targets referenceTargets, base, pointer string) {
 	if role == literalFields {
 		return
 	}
 	if node.Kind == yaml.SequenceNode {
 		for i, child := range node.Content {
-			f.indexSchemaAnchors(child, role, base, pointer+"/"+strconv.Itoa(i))
+			key := strconv.Itoa(i)
+			f.indexSchemaAnchors(child, role, targets[key], base, pointer+"/"+key)
 		}
 		return
 	}
@@ -65,6 +67,7 @@ func (f *capturedFile) indexSchemaAnchors(node *yaml.Node, role fieldRole, base,
 		if role == objectFields && key == "$anchor" && value.Tag == "!!str" {
 			f.schemaAnchors[schemaAnchor{base, value.Value}] = pointer
 		}
-		f.indexSchemaAnchors(value, childRole(role, key, value.Kind), base, pointer+"/"+pointerEscapes.Replace(key))
+		next := targets[key]
+		f.indexSchemaAnchors(value, referenceChildRole(role, key, value.Kind, next), next, base, pointer+"/"+pointerEscapes.Replace(key))
 	}
 }

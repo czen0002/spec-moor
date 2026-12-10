@@ -258,6 +258,47 @@ func TestLoaderCapturesDependenciesOfKeywordNamedEntries(t *testing.T) {
 	}
 }
 
+func TestLoaderCapturesDependenciesOfExternalPointerTargets(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		for _, tc := range []struct{ pointer, schema string }{
+			{"/example", `example:
+  type: object
+  properties:
+    member: {$ref: leaf.yaml}
+properties:
+  type: string
+`},
+			{"/Folder/example", `Folder:
+  example:
+    properties:
+      member: {$ref: leaf.yaml}
+  default: {$ref: 'urn:literal:unused'}
+`},
+		} {
+			t.Run(version+tc.pointer, func(t *testing.T) {
+				dir := t.TempDir()
+				root := writeFile(t, dir, "root.yaml", responseContract(version, "response.yaml#/Member"))
+				writeFile(t, dir, "response.yaml", responseFile("schema.yaml#"+tc.pointer))
+				writeFile(t, dir, "schema.yaml", tc.schema)
+				leaf := filepath.Join(dir, "leaf.yaml")
+				_, err := (libopenapi.Loader{}).Load(root)
+				var loadError *contract.LoadError
+				if !errors.As(err, &loadError) || !slices.Equal(loadError.MissingPaths, []string{leaf}) {
+					t.Errorf("expected typed error for missing leaf, got %#v (%v)", loadError, err)
+				}
+				writeFile(t, dir, "leaf.yaml", "type: string\n")
+				c, err := (libopenapi.Loader{}).Load(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if data, ok := c.Sources().Bytes(leaf); !ok || string(data) != "type: string\n" {
+					t.Fatalf("expected captured leaf, got %v", c.Sources().Paths())
+				}
+			})
+		}
+	}
+}
+
 func TestLoaderResolvesLocalSchemaAnchors(t *testing.T) {
 	for _, tc := range []struct {
 		name, reference, schema string
@@ -356,28 +397,66 @@ $defs:
 }
 
 func TestLoaderResolvesEmbeddedSchemaIDs(t *testing.T) {
-	dir := t.TempDir()
-	root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "response.yaml#/Member"))
-	writeFile(t, dir, "response.yaml", responseFile("schema.yaml"))
-	writeFile(t, dir, "schema.yaml", `$id: schema.yaml
+	for name, ref := range map[string]string{
+		"pointer": "embedded.yaml#/$defs/a~1b%20c",
+		"anchor":  "embedded.yaml#item",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "response.yaml#/Member"))
+			writeFile(t, dir, "response.yaml", responseFile("schema.yaml"))
+			writeFile(t, dir, "schema.yaml", `$id: schema.yaml
 type: object
 $defs:
   embedded:
     $id: embedded.yaml
     $defs:
-      Item: {$ref: item.yaml}
+      a/b c: {$anchor: item, $ref: item.yaml}
     properties:
-      nested: {$ref: '#/$defs/Item'}
+      nested: {$ref: '#/$defs/a~1b%20c'}
 properties:
-  value: {$ref: 'embedded.yaml#/$defs/Item'}
+  value: {$ref: '`+ref+`'}
 `)
-	item := writeFile(t, dir, "item.yaml", "type: string\n")
-	c, err := (libopenapi.Loader{}).Load(root)
-	if err != nil {
-		t.Fatal(err)
+			item := writeFile(t, dir, "item.yaml", "type: string\n")
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Sources().Bytes(item); !ok || len(c.Sources().Paths()) != 4 {
+				t.Fatalf("expected embedded schema's physical dependencies, got %v", c.Sources().Paths())
+			}
+		})
 	}
-	if _, ok := c.Sources().Bytes(item); !ok || len(c.Sources().Paths()) != 4 {
-		t.Fatalf("expected embedded schema's physical dependencies, got %v", c.Sources().Paths())
+}
+
+func TestLoaderResolvesResourcesInExternalPointerTarget(t *testing.T) {
+	for name, ref := range map[string]string{
+		"pointer": "embedded.yaml#/$defs/Item",
+		"anchor":  "embedded.yaml#item",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := writeFile(t, dir, "root.yaml", responseContract("3.1.0", "response.yaml#/Member"))
+			writeFile(t, dir, "response.yaml", responseFile("schema.yaml#/Folder/example"))
+			writeFile(t, dir, "schema.yaml", `Folder:
+  example:
+    $defs:
+      embedded:
+        $id: embedded.yaml
+        $defs:
+          Item: {$anchor: item, $ref: item.yaml}
+    properties:
+      value: {$ref: '`+ref+`'}
+`)
+			item := writeFile(t, dir, "item.yaml", "type: string\n")
+			c, err := (libopenapi.Loader{}).Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Sources().Bytes(item); !ok || len(c.Sources().Paths()) != 4 {
+				t.Fatalf("expected embedded schema's physical dependencies, got %v", c.Sources().Paths())
+			}
+		})
 	}
 }
 
