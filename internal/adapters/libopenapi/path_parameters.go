@@ -428,14 +428,20 @@ func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollecti
 }
 
 func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool) bool {
+	var uniqueItems bool
 	for _, schema := range shape {
 		minimum, maximum := schema.MinItems, schema.MaxItems
 		if kind == helpers.Object {
 			minimum, maximum = schema.MinProperties, schema.MaxProperties
 		}
+		uniqueItems = uniqueItems || schema.UniqueItems
 		if minimum != nil && len(tokens) < *minimum || maximum != nil && len(tokens) > *maximum {
 			return false
 		}
+	}
+	var distinctChoices [][]any
+	if kind == helpers.Array && uniqueItems && len(tokens) > 1 {
+		distinctChoices = make([][]any, len(tokens))
 	}
 	type ambiguity struct {
 		index   int
@@ -473,9 +479,26 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		if len(choices) == 0 {
 			return false
 		}
+		if distinctChoices != nil {
+			distinctChoices[i] = choices
+		}
 		values[i] = choices[0]
 		if len(choices) > 1 {
 			ambiguous = append(ambiguous, ambiguity{index: i, choices: choices})
+		}
+	}
+	if distinctChoices != nil {
+		if !assignDistinctPathChoices(ctx, distinctChoices, values) || ctx.Err() != nil {
+			return false
+		}
+		if valid() {
+			return true
+		}
+		if len(ambiguous) == 0 {
+			return false
+		}
+		for _, item := range ambiguous {
+			values[item.index] = item.choices[0]
 		}
 	}
 	for ctx.Err() == nil {
@@ -496,6 +519,38 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		}
 	}
 	return false
+}
+
+// Reassign earlier tokens to find a distinct scalar for every token. Go scalar
+// equality can miss numerically equal JSON values, so the schema still validates the assignment.
+func assignDistinctPathChoices(ctx context.Context, choices [][]any, values []any) bool {
+	owners := make(map[any]int, len(choices))
+	visited := make(map[any]int, len(choices))
+	var assign func(int, int) bool
+	assign = func(index, round int) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		for _, choice := range choices[index] {
+			if visited[choice] == round {
+				continue
+			}
+			visited[choice] = round
+			owner, occupied := owners[choice]
+			if !occupied || assign(owner, round) {
+				owners[choice] = index
+				values[index] = choice
+				return true
+			}
+		}
+		return false
+	}
+	for i := range choices {
+		if !assign(i, i+1) {
+			return false
+		}
+	}
+	return true
 }
 
 func pathItemSchema(schema *jsonschema.Schema, index int) *jsonschema.Schema {

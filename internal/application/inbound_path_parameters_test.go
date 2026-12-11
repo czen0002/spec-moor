@@ -283,6 +283,25 @@ paths:
           required: true
           schema: {type: array, maxItems: 2}
       responses: {'200': {description: OK}}
+  /unique-items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            allOf: [{uniqueItems: true}]
+            contains: {type: integer}
+      responses: {'200': {description: OK}}
+  /unique-numbers/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: array, uniqueItems: true, items: {type: number}}
+      responses: {'200': {description: OK}}
   /all-strings/{id}:
     get:
       parameters:
@@ -324,6 +343,14 @@ paths:
 		{"/contains-integer/blue,2.5", false},
 		{"/bounded-array/7,8", true},
 		{"/bounded-array/" + strings.Repeat("7,", 32) + "7", false},
+		{"/unique-items/7,8", true},
+		{"/unique-items/7,7", true},
+		{"/unique-items/10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18,19,19," +
+			"20,20,21,21,22,22,23,23,24,24,25,25,26,26,27,27,28,28,29,29,30,30,31,31", true},
+		{"/unique-items/" + strings.Repeat("7,", 24) + "7", false},
+		{"/unique-items/7,7,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31", false},
+		{"/unique-numbers/7,7.0", false},
+		{"/unique-numbers/9007199254740992,9007199254740993", true},
 		{"/all-strings/7,7,7,7,7,7,7,7", true},
 		{"/all-strings/7,7,7,7,7,7,7", false},
 		{"/no-integers/7,7,7,7,7,7,7,7", true},
