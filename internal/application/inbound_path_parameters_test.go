@@ -223,6 +223,76 @@ paths:
 	}
 }
 
+func TestInboundPathCollectionInterpretation(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            items: {type: [string, integer]}
+            const: ['7']
+      responses: {'200': {description: OK}}
+  /fields/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            allOf:
+              - type: object
+                additionalProperties: {type: [integer, string]}
+              - anyOf:
+                  - {enum: [{name: '7', count: 8}, {name: '9', count: 10}]}
+                  - {required: [alternate]}
+      responses: {'200': {description: OK}}
+  /search/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            items: {type: [integer, string]}
+            contains: {const: '7'}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		target string
+		valid  bool
+	}{
+		{"/items/7", true},
+		{"/items/8", false},
+		{"/fields/name,7,count,8", true},
+		{"/fields/name,9,count,10", true},
+		{"/fields/alternate,12", true},
+		{"/fields/name,7,count,10", false},
+		{"/search/7,8", true},
+		{"/search/6,8", false},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tt.target, nil), "")
+			if tt.valid {
+				if result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("unexpected Problem %+v", result.Problem)
+				}
+				return
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 ||
+				result.Violations[0].Kind != validation.ParameterViolation || result.Violations[0].ParameterLocation != "path" {
+				t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+			}
+		})
+	}
+}
+
 func TestInboundExternalPathParameterCoordinates(t *testing.T) {
 	root := t.TempDir()
 	writeService(t, filepath.Join(root, ".specmoor"), "version: 1\ncontract: ../contract.yaml\n")

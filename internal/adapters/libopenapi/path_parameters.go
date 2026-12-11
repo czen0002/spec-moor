@@ -1,6 +1,8 @@
 package libopenapi
 
 import (
+	"encoding/json"
+	"iter"
 	"net/url"
 	"slices"
 	"strconv"
@@ -22,7 +24,8 @@ type compiledPathParameter struct {
 	decodeContent func(string) (any, bool)
 	valid         func(any) bool
 	kinds         []string
-	shapes        [][]*jsonschema.Schema
+	collection    *jsonschema.Schema
+	literals      []any
 }
 
 // The pin validates parts of a path parameter in isolation. Compile the whole
@@ -63,7 +66,8 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 				if entry.decodeContent == nil {
 					entry.kinds = pathParameterKinds(comp)
 					if slices.Contains(entry.kinds, helpers.Array) || slices.Contains(entry.kinds, helpers.Object) {
-						entry.shapes = pathCollectionShapes(comp, make(map[*jsonschema.Schema]bool))
+						entry.collection = comp
+						entry.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
 					}
 				}
 			}
@@ -125,16 +129,8 @@ func (p compiledPathParameter) accepts(parameter *v3.Parameter, raw string) bool
 		return decoded && p.valid(value)
 	}
 	for _, kind := range p.kinds {
-		if kind != helpers.Array && kind != helpers.Object {
-			if value, ok := decodePathParameter(parameter, nil, kind, raw); ok && p.valid(value) {
-				return true
-			}
-			continue
-		}
-		for _, shape := range p.shapes {
-			if value, ok := decodePathParameter(parameter, shape, kind, raw); ok && p.valid(value) {
-				return true
-			}
+		if p.acceptsStyle(parameter, kind, raw) {
+			return true
 		}
 	}
 	return false
@@ -175,51 +171,78 @@ func collectPathTypes(schema *jsonschema.Schema, kinds []string, visited map[*js
 	return kinds
 }
 
-// Collection alternatives guide coercion as a unit. Build the shapes once so
-// request validation never enumerates combinations of individual wire tokens.
-func pathCollectionShapes(schema *jsonschema.Schema, visiting map[*jsonschema.Schema]bool) [][]*jsonschema.Schema {
-	if schema == nil || visiting[schema] {
-		return nil
+// Visit one combination of collection branches at a time, with Ref and AllOf
+// contributing mandatory constraints. The yielded slice is borrowed.
+func pathCollectionShapes(root *jsonschema.Schema, kind string, alternatives int) iter.Seq[[]*jsonschema.Schema] {
+	type step struct {
+		choices []*jsonschema.Schema
+		next    *step
 	}
-	visiting[schema] = true
-	defer delete(visiting, schema)
-
-	shapes := [][]*jsonschema.Schema{{schema}}
-	shapes = combinePathShapes(shapes, pathCollectionShapes(schema.Ref, visiting))
-	for _, conjunct := range schema.AllOf {
-		shapes = combinePathShapes(shapes, pathCollectionShapes(conjunct, visiting))
-	}
-	for _, alternatives := range [][]*jsonschema.Schema{schema.AnyOf, schema.OneOf} {
-		var choices [][]*jsonschema.Schema
-		for _, alternative := range alternatives {
-			choices = append(choices, pathCollectionShapes(alternative, visiting)...)
+	return func(yield func([]*jsonschema.Schema) bool) {
+		remaining := alternatives
+		var shape []*jsonschema.Schema
+		visiting := make(map[*jsonschema.Schema]bool)
+		var visit func(*step) bool
+		visit = func(current *step) bool {
+			if current == nil {
+				return yield(shape)
+			}
+			for i, schema := range current.choices {
+				if i != 0 {
+					if remaining == 0 {
+						return false
+					}
+					remaining--
+				}
+				if visiting[schema] {
+					if !visit(current.next) {
+						return false
+					}
+					continue
+				}
+				if schema.Types != nil && !slices.Contains(schema.Types.ToStrings(), kind) {
+					continue
+				}
+				next := current.next
+				for _, choices := range [][]*jsonschema.Schema{schema.OneOf, schema.AnyOf} {
+					if len(choices) != 0 {
+						next = &step{choices, next}
+					}
+				}
+				for i := len(schema.AllOf) - 1; i >= 0; i-- {
+					next = &step{schema.AllOf[i : i+1], next}
+				}
+				if schema.Ref != nil {
+					next = &step{[]*jsonschema.Schema{schema.Ref}, next}
+				}
+				visiting[schema] = true
+				shape = append(shape, schema)
+				keepGoing := visit(next)
+				shape = shape[:len(shape)-1]
+				delete(visiting, schema)
+				if !keepGoing {
+					return false
+				}
+			}
+			return true
 		}
-		shapes = combinePathShapes(shapes, choices)
+		visit(&step{choices: []*jsonschema.Schema{root}})
 	}
-	return shapes
 }
 
-func combinePathShapes(shapes, choices [][]*jsonschema.Schema) [][]*jsonschema.Schema {
-	if len(choices) == 0 {
-		return shapes
-	}
-	var result [][]*jsonschema.Schema
-	for _, shape := range shapes {
-		for _, choice := range choices {
-			result = append(result, slices.Concat(shape, choice))
-		}
-	}
-	return result
+type pathCollectionToken struct {
+	name  string
+	value string
 }
 
-func decodePathParameter(parameter *v3.Parameter, shape []*jsonschema.Schema, kind, raw string) (any, bool) {
+func (p compiledPathParameter) acceptsStyle(parameter *v3.Parameter, kind, raw string) bool {
 	style, explode := parameter.EffectiveStyle(), parameter.IsExploded()
 	delimiter := ","
 	switch style {
 	case helpers.LabelStyle:
 		value, ok := strings.CutPrefix(raw, ".")
 		if !ok {
-			return nil, false
+			return false
 		}
 		raw = value
 		if explode {
@@ -228,7 +251,7 @@ func decodePathParameter(parameter *v3.Parameter, shape []*jsonschema.Schema, ki
 	case helpers.MatrixStyle:
 		value, ok := strings.CutPrefix(raw, ";")
 		if !ok {
-			return nil, false
+			return false
 		}
 		raw = value
 		switch {
@@ -236,11 +259,11 @@ func decodePathParameter(parameter *v3.Parameter, shape []*jsonschema.Schema, ki
 			delimiter = ";"
 		default:
 			if strings.Contains(raw, ";") {
-				return nil, false
+				return false
 			}
 			name, value, _ := strings.Cut(raw, "=")
 			if unescapePathToken(name) != parameter.Name {
-				return nil, false
+				return false
 			}
 			raw = value
 		}
@@ -249,33 +272,183 @@ func decodePathParameter(parameter *v3.Parameter, shape []*jsonschema.Schema, ki
 	switch kind {
 	case helpers.Array:
 		parts := strings.Split(raw, delimiter)
-		values := make([]any, len(parts))
+		tokens := make([]pathCollectionToken, len(parts))
 		for i, token := range parts {
 			if explode && style == helpers.MatrixStyle {
 				name, value, _ := strings.Cut(token, "=")
 				if unescapePathToken(name) != parameter.Name {
-					return nil, false
+					return false
 				}
 				token = value
 			}
-			var items []*jsonschema.Schema
-			for _, schema := range shape {
-				if item := pathItemSchema(schema, i); item != nil {
-					items = append(items, item)
-				}
+			tokens[i].value = unescapePathToken(token)
+		}
+		return p.acceptsCollection(kind, tokens)
+	case helpers.Object:
+		tokens, ok := pathObjectTokens(raw, delimiter, explode, style == helpers.MatrixStyle)
+		return ok && p.acceptsCollection(kind, tokens)
+	default:
+		value, ok := pathScalar(unescapePathToken(raw), kind)
+		return ok && p.valid(value)
+	}
+}
+
+func (p compiledPathParameter) acceptsCollection(kind string, tokens []pathCollectionToken) bool {
+	// shortcut: allow 128 branch backtracks and 128 extra lexical interpretations
+	// per kind, revisit if Contracts need wider ambiguous paths.
+	const limit = 128
+	remaining := limit
+	values := make([]any, len(tokens))
+	valid := func() bool { return p.valid(values) }
+	if kind == helpers.Object {
+		object := make(map[string]any, len(tokens))
+		valid = func() bool {
+			for i, token := range tokens {
+				object[token.name] = values[i]
 			}
-			value, ok := decodePathScalar(token, items)
-			if !ok {
-				return nil, false
+			return p.valid(object)
+		}
+	}
+	tryLiterals := func(literals []any) bool {
+		return slices.ContainsFunc(literals, func(literal any) bool {
+			return decodePathCollectionLiteral(literal, kind, tokens, values) && valid()
+		})
+	}
+	if p.literals != nil {
+		return tryLiterals(p.literals)
+	}
+	for shape := range pathCollectionShapes(p.collection, kind, limit) {
+		if literals := pathCollectionLiterals(shape...); literals != nil {
+			if tryLiterals(literals) {
+				return true
+			}
+		} else if acceptsPathChoices(kind, tokens, shape, values, valid, &remaining) {
+			return true
+		}
+	}
+	return false
+}
+
+// A selected branch with const or enum provides a finite set of type layouts.
+func pathCollectionLiterals(shape ...*jsonschema.Schema) []any {
+	for _, schema := range shape {
+		if schema.Const != nil {
+			return []any{*schema.Const}
+		}
+		if schema.Enum != nil {
+			return schema.Enum.Values
+		}
+	}
+	return nil
+}
+
+func requiredPathLiterals(schema *jsonschema.Schema, visited map[*jsonschema.Schema]bool) []any {
+	if schema == nil || visited[schema] {
+		return nil
+	}
+	visited[schema] = true
+	if literals := pathCollectionLiterals(schema); literals != nil {
+		return literals
+	}
+	if literals := requiredPathLiterals(schema.Ref, visited); literals != nil {
+		return literals
+	}
+	for _, conjunct := range schema.AllOf {
+		if literals := requiredPathLiterals(conjunct, visited); literals != nil {
+			return literals
+		}
+	}
+	return nil
+}
+
+func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollectionToken, values []any) bool {
+	array, _ := literal.([]any)
+	object, _ := literal.(map[string]any)
+	if kind == helpers.Array && len(array) != len(tokens) || kind == helpers.Object && len(object) != len(tokens) {
+		return false
+	}
+	for i, token := range tokens {
+		var hint any
+		if kind == helpers.Array {
+			hint = array[i]
+		} else {
+			hint = object[token.name]
+		}
+		switch hint := hint.(type) {
+		case string:
+			if token.value != hint {
+				return false
+			}
+			values[i] = hint
+		case bool:
+			value, err := strconv.ParseBool(token.value)
+			if err != nil || value != hint {
+				return false
 			}
 			values[i] = value
+		case json.Number, float64, int64:
+			value, ok := pathScalar(token.value, helpers.Integer)
+			if !ok {
+				value, ok = pathScalar(token.value, helpers.Number)
+			}
+			if !ok {
+				return false
+			}
+			values[i] = value
+		default:
+			return false
 		}
-		return values, true
-	case helpers.Object:
-		return decodePathObject(shape, raw, delimiter, explode, style == helpers.MatrixStyle)
-	default:
-		return pathScalar(unescapePathToken(raw), kind)
 	}
+	return true
+}
+
+func acceptsPathChoices(kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool, remaining *int) bool {
+	type ambiguity struct {
+		index   int
+		choices []any
+		next    int
+	}
+	var ambiguous []ambiguity
+	for i, token := range tokens {
+		var constraints []*jsonschema.Schema
+		for _, schema := range shape {
+			if kind == helpers.Object {
+				constraints = appendPathPropertySchemas(constraints, schema, token.name)
+			} else if item := pathItemSchema(schema, i); item != nil {
+				constraints = append(constraints, item)
+			}
+		}
+		choices := pathScalarChoices(token.value, constraints)
+		if len(choices) == 0 {
+			return false
+		}
+		values[i] = choices[0]
+		if len(choices) > 1 {
+			ambiguous = append(ambiguous, ambiguity{index: i, choices: choices})
+		}
+	}
+	if valid() {
+		return true
+	}
+	for *remaining > 0 {
+		position := len(ambiguous) - 1
+		for ; position >= 0; position-- {
+			item := &ambiguous[position]
+			item.next = (item.next + 1) % len(item.choices)
+			values[item.index] = item.choices[item.next]
+			if item.next != 0 {
+				break
+			}
+		}
+		if position < 0 {
+			break
+		}
+		*remaining -= 1
+		if valid() {
+			return true
+		}
+	}
+	return false
 }
 
 func pathItemSchema(schema *jsonschema.Schema, index int) *jsonschema.Schema {
@@ -298,9 +471,10 @@ func pathItemSchema(schema *jsonschema.Schema, index int) *jsonschema.Schema {
 	return nil
 }
 
-func decodePathObject(shape []*jsonschema.Schema, raw, delimiter string, explode, matrix bool) (any, bool) {
+func pathObjectTokens(raw, delimiter string, explode, matrix bool) ([]pathCollectionToken, bool) {
 	parts := strings.Split(raw, delimiter)
-	values := make(map[string]any)
+	var tokens []pathCollectionToken
+	seen := make(map[string]bool)
 	for i := 0; i < len(parts); i++ {
 		key := parts[i]
 		var value string
@@ -318,20 +492,13 @@ func decodePathObject(shape []*jsonschema.Schema, raw, delimiter string, explode
 			value = parts[i]
 		}
 		key = unescapePathToken(key)
-		if _, exists := values[key]; exists {
+		if seen[key] {
 			return nil, false
 		}
-		var properties []*jsonschema.Schema
-		for _, schema := range shape {
-			properties = appendPathPropertySchemas(properties, schema, key)
-		}
-		decoded, ok := decodePathScalar(value, properties)
-		if !ok {
-			return nil, false
-		}
-		values[key] = decoded
+		seen[key] = true
+		tokens = append(tokens, pathCollectionToken{key, unescapePathToken(value)})
 	}
-	return values, true
+	return tokens, true
 }
 
 func appendPathPropertySchemas(schemas []*jsonschema.Schema, parent *jsonschema.Schema, name string) []*jsonschema.Schema {
@@ -358,17 +525,17 @@ func unescapePathToken(raw string) string {
 	return value
 }
 
-func decodePathScalar(raw string, schemas []*jsonschema.Schema) (any, bool) {
-	value := unescapePathToken(raw)
+func pathScalarChoices(value string, schemas []*jsonschema.Schema) []any {
+	var choices []any
 	for _, kind := range pathParameterKinds(schemas...) {
 		candidate, ok := pathScalar(value, kind)
 		if ok && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
 			return schema.Validate(candidate) != nil
 		}) {
-			return candidate, true
+			choices = append(choices, candidate)
 		}
 	}
-	return nil, false
+	return choices
 }
 
 func pathScalar(value, kind string) (any, bool) {
