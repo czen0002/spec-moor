@@ -61,6 +61,36 @@ paths:
               - {type: array, items: {allOf: [{type: integer}, {minimum: 7}]}}
               - {minItems: 2}
       responses: {'200': {description: OK}}
+  /alternative-items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            items:
+              oneOf:
+                - {type: string, enum: [latest]}
+                - {type: integer, minimum: 5}
+      responses: {'200': {description: OK}}
+  /alternative-object/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            oneOf:
+              - type: object
+                required: [tag]
+                properties:
+                  tag: {type: string, enum: [latest]}
+              - type: object
+                required: [tag]
+                properties:
+                  tag: {type: integer, minimum: 5}
+      responses: {'200': {description: OK}}
   /array/member-{id}.json:
     get:
       parameters:
@@ -146,6 +176,13 @@ paths:
 				{"/composed-array/7,8", true},
 				{"/composed-array/7,6", false},
 				{"/composed-array/7", false},
+				{"/alternative-items/latest", true},
+				{"/alternative-items/7", true},
+				{"/alternative-items/latest,7", true},
+				{"/alternative-items/latest,4", false},
+				{"/alternative-object/tag,latest", true},
+				{"/alternative-object/tag,7", true},
+				{"/alternative-object/tag,4", false},
 				{"/array/m%65mber-a%2Cb,a%2Fb,%252F.json", true},
 				{"/array/member-allowed.json", false},
 				{"/array/member-allowed,private-value.json", false},
