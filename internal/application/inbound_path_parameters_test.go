@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/czen/specmoor/internal/application"
 	"github.com/czen/specmoor/internal/validation"
@@ -266,6 +267,22 @@ paths:
             items: {type: [integer, string]}
             contains: {const: '7'}
       responses: {'200': {description: OK}}
+  /contains-integer/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: array, contains: {type: integer}}
+      responses: {'200': {description: OK}}
+  /bounded-array/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: array, maxItems: 2}
+      responses: {'200': {description: OK}}
   /all-strings/{id}:
     get:
       parameters:
@@ -302,12 +319,22 @@ paths:
 		{"/fields/name,7,count,10", false},
 		{"/search/7,8", true},
 		{"/search/6,8", false},
+		{"/contains-integer/7,blue", true},
+		{"/contains-integer/7,8", true},
+		{"/contains-integer/blue,2.5", false},
+		{"/bounded-array/7,8", true},
+		{"/bounded-array/" + strings.Repeat("7,", 32) + "7", false},
 		{"/all-strings/7,7,7,7,7,7,7,7", true},
 		{"/all-strings/7,7,7,7,7,7,7", false},
 		{"/no-integers/7,7,7,7,7,7,7,7", true},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
-			result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tt.target, nil), "")
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result := service.ValidateRequest(httptest.NewRequestWithContext(ctx, http.MethodGet, tt.target, nil), "")
+			if result.Err != nil {
+				t.Fatalf("request validation failed: %v", result.Err)
+			}
 			if tt.valid {
 				if result.Problem != nil || len(result.Violations) != 0 {
 					t.Fatalf("unexpected Problem %+v", result.Problem)

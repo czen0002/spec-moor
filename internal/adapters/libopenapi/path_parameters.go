@@ -428,6 +428,15 @@ func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollecti
 }
 
 func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool) bool {
+	for _, schema := range shape {
+		minimum, maximum := schema.MinItems, schema.MaxItems
+		if kind == helpers.Object {
+			minimum, maximum = schema.MinProperties, schema.MaxProperties
+		}
+		if minimum != nil && len(tokens) < *minimum || maximum != nil && len(tokens) > *maximum {
+			return false
+		}
+	}
 	type ambiguity struct {
 		index   int
 		choices []any
@@ -564,10 +573,17 @@ func unescapePathToken(raw string) string {
 }
 
 func pathScalarChoices(value string, schemas []*jsonschema.Schema) []any {
+	// Collection-wide constraints can require a type absent from the member schema.
+	kinds := pathParameterKinds(schemas...)
+	for _, kind := range []string{helpers.Boolean, helpers.Number} {
+		if !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
 	var choices []any
-	for _, kind := range pathParameterKinds(schemas...) {
+	for _, kind := range kinds {
 		candidate, ok := pathScalar(value, kind)
-		if ok && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
+		if ok && !slices.Contains(choices, candidate) && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
 			return schema.Validate(candidate) != nil
 		}) {
 			choices = append(choices, candidate)
