@@ -1,7 +1,10 @@
 package application_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,6 +266,29 @@ paths:
             items: {type: [integer, string]}
             contains: {const: '7'}
       responses: {'200': {description: OK}}
+  /all-strings/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            items: {type: [integer, string]}
+            contains: {type: string}
+            minContains: 8
+      responses: {'200': {description: OK}}
+  /no-integers/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            items: {type: [integer, string]}
+            not: {contains: {type: integer}}
+      responses: {'200': {description: OK}}
 `)
 	for _, tt := range []struct {
 		target string
@@ -276,6 +302,9 @@ paths:
 		{"/fields/name,7,count,10", false},
 		{"/search/7,8", true},
 		{"/search/6,8", false},
+		{"/all-strings/7,7,7,7,7,7,7,7", true},
+		{"/all-strings/7,7,7,7,7,7,7", false},
+		{"/no-integers/7,7,7,7,7,7,7,7", true},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
 			result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tt.target, nil), "")
@@ -290,6 +319,86 @@ paths:
 				t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
 			}
 		})
+	}
+}
+
+func TestInboundPathArrayWithLateSchemaAlternative(t *testing.T) {
+	var alternatives strings.Builder
+	for i := range 129 {
+		fmt.Fprintf(&alternatives, "              - {const: [item%d]}\n", i)
+	}
+	alternatives.WriteString("              - {items: {type: integer}}\n")
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            anyOf:
+`+alternatives.String()+`      responses: {'200': {description: OK}}
+`)
+
+	result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, "/items/7", nil), "")
+	if result.Problem != nil || len(result.Violations) != 0 {
+		t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+	}
+}
+
+func TestInboundPathParameterWithoutExplicitType(t *testing.T) {
+	for _, tt := range []struct {
+		name, schema, valid, invalid string
+	}{
+		{"number const", "{const: 7}", "7", "8"},
+		{"array const", "{const: ['7']}", "7", "8"},
+		{"object enum", "{enum: [{enabled: true, count: 7}]}", "enabled,true,count,7", "enabled,false,count,7"},
+		{"large integer enum", "{enum: [9007199254740993]}", "9007199254740993", "9007199254740992"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: `+tt.schema+`
+      responses: {'200': {description: OK}}
+`)
+			result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, "/items/"+tt.valid, nil), "")
+			if result.Problem != nil || len(result.Violations) != 0 {
+				t.Fatalf("valid request got Problem %+v and violations %+v", result.Problem, result.Violations)
+			}
+			result = service.ValidateRequest(httptest.NewRequest(http.MethodGet, "/items/"+tt.invalid, nil), "")
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("invalid request got Problem %+v and violations %+v", result.Problem, result.Violations)
+			}
+		})
+	}
+}
+
+func TestInboundRequestCancellation(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses: {'200': {description: OK}}
+`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	result := service.ValidateRequest(httptest.NewRequestWithContext(ctx, http.MethodGet, "/items/private-value", nil), "")
+	if !errors.Is(result.Err, context.Canceled) || result.Problem != nil || len(result.Violations) != 0 {
+		t.Fatalf("error = %v, Problem = %+v, violations = %+v", result.Err, result.Problem, result.Violations)
 	}
 }
 

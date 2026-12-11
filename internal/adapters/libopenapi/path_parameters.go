@@ -1,6 +1,7 @@
 package libopenapi
 
 import (
+	"context"
 	"encoding/json"
 	"iter"
 	"net/url"
@@ -98,9 +99,12 @@ func pathContentDecoder(registry *content.Registry, mediaType string, media *v3.
 	}
 }
 
-func (v *requestValidator) validatePathParameters(match contract.RequestMatch, params []*v3.Parameter) []validation.Violation {
+func (v *requestValidator) validatePathParameters(ctx context.Context, match contract.RequestMatch, params []*v3.Parameter) []validation.Violation {
 	var findings []validation.Violation
 	for _, parameter := range params {
+		if ctx.Err() != nil {
+			return nil
+		}
 		entry, known := v.pathParameters[parameter]
 		if !known {
 			continue
@@ -109,8 +113,11 @@ func (v *requestValidator) validatePathParameters(match contract.RequestMatch, p
 		if !captured && (parameter.Required == nil || !*parameter.Required) {
 			continue
 		}
-		if captured && entry.valid != nil && entry.accepts(parameter, raw) {
+		if captured && entry.valid != nil && entry.accepts(ctx, parameter, raw) {
 			continue
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		item := newViolation(validation.ParameterViolation, "The request parameter does not satisfy the Contract.")
 		item.ParameterName, item.ParameterLocation = parameter.Name, helpers.Path
@@ -123,13 +130,16 @@ func (v *requestValidator) validatePathParameters(match contract.RequestMatch, p
 	return findings
 }
 
-func (p compiledPathParameter) accepts(parameter *v3.Parameter, raw string) bool {
+func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string) bool {
 	if p.decodeContent != nil {
 		value, decoded := p.decodeContent(raw)
 		return decoded && p.valid(value)
 	}
 	for _, kind := range p.kinds {
-		if p.acceptsStyle(parameter, kind, raw) {
+		if ctx.Err() != nil {
+			return false
+		}
+		if p.acceptsStyle(ctx, parameter, kind, raw) {
 			return true
 		}
 	}
@@ -162,6 +172,11 @@ func collectPathTypes(schema *jsonschema.Schema, kinds []string, visited map[*js
 		}
 		return kinds
 	}
+	for _, literal := range pathCollectionLiterals(schema) {
+		if kind := pathLiteralKind(literal); kind != "" && !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
 	kinds = collectPathTypes(schema.Ref, kinds, visited)
 	for _, alternatives := range [][]*jsonschema.Schema{schema.AllOf, schema.AnyOf, schema.OneOf} {
 		for _, alternative := range alternatives {
@@ -171,15 +186,31 @@ func collectPathTypes(schema *jsonschema.Schema, kinds []string, visited map[*js
 	return kinds
 }
 
+func pathLiteralKind(value any) string {
+	switch value.(type) {
+	case string:
+		return helpers.String
+	case bool:
+		return helpers.Boolean
+	case json.Number, float32, float64, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return helpers.Number
+	case []any:
+		return helpers.Array
+	case map[string]any:
+		return helpers.Object
+	default:
+		return ""
+	}
+}
+
 // Visit one combination of collection branches at a time, with Ref and AllOf
 // contributing mandatory constraints. The yielded slice is borrowed.
-func pathCollectionShapes(root *jsonschema.Schema, kind string, alternatives int) iter.Seq[[]*jsonschema.Schema] {
+func pathCollectionShapes(ctx context.Context, root *jsonschema.Schema, kind string) iter.Seq[[]*jsonschema.Schema] {
 	type step struct {
 		choices []*jsonschema.Schema
 		next    *step
 	}
 	return func(yield func([]*jsonschema.Schema) bool) {
-		remaining := alternatives
 		var shape []*jsonschema.Schema
 		visiting := make(map[*jsonschema.Schema]bool)
 		var visit func(*step) bool
@@ -187,12 +218,9 @@ func pathCollectionShapes(root *jsonschema.Schema, kind string, alternatives int
 			if current == nil {
 				return yield(shape)
 			}
-			for i, schema := range current.choices {
-				if i != 0 {
-					if remaining == 0 {
-						return false
-					}
-					remaining--
+			for _, schema := range current.choices {
+				if ctx.Err() != nil {
+					return false
 				}
 				if visiting[schema] {
 					if !visit(current.next) {
@@ -235,7 +263,7 @@ type pathCollectionToken struct {
 	value string
 }
 
-func (p compiledPathParameter) acceptsStyle(parameter *v3.Parameter, kind, raw string) bool {
+func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string) bool {
 	style, explode := parameter.EffectiveStyle(), parameter.IsExploded()
 	delimiter := ","
 	switch style {
@@ -283,21 +311,17 @@ func (p compiledPathParameter) acceptsStyle(parameter *v3.Parameter, kind, raw s
 			}
 			tokens[i].value = unescapePathToken(token)
 		}
-		return p.acceptsCollection(kind, tokens)
+		return p.acceptsCollection(ctx, kind, tokens)
 	case helpers.Object:
 		tokens, ok := pathObjectTokens(raw, delimiter, explode, style == helpers.MatrixStyle)
-		return ok && p.acceptsCollection(kind, tokens)
+		return ok && p.acceptsCollection(ctx, kind, tokens)
 	default:
 		value, ok := pathScalar(unescapePathToken(raw), kind)
 		return ok && p.valid(value)
 	}
 }
 
-func (p compiledPathParameter) acceptsCollection(kind string, tokens []pathCollectionToken) bool {
-	// shortcut: allow 128 branch backtracks and 128 extra lexical interpretations
-	// per kind, revisit if Contracts need wider ambiguous paths.
-	const limit = 128
-	remaining := limit
+func (p compiledPathParameter) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken) bool {
 	values := make([]any, len(tokens))
 	valid := func() bool { return p.valid(values) }
 	if kind == helpers.Object {
@@ -310,26 +334,32 @@ func (p compiledPathParameter) acceptsCollection(kind string, tokens []pathColle
 		}
 	}
 	tryLiterals := func(literals []any) bool {
-		return slices.ContainsFunc(literals, func(literal any) bool {
-			return decodePathCollectionLiteral(literal, kind, tokens, values) && valid()
-		})
+		for _, literal := range literals {
+			if ctx.Err() != nil {
+				return false
+			}
+			if decodePathCollectionLiteral(literal, kind, tokens, values) && valid() {
+				return true
+			}
+		}
+		return false
 	}
 	if p.literals != nil {
 		return tryLiterals(p.literals)
 	}
-	for shape := range pathCollectionShapes(p.collection, kind, limit) {
+	for shape := range pathCollectionShapes(ctx, p.collection, kind) {
 		if literals := pathCollectionLiterals(shape...); literals != nil {
 			if tryLiterals(literals) {
 				return true
 			}
-		} else if acceptsPathChoices(kind, tokens, shape, values, valid, &remaining) {
+		} else if acceptsPathChoices(ctx, kind, tokens, shape, values, valid) {
 			return true
 		}
 	}
 	return false
 }
 
-// A selected branch with const or enum provides a finite set of type layouts.
+// Const and enum provide a finite set of value types and collection layouts.
 func pathCollectionLiterals(shape ...*jsonschema.Schema) []any {
 	for _, schema := range shape {
 		if schema.Const != nil {
@@ -386,23 +416,18 @@ func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollecti
 				return false
 			}
 			values[i] = value
-		case json.Number, float64, int64:
-			value, ok := pathScalar(token.value, helpers.Integer)
-			if !ok {
-				value, ok = pathScalar(token.value, helpers.Number)
-			}
+		default:
+			value, ok := pathScalar(token.value, pathLiteralKind(hint))
 			if !ok {
 				return false
 			}
 			values[i] = value
-		default:
-			return false
 		}
 	}
 	return true
 }
 
-func acceptsPathChoices(kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool, remaining *int) bool {
+func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool) bool {
 	type ambiguity struct {
 		index   int
 		choices []any
@@ -410,12 +435,29 @@ func acceptsPathChoices(kind string, tokens []pathCollectionToken, shape []*json
 	}
 	var ambiguous []ambiguity
 	for i, token := range tokens {
+		if ctx.Err() != nil {
+			return false
+		}
 		var constraints []*jsonschema.Schema
 		for _, schema := range shape {
 			if kind == helpers.Object {
 				constraints = appendPathPropertySchemas(constraints, schema, token.name)
-			} else if item := pathItemSchema(schema, i); item != nil {
+				continue
+			}
+			if item := pathItemSchema(schema, i); item != nil {
 				constraints = append(constraints, item)
+			}
+			if schema.Contains != nil {
+				minimum := 1
+				if schema.MinContains != nil {
+					minimum = *schema.MinContains
+				}
+				if minimum > len(tokens) {
+					return false
+				}
+				if minimum == len(tokens) {
+					constraints = append(constraints, schema.Contains)
+				}
 			}
 		}
 		choices := pathScalarChoices(token.value, constraints)
@@ -427,10 +469,10 @@ func acceptsPathChoices(kind string, tokens []pathCollectionToken, shape []*json
 			ambiguous = append(ambiguous, ambiguity{index: i, choices: choices})
 		}
 	}
-	if valid() {
-		return true
-	}
-	for *remaining > 0 {
+	for ctx.Err() == nil {
+		if valid() {
+			return true
+		}
 		position := len(ambiguous) - 1
 		for ; position >= 0; position-- {
 			item := &ambiguous[position]
@@ -442,10 +484,6 @@ func acceptsPathChoices(kind string, tokens []pathCollectionToken, shape []*json
 		}
 		if position < 0 {
 			break
-		}
-		*remaining -= 1
-		if valid() {
-			return true
 		}
 	}
 	return false
@@ -546,6 +584,9 @@ func pathScalar(value, kind string) (any, bool) {
 		n, err := helpers.ParseInteger(value)
 		return n, err == nil
 	case helpers.Number:
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return n, true
+		}
 		n, err := helpers.ParseNumber(value)
 		return n, err == nil
 	case helpers.Boolean:

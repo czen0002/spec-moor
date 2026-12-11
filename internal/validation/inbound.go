@@ -12,15 +12,20 @@ type RequestValidator interface {
 	ValidateRequest(match contract.RequestMatch, request *http.Request) []Violation
 }
 
-// InboundResult carries the Operation match, safe findings and any rejection.
+// InboundResult carries the Operation match, safe findings and any rejection or cancellation.
 type InboundResult struct {
 	Match      contract.RequestMatch
 	Mode       config.ValidationMode
 	Violations []Violation
 	Problem    *Problem
+	Err        error `json:"-"`
 }
 
 func Inbound(c *contract.Contract, validator RequestValidator, request *http.Request, operationModes map[string]config.ValidationMode, cliMode config.ValidationMode, service config.Validation) InboundResult {
+	ctx := request.Context()
+	if err := ctx.Err(); err != nil {
+		return InboundResult{Err: err}
+	}
 	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
 	result := InboundResult{Match: match}
 	op := match.Operation
@@ -42,7 +47,11 @@ func Inbound(c *contract.Contract, validator RequestValidator, request *http.Req
 			Kind: CredentialViolation, Direction: InboundDirection, Reason: "Required credentials are missing.",
 		})
 	}
-	result.Violations = append(result.Violations, validator.ValidateRequest(match, request)...)
+	findings := validator.ValidateRequest(match, request)
+	if err := ctx.Err(); err != nil {
+		return InboundResult{Match: match, Mode: result.Mode, Err: err}
+	}
+	result.Violations = append(result.Violations, findings...)
 	if result.Mode == config.Strict && len(result.Violations) > 0 {
 		status := http.StatusBadRequest
 		for _, violation := range result.Violations {

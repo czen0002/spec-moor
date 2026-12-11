@@ -97,7 +97,10 @@ func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request 
 	path := match.Operation.Path()
 	pathItem := v.paths[request.Method+" "+path]
 	params := helpers.ExtractParamsForOperation(request, pathItem)
-	violations := v.validatePathParameters(match, params)
+	violations := v.validatePathParameters(request.Context(), match, params)
+	if request.Context().Err() != nil {
+		return nil
+	}
 	parameters := v.validator.GetParameterValidator()
 	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, pathItem, path)
 	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, pathItem, path)
