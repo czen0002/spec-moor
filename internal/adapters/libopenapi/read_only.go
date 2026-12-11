@@ -1,6 +1,7 @@
 package libopenapi
 
 import (
+	"maps"
 	"regexp"
 	"strconv"
 
@@ -39,7 +40,11 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 			return
 		}
 		seen[schema] = true
-		compile(schema.If.Schema())
+		for _, proxy := range []*base.SchemaProxy{schema.If, schema.Contains} {
+			candidate := proxy.Schema()
+			compile(candidate)
+			visit(candidate)
+		}
 		for _, branches := range [][]*base.SchemaProxy{schema.AnyOf, schema.OneOf} {
 			for _, branch := range branches {
 				candidate := branch.Schema()
@@ -66,6 +71,9 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 		}
 		if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
 			visit(schema.AdditionalProperties.A.Schema())
+		}
+		if schema.UnevaluatedProperties != nil && schema.UnevaluatedProperties.IsA() {
+			visit(schema.UnevaluatedProperties.A.Schema())
 		}
 	}
 	for _, path := range paths.PathItems.FromOldest() {
@@ -115,11 +123,14 @@ func (v *requestValidator) readOnlyViolations(schema *base.Schema, data any) []v
 
 // Walk the decoded data so branch selection, array indexes, and literal property
 // names do not depend on the pinned strict validator's display-path syntax.
-func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnlyLocation, visited map[*base.Schema]bool) {
+// Return the property names or array indexes evaluated by this schema so an
+// enclosing applicator can apply unevaluated constraints to the remainder.
+func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnlyLocation, visited map[*base.Schema]bool) map[string]bool {
 	if schema == nil || visited[schema] {
-		return
+		return nil
 	}
 	visited[schema] = true
+	defer delete(visited, schema)
 
 	if location.property && schema.ReadOnly != nil && *schema.ReadOnly {
 		finding := readOnlyFinding{location.pointer, schema}
@@ -130,61 +141,78 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 			c.validator.locations.set(&item, followNode(schemaNode(schema), []string{"readOnly"}))
 			c.findings = append(c.findings, item)
 		}
-		return
 	}
 
+	evaluated := make(map[string]bool)
+	walkBranch := func(branch *base.Schema) {
+		maps.Copy(evaluated, c.walk(branch, data, location, visited))
+	}
 	for _, branch := range schema.AllOf {
-		c.walk(branch.Schema(), data, location, visited)
+		walkBranch(branch.Schema())
 	}
 	for _, branches := range [][]*base.SchemaProxy{schema.AnyOf, schema.OneOf} {
 		for _, branch := range branches {
 			if candidate := branch.Schema(); c.validator.matchesBranch(candidate, data) {
-				c.walk(candidate, data, location, visited)
+				walkBranch(candidate)
 			}
 		}
 	}
 	if condition := schema.If.Schema(); condition != nil {
 		branch := schema.Else
 		if c.validator.matchesBranch(condition, data) {
+			walkBranch(condition)
 			branch = schema.Then
 		}
-		c.walk(branch.Schema(), data, location, visited)
+		walkBranch(branch.Schema())
 	}
 
 	switch value := data.(type) {
 	case map[string]any:
-		c.walkObject(schema, value, location, visited)
-	case []any:
-		// Other applicators can already have evaluated these positions.
-		unevaluated := len(schema.AllOf)+len(schema.AnyOf)+len(schema.OneOf) == 0 && schema.If == nil && schema.Contains == nil
-		for i, item := range value {
-			var proxy *base.SchemaProxy
-			switch {
-			case i < len(schema.PrefixItems):
-				proxy = schema.PrefixItems[i]
-			case schema.Items != nil:
-				proxy = schema.Items.A
-			case unevaluated:
-				proxy = schema.UnevaluatedItems
+		for name, proxy := range schema.DependentSchemas.FromOldest() {
+			if _, present := value[name]; present {
+				walkBranch(proxy.Schema())
 			}
-			c.walk(proxy.Schema(), item, location.child(strconv.Itoa(i), false, false), make(map[*base.Schema]bool))
+		}
+		c.walkObject(schema, value, location, evaluated)
+	case []any:
+		c.walkArray(schema, value, location, evaluated)
+	}
+	return evaluated
+}
+
+func (c *readOnlyCollector) walkArray(schema *base.Schema, array []any, location readOnlyLocation, evaluated map[string]bool) {
+	contains := schema.Contains.Schema()
+	for i, item := range array {
+		index := strconv.Itoa(i)
+		child := location.child(index, false, false)
+		switch {
+		case i < len(schema.PrefixItems):
+			evaluated[index] = true
+			c.walk(schema.PrefixItems[i].Schema(), item, child, make(map[*base.Schema]bool))
+		case schema.Items != nil:
+			evaluated[index] = true
+			c.walk(schema.Items.A.Schema(), item, child, make(map[*base.Schema]bool))
+		}
+		if c.validator.matchesBranch(contains, item) {
+			evaluated[index] = true
+			c.walk(contains, item, child, make(map[*base.Schema]bool))
+		}
+		if !evaluated[index] && schema.UnevaluatedItems != nil {
+			evaluated[index] = true
+			c.walk(schema.UnevaluatedItems.Schema(), item, child, make(map[*base.Schema]bool))
 		}
 	}
 }
 
-func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]any, location readOnlyLocation, visited map[*base.Schema]bool) {
+func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]any, location readOnlyLocation, evaluated map[string]bool) {
 	for name, proxy := range schema.Properties.FromOldest() {
 		if value, present := object[name]; present {
+			evaluated[name] = true
 			c.walk(proxy.Schema(), value, location.child(name, false, true), make(map[*base.Schema]bool))
 		}
 	}
-	for name, proxy := range schema.DependentSchemas.FromOldest() {
-		if _, present := object[name]; present {
-			c.walk(proxy.Schema(), object, location, visited)
-		}
-	}
 	var patternMatches map[string]bool
-	if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
+	if schema.AdditionalProperties != nil {
 		patternMatches = make(map[string]bool)
 	}
 	for pattern, proxy := range schema.PatternProperties.FromOldest() {
@@ -194,6 +222,7 @@ func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]an
 		}
 		for name, value := range object {
 			if expression.MatchString(name) {
+				evaluated[name] = true
 				if patternMatches != nil {
 					patternMatches[name] = true
 				}
@@ -206,7 +235,17 @@ func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]an
 		additional := schema.AdditionalProperties.A.Schema()
 		for name, value := range object {
 			if !patternMatches[name] && (schema.Properties == nil || schema.Properties.GetOrZero(name) == nil) {
+				evaluated[name] = true
 				c.walk(additional, value, location.child(name, true, true), make(map[*base.Schema]bool))
+			}
+		}
+	}
+	if schema.UnevaluatedProperties != nil {
+		remaining := schema.UnevaluatedProperties.A.Schema()
+		for name, value := range object {
+			if !evaluated[name] {
+				evaluated[name] = true
+				c.walk(remaining, value, location.child(name, true, true), make(map[*base.Schema]bool))
 			}
 		}
 	}

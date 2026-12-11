@@ -390,6 +390,17 @@ paths:
           application/x-unknown:
             schema: {type: object}
       responses: {'200': {description: OK}}
+  /standard:
+    post:
+      requestBody:
+        content:
+          text/plain:
+            schema: {type: string, enum: [allowed]}
+          application/xml:
+            schema: {type: object, required: [label], properties: {label: {type: string}}}
+          application/x-www-form-urlencoded:
+            schema: {type: object, properties: {assigned: {type: string, readOnly: true}}}
+      responses: {'200': {description: OK}}
 `)
 	for _, tt := range []struct {
 		name, target, media, body string
@@ -403,6 +414,12 @@ paths:
 		{"optional body present with unsupported media", "/optional", "text/plain", "{}", 415, 1},
 		{"declared media has no schema decoder", "/optional", "application/x-unknown", "{}", 415, 1},
 		{"optional body present with valid media", "/optional", "application/json", "{}", 400, 1},
+		{"declared text matches", "/standard", "text/plain; charset=utf-8", "allowed", 0, 0},
+		{"declared text fails its schema", "/standard", "text/plain", "private-text", 400, 1},
+		{"declared XML matches", "/standard", "application/xml", "<record><label>allowed</label></record>", 0, 0},
+		{"declared XML is malformed", "/standard", "application/xml", "<private-xml", 400, 1},
+		{"declared form matches", "/standard", "application/x-www-form-urlencoded", "label=allowed", 0, 0},
+		{"declared form has a read-only field", "/standard", "application/x-www-form-urlencoded", "assigned=private-assigned", 400, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			request := httptest.NewRequest("POST", tt.target, io.NopCloser(strings.NewReader(tt.body)))
@@ -416,6 +433,10 @@ paths:
 			}
 			if status != tt.status || len(result.Violations) != tt.findings {
 				t.Errorf("result = %+v, Problem = %+v", result, result.Problem)
+			}
+			report, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(report), "private-") {
+				t.Fatalf("unsafe validation report %s, error %v", report, err)
 			}
 			got, err := io.ReadAll(request.Body)
 			if err != nil || string(got) != tt.body {
@@ -551,6 +572,77 @@ components:
 		if item.Pointer == nil || *item.Pointer != tt.pointer || item.SpecFile != "contract.yaml" || item.SpecLine != 21 {
 			t.Errorf("violation = %+v, want pointer %q at contract.yaml:21", item, tt.pointer)
 		}
+	}
+}
+
+func TestInboundReadOnlyInSchemaApplicators(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contained:
+                  type: array
+                  contains:
+                    type: object
+                    required: [inGroup]
+                    properties:
+                      inGroup: {const: true}
+                      assigned: {type: string, readOnly: true}
+                  unevaluatedItems: {$ref: '#/components/schemas/Remaining'}
+                composed:
+                  type: object
+                  allOf:
+                    - properties:
+                        declared: {type: object}
+                  unevaluatedProperties: {$ref: '#/components/schemas/Remaining'}
+      responses: {'200': {description: OK}}
+components:
+  schemas:
+    Remaining:
+      type: object
+      properties:
+        newAssigned: {type: string, readOnly: true}
+`)
+	for _, tc := range []struct {
+		name, body, pointer string
+	}{
+		{"contains uses its matching item", `{"contained":[{"inGroup":true,"assigned":"private-value"}]}`, "/contained/0/assigned"},
+		{"contains ignores a nonmatching item", `{"contained":[{"inGroup":true},{"inGroup":false,"assigned":"allowed"}]}`, ""},
+		{"contains already evaluated the matching item", `{"contained":[{"inGroup":true,"newAssigned":"allowed"}]}`, ""},
+		{"unevaluatedItems uses the remaining item", `{"contained":[{"inGroup":true},{"newAssigned":"private-value"}]}`, "/contained/1/newAssigned"},
+		{"allOf already evaluated the declared property", `{"composed":{"declared":{"newAssigned":"allowed"}}}`, ""},
+		{"unevaluatedProperties uses the remaining property", `{"composed":{"declared":{},"private-key":{"newAssigned":"private-value"}}}`, "/composed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			request := httptest.NewRequest("POST", "/items", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			result := service.ValidateRequest(request, "")
+			if tc.pointer == "" {
+				if result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+				}
+				return
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+			}
+			item := result.Violations[0]
+			if item.Pointer == nil || *item.Pointer != tc.pointer || item.SpecFile != "contract.yaml" || item.SpecLine == 0 || item.SpecColumn == 0 {
+				t.Errorf("violation = %+v, want pointer %q and a Contract location", item, tc.pointer)
+			}
+			report, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(report), "private-") {
+				t.Fatalf("unsafe validation report %s, error %v", report, err)
+			}
+		})
 	}
 }
 

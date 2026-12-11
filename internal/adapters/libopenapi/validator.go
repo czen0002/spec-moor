@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -31,16 +29,26 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 		modelView.Servers = nil
 		// Directional checks use the decoded body to keep undeclared headers and
 		// schema-permitted properties valid without using broad strict mode.
-		v := validator.NewValidatorFromV3Model(&modelView,
+		validatorOptions := []options.Option{
 			options.WithFormatAssertions(), options.WithoutSecurityValidation(), options.WithoutRequestBodyValidation(),
-			options.WithBodyDecoder("application/json", content.DecoderFunc(recordDecodedJSON)),
-			options.WithBodyDecoder("application/*+json", content.DecoderFunc(recordDecodedJSON)))
+		}
+		for _, registration := range content.StandardDecoderRegistrations() {
+			// A catch-all text decoder would also intercept the pin's legacy JSON media types.
+			if registration.MediaType != "text/*" {
+				validatorOptions = append(validatorOptions, options.WithBodyDecoder(registration.MediaType, recordDecoded(registration.Decoder)))
+			}
+		}
+		v := validator.NewValidatorFromV3Model(&modelView, validatorOptions...)
 		// The validator warms its caches from Paths. Selected-PathItem validation
 		// then needs neither the router's paths nor its server prefix rules.
 		modelView.Paths = nil
+		version := helpers.VersionToFloat(model.Version)
 		adapter = &requestValidator{
-			validator: v, paths: validationPaths(model.Paths), locations: newSourceLocations(sources),
-			branchMatchers: compileReadOnlyBranchMatchers(model.Paths, helpers.VersionToFloat(model.Version)),
+			validator:      v,
+			paths:          validationPaths(model.Paths),
+			locations:      newSourceLocations(sources),
+			branchMatchers: compileReadOnlyBranchMatchers(model.Paths, version),
+			pathParameters: compilePathParameters(model.Paths, version),
 		}
 		release = sync.OnceFunc(func() {
 			v.Release()
@@ -59,6 +67,7 @@ type requestValidator struct {
 	paths          map[string]*v3.PathItem
 	locations      sourceLocations
 	branchMatchers map[*base.Schema]func(any) bool
+	pathParameters map[*v3.Parameter]compiledPathParameter
 }
 
 // The pinned validator appends Operation parameters to PathItem parameters.
@@ -90,18 +99,13 @@ func validationPaths(paths *v3.Paths) map[string]*v3.PathItem {
 func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request *http.Request) []validation.Violation {
 	path := match.Operation.Path()
 	pathItem := v.paths[request.Method+" "+path]
-	validationRequest := request
-	if len(match.PathParameters) > 0 {
-		validationRequest, path = withPathCaptures(request, match.PathParameters)
-	}
-	_, failures := v.validator.ValidateHttpRequestSyncWithPathItem(validationRequest, pathItem, path)
-	violations := v.requestViolations(validationRequest, pathItem, failures, requestBodyInstance{})
-	violations = append(violations, v.validateBody(validationRequest, pathItem, path)...)
-	if validationRequest != request {
-		request.Body = validationRequest.Body
-		request.GetBody = validationRequest.GetBody
-	}
-	return violations
+	violations := v.validatePathParameters(match, helpers.ExtractParamsForOperation(request, pathItem))
+	parameters := v.validator.GetParameterValidator()
+	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, pathItem, path)
+	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, pathItem, path)
+	_, query := parameters.ValidateQueryParamsWithPathItem(request, pathItem, path)
+	violations = append(violations, v.requestViolations(request, pathItem, slices.Concat(cookies, headers, query), requestBodyInstance{})...)
+	return append(violations, v.validateBody(request, pathItem, path)...)
 }
 
 func (v *requestValidator) validateBody(request *http.Request, pathItem *v3.PathItem, path string) []validation.Violation {
@@ -162,14 +166,16 @@ type requestBodyInstance struct {
 	decoded bool
 }
 
-func recordDecodedJSON(input *content.DecodeInput) (any, error) {
-	value, err := content.JSONDecoder().Decode(input)
-	if err == nil && input != nil && input.Context != nil {
-		if instance, ok := input.Context.Value(requestBodyInstanceKey{}).(*requestBodyInstance); ok {
-			instance.value, instance.decoded = value, true
+func recordDecoded(decoder content.Decoder) content.Decoder {
+	return content.DecoderFunc(func(input *content.DecodeInput) (any, error) {
+		value, err := decoder.Decode(input)
+		if err == nil && input != nil && input.Context != nil {
+			if instance, ok := input.Context.Value(requestBodyInstanceKey{}).(*requestBodyInstance); ok {
+				instance.value, instance.decoded = value, true
+			}
 		}
-	}
-	return value, err
+		return value, err
+	})
 }
 
 func replayDecodedJSON(request *http.Request) requestBodyInstance {
@@ -201,25 +207,4 @@ func peekRequestBody(request *http.Request) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// The pinned path parameter validator reads captures from EscapedPath. Give it
-// each canonically selected capture in its own segment to preserve boundaries.
-func withPathCaptures(request *http.Request, captures map[string]string) (*http.Request, string) {
-	var path, escaped, template strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(captures)) {
-		value := captures[name]
-		path.WriteByte('/')
-		path.WriteString(value)
-		escaped.WriteByte('/')
-		escaped.WriteString(url.PathEscape(value))
-		template.WriteString("/{")
-		template.WriteString(name)
-		template.WriteByte('}')
-	}
-	target := *request.URL
-	target.Path, target.RawPath, target.Fragment, target.RawFragment = path.String(), escaped.String(), "", ""
-	copy := *request
-	copy.URL = &target
-	return &copy, template.String()
 }

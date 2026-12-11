@@ -1,0 +1,186 @@
+package application_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/czen/specmoor/internal/application"
+	"github.com/czen/specmoor/internal/validation"
+)
+
+func TestInboundPathParameterSerialization(t *testing.T) {
+	const definition = `openapi: VERSION
+info: {title: Items, version: '1'}
+paths:
+  /label/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, style: label, schema: {type: integer, minimum: 7}}
+      responses: {'200': {description: OK}}
+  /matrix/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, style: matrix, schema: {type: integer}}
+      responses: {'200': {description: OK}}
+  /enum/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {enum: [allowed]}}
+      responses: {'200': {description: OK}}
+  /array/member-{id}.json:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            minItems: 2
+            items: {type: string, enum: [allowed, 'a,b', 'a/b', '%2F']}
+      responses: {'200': {description: OK}}
+  /labels/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          style: label
+          explode: true
+          schema: {type: array, minItems: 2, items: {type: integer}}
+      responses: {'200': {description: OK}}
+  /matrix-array/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          style: matrix
+          explode: true
+          schema: {type: array, minItems: 2, items: {type: string, enum: ['a;b', 'c=d']}}
+      responses: {'200': {description: OK}}
+  /matrix-object/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          style: matrix
+          explode: true
+          schema:
+            type: object
+            required: [count, name]
+            additionalProperties: false
+            properties:
+              count: {type: integer}
+              name: {type: string, enum: ['a;b=c']}
+      responses: {'200': {description: OK}}
+  /content/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, enum: ['a/b']}
+      responses: {'200': {description: OK}}
+`
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			service := inboundService(t, "", strings.Replace(definition, "VERSION", version, 1))
+			for _, tt := range []struct {
+				target string
+				valid  bool
+			}{
+				{"/label/.7", true},
+				{"/label/7", false},
+				{"/label/.6", false},
+				{"/matrix/;id=7", true},
+				{"/matrix/7", false},
+				{"/matrix/;other=7", false},
+				{"/enum/allowed", true},
+				{"/enum/private-value", false},
+				{"/array/m%65mber-a%2Cb,a%2Fb,%252F.json", true},
+				{"/array/member-allowed.json", false},
+				{"/array/member-allowed,private-value.json", false},
+				{"/labels/.1.2", true},
+				{"/labels/.1,2", false},
+				{"/matrix-array/;id=a%3Bb;id=c%3Dd", true},
+				{"/matrix-array/;id=a%3Bb;other=c%3Dd", false},
+				{"/matrix-object/;count=7;name=a%3Bb%3Dc", true},
+				{"/matrix-object/;count=7;name=private-value", false},
+				{"/content/%7B%22name%22%3A%22a%2Fb%22%7D", true},
+				{"/content/%7B%22name%22%3A%22private-value%22%7D", false},
+				{"/content/%7B%22name%22%3A", false},
+			} {
+				t.Run(tt.target, func(t *testing.T) {
+					result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tt.target, nil), "")
+					if tt.valid {
+						if result.Problem != nil || len(result.Violations) != 0 {
+							t.Fatalf("unexpected Problem %+v", result.Problem)
+						}
+						return
+					}
+					if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+						t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+					}
+					violation := result.Violations[0]
+					if violation.Kind != validation.ParameterViolation || violation.ParameterName != "id" ||
+						violation.ParameterLocation != "path" || violation.SpecFile != "contract.yaml" ||
+						violation.SpecLine <= 0 || violation.SpecColumn <= 0 {
+						t.Fatalf("unexpected violation %+v", violation)
+					}
+					report, err := json.Marshal(result.Problem)
+					if err != nil || strings.Contains(string(report), "private-value") {
+						t.Fatalf("unsafe Problem %s, error %v", report, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestInboundExternalPathParameterCoordinates(t *testing.T) {
+	root := t.TempDir()
+	writeService(t, filepath.Join(root, ".specmoor"), "version: 1\ncontract: ../contract.yaml\n")
+	for name, data := range map[string]string{
+		"contract.yaml": `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: 'schemas.yaml#/Identifier'}
+      responses: {'200': {description: OK}}
+`,
+		"schemas.yaml": "Identifier:\n  type: integer\n  minimum: 7\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service, err := application.LoadService(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+	result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, "/items/6", nil), "")
+	if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+		t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+	}
+	if got := result.Violations[0]; got.SpecFile != "schemas.yaml" || got.SpecLine <= 0 || got.SpecColumn <= 0 {
+		t.Fatalf("violation did not identify the external schema: %+v", got)
+	}
+}

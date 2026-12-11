@@ -15,6 +15,15 @@ type RequestMatch struct {
 	Operation      *Operation
 	PathParameters map[string]string `json:"-"`
 	Allow          []string
+
+	escapedPathParameters map[string]string
+}
+
+// EscapedPathParameter returns the original span so validation can distinguish
+// serialization delimiters from percent-encoded parameter data.
+func (m RequestMatch) EscapedPathParameter(name string) (string, bool) {
+	value, found := m.escapedPathParameters[name]
+	return value, found
 }
 
 type operationPath struct {
@@ -79,8 +88,9 @@ func (c *Contract) MatchRequest(method, escapedPath string) RequestMatch {
 	if escapedPath == "" {
 		escapedPath = "/"
 	}
-	segments := strings.Split(escapedPath, "/")
-	for i, segment := range segments {
+	escapedSegments := strings.Split(escapedPath, "/")
+	segments := make([]string, len(escapedSegments))
+	for i, segment := range escapedSegments {
 		decoded, err := url.PathUnescape(segment)
 		if err != nil {
 			return RequestMatch{}
@@ -88,40 +98,61 @@ func (c *Contract) MatchRequest(method, escapedPath string) RequestMatch {
 		segments[i] = decoded
 	}
 	for _, path := range c.paths {
-		parameters, matched := path.match(segments)
+		match, matched := path.match(segments, escapedSegments)
 		if !matched {
 			continue
 		}
 		if op, exists := c.byMethodPath[method+" "+path.template]; exists {
-			return RequestMatch{PathMatched: true, Operation: &op, PathParameters: parameters}
+			match.PathMatched, match.Operation = true, &op
+			return match
 		}
 		return RequestMatch{PathMatched: true, Allow: slices.Clone(path.methods)}
 	}
 	return RequestMatch{}
 }
 
-func (p operationPath) match(segments []string) (map[string]string, bool) {
+func (p operationPath) match(segments, escapedSegments []string) (RequestMatch, bool) {
 	if len(segments) != len(p.segments) {
-		return nil, false
+		return RequestMatch{}, false
 	}
-	var parameters map[string]string
+	var match RequestMatch
 	for i, segment := range p.segments {
+		decoded, escaped := segments[i], escapedSegments[i]
 		if segment.expression == nil {
-			if segment.literal != segments[i] {
-				return nil, false
+			if segment.literal != decoded {
+				return RequestMatch{}, false
 			}
 			continue
 		}
-		captures := segment.expression.FindStringSubmatch(segments[i])
+		captures := segment.expression.FindStringSubmatchIndex(decoded)
 		if captures == nil {
-			return nil, false
+			return RequestMatch{}, false
 		}
-		if parameters == nil {
-			parameters = make(map[string]string)
+		if match.PathParameters == nil {
+			match.PathParameters = make(map[string]string)
+			match.escapedPathParameters = make(map[string]string)
 		}
+		decodedOffset, escapedOffset := 0, 0
 		for i, name := range segment.parameters {
-			parameters[name] = captures[i+1]
+			start, end := captures[2*i+2], captures[2*i+3]
+			escapedStart := advanceEscaped(escaped, escapedOffset, start-decodedOffset)
+			escapedEnd := advanceEscaped(escaped, escapedStart, end-start)
+			match.PathParameters[name] = decoded[start:end]
+			match.escapedPathParameters[name] = escaped[escapedStart:escapedEnd]
+			decodedOffset, escapedOffset = end, escapedEnd
 		}
 	}
-	return parameters, true
+	return match, true
+}
+
+// Each valid escape represents one decoded byte, including within UTF-8 text.
+func advanceEscaped(segment string, offset, count int) int {
+	for range count {
+		if segment[offset] == '%' {
+			offset += 3
+		} else {
+			offset++
+		}
+	}
+	return offset
 }
