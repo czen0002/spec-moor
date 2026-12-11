@@ -8,13 +8,16 @@ import (
 	"unicode"
 )
 
-func New(sources SourceBundle, definitions []OperationDefinition) (*Contract, error) {
+func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths ...string) (*Contract, error) {
 	c := &Contract{
 		sources:      sources,
 		byID:         make(map[string]Operation),
 		byMethodPath: make(map[string]Operation, len(definitions)),
 	}
-	paths := make(map[string][]string)
+	paths := make(map[string][]string, len(declaredPaths))
+	for _, path := range declaredPaths {
+		paths[path] = nil
+	}
 	for _, definition := range definitions {
 		definition.Method = strings.ToUpper(definition.Method)
 		key := methodPath(definition.Method, definition.Path)

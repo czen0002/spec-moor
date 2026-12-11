@@ -8,9 +8,10 @@ import (
 	"strings"
 )
 
-// RequestMatch carries an Operation and its decoded path parameters. A nonempty
-// Allow with no Operation means the selected path does not support the method.
+// RequestMatch carries the selected path, any Operation and its decoded parameters.
+// A matched path with no Operation does not support the request method.
 type RequestMatch struct {
+	PathMatched    bool
 	Operation      *Operation
 	PathParameters map[string]string `json:"-"`
 	Allow          []string
@@ -91,10 +92,10 @@ func (c *Contract) MatchRequest(method, escapedPath string) RequestMatch {
 		if !matched {
 			continue
 		}
-		if op, exists := c.OperationByMethodPath(method, path.template); exists {
-			return RequestMatch{Operation: &op, PathParameters: parameters}
+		if op, exists := c.byMethodPath[method+" "+path.template]; exists {
+			return RequestMatch{PathMatched: true, Operation: &op, PathParameters: parameters}
 		}
-		return RequestMatch{Allow: slices.Clone(path.methods)}
+		return RequestMatch{PathMatched: true, Allow: slices.Clone(path.methods)}
 	}
 	return RequestMatch{}
 }

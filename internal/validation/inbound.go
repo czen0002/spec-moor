@@ -26,7 +26,7 @@ func Inbound(c *contract.Contract, validator RequestValidator, request *http.Req
 	op := match.Operation
 	if op == nil {
 		status := http.StatusNotFound
-		if len(match.Allow) > 0 {
+		if match.PathMatched {
 			status = http.StatusMethodNotAllowed
 		}
 		result.Problem = requestProblem(status, nil, nil)

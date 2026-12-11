@@ -39,6 +39,7 @@ paths:
           required: true
           schema: {type: string, enum: ['ok']}
       responses: {'200': {description: OK}}
+  /items/unavailable: {}
   /items/current:
     get:
       operationId: currentItem
@@ -50,7 +51,10 @@ paths:
 		name, method, path, operation, value string
 		status                               int
 		allow                                []string
+		mode                                 config.ValidationMode
 	}{
+		{name: "literal without Operations", method: "PUT", path: "/items/unavailable", status: 405},
+		{name: "method is case sensitive", method: "get", path: "/items/current", status: 405, allow: []string{"DELETE", "GET"}, mode: config.Disabled},
 		{name: "literal", method: "GET", path: "/items/%63urrent", operation: "currentItem"},
 		{name: "method on selected literal", method: "PUT", path: "/items/current", status: 405, allow: []string{"DELETE", "GET"}},
 		{name: "separator stays in segment", method: "PUT", path: "/items/a%2Fb", operation: "updateItem", value: "a/b"},
@@ -61,7 +65,7 @@ paths:
 		{name: "unknown path", method: "GET", path: "/missing", status: 404},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result := service.ValidateRequest(httptest.NewRequest(tt.method, tt.path, nil), "")
+			result := service.ValidateRequest(httptest.NewRequest(tt.method, tt.path, nil), tt.mode)
 			status := 0
 			if result.Problem != nil {
 				status = result.Problem.Status
@@ -310,6 +314,290 @@ paths:
 						t.Fatalf("unsafe validation report %s, error %v", report, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestInboundOperationParameterOverrides(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      - {name: key, in: query, schema: {type: integer}}
+      - {name: X-Key, in: header, schema: {type: integer}}
+      - {name: inherited, in: query, required: true, schema: {type: string}}
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: key, in: query, schema: {type: string, enum: [item]}}
+        - {name: X-Key, in: header, schema: {type: string}}
+      responses: {'200': {description: OK}}
+    delete:
+      responses: {'204': {description: Deleted}}
+`)
+	for _, tt := range []struct {
+		name, method, target, header, parameter string
+		line                                    int
+	}{
+		{"Operation overrides each matching name and location", "GET", "/items/abc?key=item&inherited=yes", "text", "", 0},
+		{"override location", "GET", "/items/abc?key=other&inherited=yes", "text", "key", 13},
+		{"unshadowed declaration", "GET", "/items/abc?key=item", "text", "inherited", 9},
+		{"other Operation inherits original declaration", "DELETE", "/items/abc?key=123&inherited=yes", "123", "id", 6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(tt.method, tt.target, nil)
+			request.Header.Set("X-Key", tt.header)
+			result := service.ValidateRequest(request, "")
+			if tt.line == 0 {
+				if result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+				}
+				return
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+			}
+			got := result.Violations[0]
+			if got.ParameterName != tt.parameter || got.SpecLine != tt.line || got.SpecFile != "contract.yaml" {
+				t.Fatalf("violation = %+v, want parameter %s on line %d", got, tt.parameter, tt.line)
+			}
+		})
+	}
+}
+
+func TestInboundBodyPresenceAndMedia(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /required:
+    post:
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json: {}
+      responses: {'200': {description: OK}}
+  /optional:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, required: [name]}
+          application/x-unknown:
+            schema: {type: object}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		name, target, media, body string
+		status, findings          int
+	}{
+		{"required body without media", "/required?q=present", "", "", 400, 1},
+		{"required body without schema", "/required", "application/json", "", 400, 2},
+		{"required body present", "/required?q=present", "application/json", "payload", 0, 0},
+		{"optional body absent", "/optional", "application/json", "", 0, 0},
+		{"optional body present without media", "/optional", "", "{}", 415, 1},
+		{"optional body present with unsupported media", "/optional", "text/plain", "{}", 415, 1},
+		{"declared media has no schema decoder", "/optional", "application/x-unknown", "{}", 415, 1},
+		{"optional body present with valid media", "/optional", "application/json", "{}", 400, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest("POST", tt.target, io.NopCloser(strings.NewReader(tt.body)))
+			if tt.media != "" {
+				request.Header.Set("Content-Type", tt.media)
+			}
+			result := service.ValidateRequest(request, "")
+			status := 0
+			if result.Problem != nil {
+				status = result.Problem.Status
+			}
+			if status != tt.status || len(result.Violations) != tt.findings {
+				t.Errorf("result = %+v, Problem = %+v", result, result.Problem)
+			}
+			got, err := io.ReadAll(request.Body)
+			if err != nil || string(got) != tt.body {
+				t.Fatalf("body = %q, error = %v, want %q", got, err, tt.body)
+			}
+		})
+	}
+}
+
+func TestInboundComposedReadOnly(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			service := inboundService(t, "", "openapi: "+version+`
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                composed:
+                  anyOf:
+                    - type: array
+                      items:
+                        type: object
+                        properties:
+                          "u']v/~": {type: string, readOnly: true}
+                    - type: string
+                scalar:
+                  allOf:
+                    - {type: string, readOnly: true}
+                chosen:
+                  oneOf:
+                    - type: object
+                      required: [label]
+                      properties:
+                        label: {type: string}
+                        handle: {type: string, readOnly: true}
+                    - type: object
+                      required: [num]
+                      properties:
+                        num: {type: integer}
+                        handle: {type: string}
+                dynamic:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      assigned: {type: string, readOnly: true}
+      responses: {'200': {description: OK}}
+`)
+			for _, tt := range []struct {
+				name, body, pointer string
+				line                int
+			}{
+				{"array branch", `{"composed":[{"u']v/~":"private"}]}`, "/composed/0/u']v~1~0", 18},
+				{"scalar composition", `{"scalar":"private"}`, "/scalar", 22},
+				{"active oneOf branch", `{"chosen":{"label":"text","handle":"private"}}`, "/chosen/handle", 29},
+				{"inactive oneOf branch", `{"chosen":{"num":1,"handle":"allowed"}}`, "", 0},
+				{"dynamic key stays private", `{"dynamic":{"private-key":{"assigned":"private"}}}`, "/dynamic", 40},
+				{"nonarray branch", `{"composed":"allowed"}`, "", 0},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+					request := httptest.NewRequest("POST", "/items", strings.NewReader(tt.body))
+					request.Header.Set("Content-Type", "application/json")
+					got := service.ValidateRequest(request, "")
+					if tt.line == 0 {
+						if got.Problem != nil || len(got.Violations) != 0 {
+							t.Fatalf("result = %+v, Problem = %+v", got, got.Problem)
+						}
+						return
+					}
+					if got.Problem == nil || got.Problem.Status != http.StatusBadRequest || len(got.Violations) != 1 {
+						t.Fatalf("result = %+v, Problem = %+v", got, got.Problem)
+					}
+					item := got.Violations[0]
+					if item.Pointer == nil || *item.Pointer != tt.pointer || item.SpecFile != "contract.yaml" || item.SpecLine != tt.line {
+						t.Errorf("violation = %+v, want pointer %q at line %d", item, tt.pointer, tt.line)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestInboundReadOnlyInRecursiveRequest(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/vnd.items+json:
+            schema: {$ref: '#/components/schemas/Item'}
+      responses: {'200': {description: OK}}
+components:
+  schemas:
+    Item:
+      type: object
+      properties:
+        child: {$ref: '#/components/schemas/Item'}
+        data:
+          anyOf:
+            - type: object
+              properties:
+                assigned: {type: string, readOnly: true}
+            - type: string
+`)
+	for _, tt := range []struct {
+		body, pointer string
+	}{
+		{`{"child":{"data":"writable"}}`, ""},
+		{`{"child":{"data":{"assigned":"private"}}}`, "/child/data/assigned"},
+	} {
+		request := httptest.NewRequest("POST", "/items", strings.NewReader(tt.body))
+		request.Header.Set("Content-Type", "application/vnd.items+json; charset=utf-8")
+		got := service.ValidateRequest(request, "")
+		if tt.pointer == "" {
+			if got.Problem != nil || len(got.Violations) != 0 {
+				t.Fatalf("result = %+v, Problem = %+v", got, got.Problem)
+			}
+			continue
+		}
+		if got.Problem == nil || got.Problem.Status != http.StatusBadRequest || len(got.Violations) != 1 {
+			t.Fatalf("result = %+v, Problem = %+v", got, got.Problem)
+		}
+		item := got.Violations[0]
+		if item.Pointer == nil || *item.Pointer != tt.pointer || item.SpecFile != "contract.yaml" || item.SpecLine != 21 {
+			t.Errorf("violation = %+v, want pointer %q at contract.yaml:21", item, tt.pointer)
+		}
+	}
+}
+
+func TestInboundSafeSelectorsInArrayUnions(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nullable:
+                  type: [array, 'null']
+                  items:
+                    type: object
+                    properties:
+                      "u']v/~": {type: string, readOnly: true}
+                      count: {type: integer}
+                mixed:
+                  type: [array, object]
+                  items: {type: integer}
+                  additionalProperties: {type: integer}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		name, body, pointer string
+		line                int
+	}{
+		{"readOnly with delimiter", `{"nullable":[{"u']v/~":"private"}]}`, "/nullable/0/u']v~1~0", 17},
+		{"schema error with array index", `{"nullable":[{"count":"private"}]}`, "/nullable/0/count", 18},
+		{"numeric object key stays private", `{"mixed":{"987654321":"private"}}`, "/mixed", 22},
+		{"numeric array index", `{"mixed":["private"]}`, "/mixed/0", 21},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest("POST", "/items", strings.NewReader(tt.body))
+			request.Header.Set("Content-Type", "application/json")
+			got := service.ValidateRequest(request, "")
+			if got.Problem == nil || got.Problem.Status != http.StatusBadRequest || len(got.Violations) != 1 {
+				t.Fatalf("result = %+v, Problem = %+v", got, got.Problem)
+			}
+			item := got.Violations[0]
+			if item.Pointer == nil || *item.Pointer != tt.pointer || item.SpecFile != "contract.yaml" || item.SpecLine != tt.line {
+				t.Errorf("violation = %+v, want pointer %q at line %d", item, tt.pointer, tt.line)
 			}
 		})
 	}

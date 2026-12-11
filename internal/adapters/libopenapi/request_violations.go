@@ -13,7 +13,7 @@ import (
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
-func (v *requestValidator) requestViolations(request *http.Request, path *v3.PathItem, failures []*native.ValidationError) []validation.Violation {
+func (v *requestValidator) requestViolations(request *http.Request, path *v3.PathItem, failures []*native.ValidationError, data requestBodyInstance) []validation.Violation {
 	if len(failures) == 0 {
 		return nil
 	}
@@ -29,16 +29,6 @@ func (v *requestValidator) requestViolations(request *http.Request, path *v3.Pat
 	var violations []validation.Violation
 	for _, failure := range failures {
 		switch failure.ValidationType {
-		case native.StrictValidationType:
-			switch failure.ValidationSubType {
-			// The pinned readOnly check runs within broad strict mode. Ordinary
-			// undeclared parameters and schema-permitted properties remain valid.
-			case native.StrictSubTypeProperty, native.StrictSubTypeHeader, native.StrictSubTypeQuery, native.StrictSubTypeCookie:
-				continue
-			case native.StrictSubTypeReadOnlyProperty:
-				violations = append(violations, v.readOnlyViolation(schema, failure))
-				continue
-			}
 		case helpers.ParameterValidation:
 			violations = append(violations, v.parameterViolation(params, failure))
 			continue
@@ -53,7 +43,7 @@ func (v *requestValidator) requestViolations(request *http.Request, path *v3.Pat
 			}
 		}
 
-		findings := v.bodyViolations(schema, failure)
+		findings := v.bodyViolations(schema, failure, data)
 		violations = append(violations, findings...)
 	}
 	return violations
@@ -80,7 +70,7 @@ func (v *requestValidator) parameterViolation(params []*v3.Parameter, failure *n
 	return item
 }
 
-func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.ValidationError) []validation.Violation {
+func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.ValidationError, data requestBodyInstance) []validation.Violation {
 	// The pin attaches the original error tree to every entry of the flattened report.
 	for _, entry := range failure.SchemaValidationErrors {
 		if native := entry.OriginalJsonSchemaError; native != nil {
@@ -91,13 +81,16 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 				}
 				keyword := unit.Error.Kind.KeywordPath()
 				item := newViolation(validation.BodyViolation, safeKeywordReason(keyword))
-				safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation))
+				safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
 				item.Pointer = bodyPointer(safePath)
 
 				absolute := unit.AbsoluteKeywordLocation
 				var location = v.locations.keyword(absolute, nil)
 				if absolute == "" {
 					location = v.locations.keyword(native.SchemaURL, pointerSegments(unit.KeywordLocation))
+				}
+				if location == nil {
+					location = followNode(schemaNode(schema), pointerSegments(unit.KeywordLocation))
 				}
 				if location == nil {
 					location = followNode(schemaNode(child), keyword)
@@ -152,97 +145,55 @@ func bodyPointer(segments []string) *string {
 
 // Preserve declared properties and array indexes. Dynamic object names can
 // contain credentials, so stop at the last location the Contract can name.
-func safeInstanceLocation(schema *base.Schema, path []string) ([]string, *base.Schema) {
+func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyInstance) ([]string, *base.Schema) {
 	for i, segment := range path {
-		child := instanceChild(schema, segment, make(map[*base.Schema]bool), true)
+		array, isArray := data.value.([]any)
+		arrayIndex := -1
+		if isArray || !data.decoded && schema != nil && slices.Equal(schema.Type, []string{"array"}) {
+			index, err := strconv.Atoi(segment)
+			if err != nil || index < 0 || strconv.Itoa(index) != segment || isArray && index >= len(array) {
+				return path[:i], schema
+			}
+			arrayIndex = index
+		}
+		child := instanceChild(schema, segment, arrayIndex, make(map[*base.Schema]bool))
 		if child == nil {
 			return path[:i], schema
 		}
 		schema = child.Schema()
+		if isArray {
+			data.value = array[arrayIndex]
+		} else if object, ok := data.value.(map[string]any); ok {
+			data.value = object[segment]
+		}
 	}
 	return path, schema
 }
 
-func instanceChild(schema *base.Schema, segment string, visited map[*base.Schema]bool, allowArray bool) *base.SchemaProxy {
+func instanceChild(schema *base.Schema, segment string, arrayIndex int, visited map[*base.Schema]bool) *base.SchemaProxy {
 	if schema == nil || visited[schema] {
 		return nil
 	}
 	visited[schema] = true
-	if schema.Properties != nil {
+	if arrayIndex >= 0 {
+		if arrayIndex < len(schema.PrefixItems) {
+			return schema.PrefixItems[arrayIndex]
+		}
+		if schema.Items != nil && schema.Items.IsA() {
+			return schema.Items.A
+		}
+	} else if schema.Properties != nil {
 		if property := schema.Properties.GetOrZero(segment); property != nil {
 			return property
 		}
 	}
-	if allowArray && slices.Equal(schema.Type, []string{"array"}) {
-		index, err := strconv.Atoi(segment)
-		if err == nil && index >= 0 && strconv.Itoa(index) == segment {
-			if index < len(schema.PrefixItems) {
-				return schema.PrefixItems[index]
-			}
-			if schema.Items != nil && schema.Items.IsA() {
-				return schema.Items.A
-			}
-		}
-	}
+
 	for _, alternatives := range [][]*base.SchemaProxy{schema.AllOf, schema.AnyOf, schema.OneOf} {
 		for _, alternative := range alternatives {
-			if child := instanceChild(alternative.Schema(), segment, visited, false); child != nil {
+			if child := instanceChild(alternative.Schema(), segment, arrayIndex, visited); child != nil {
 				return child
 			}
 		}
 	}
 	return nil
-}
-
-func (v *requestValidator) readOnlyViolation(schema *base.Schema, failure *native.ValidationError) validation.Violation {
-	item := newViolation(validation.BodyViolation, "The request contains a read-only property.")
-	// The pin provides a typed readOnly finding but stores its instance path
-	// in its message. Project only selectors confirmed by the Contract.
-	prefix := "request property '" + failure.ParameterName + "' at '"
-	path, ok := strings.CutPrefix(failure.Message, prefix)
-	if ok {
-		path, ok = strings.CutSuffix(path, "' is readOnly and should not be sent in the request")
-	}
-	var safePath []string
-	if ok {
-		safePath, schema = safeInstanceLocation(schema, directionalPath(path))
-	}
-	item.Pointer = bodyPointer(safePath)
-	node := schemaNode(schema)
-	if readOnly := followNode(node, []string{"readOnly"}); readOnly != nil {
-		node = readOnly
-	}
-	v.locations.set(&item, node)
-	return item
-}
-
-// directionalPath translates the pin's root, field and array selector notation.
-func directionalPath(path string) []string {
-	path, ok := strings.CutPrefix(path, "$.body")
-	if !ok {
-		return nil
-	}
-	var segments []string
-	for len(path) > 0 {
-		var segment string
-		switch {
-		case strings.HasPrefix(path, "."):
-			end := strings.IndexAny(path[1:], ".[")
-			if end < 0 {
-				end = len(path) - 1
-			}
-			segment, path = path[1:1+end], path[1+end:]
-		case strings.HasPrefix(path, "['"):
-			segment, path, ok = strings.Cut(path[2:], "']")
-		case strings.HasPrefix(path, "["):
-			segment, path, ok = strings.Cut(path[1:], "]")
-		default:
-			return segments
-		}
-		if !ok {
-			return segments
-		}
-		segments = append(segments, segment)
-	}
-	return segments
 }

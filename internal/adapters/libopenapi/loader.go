@@ -110,8 +110,10 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 	}
 
 	var definitions []contract.OperationDefinition
+	var declaredPaths []string
 	if model.Model.Paths != nil {
 		for path, item := range model.Model.Paths.PathItems.FromOldest() {
+			declaredPaths = append(declaredPaths, path)
 			for method, op := range item.GetOperations().FromOldest() {
 				definitions = append(definitions, contract.OperationDefinition{
 					ID: op.OperationId, Method: method, Path: path, Security: operationSecurity(&model.Model, op),
@@ -119,7 +121,7 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 			}
 		}
 	}
-	c, err := contract.New(sources.bundle(root), definitions)
+	c, err := contract.New(sources.bundle(root), definitions, declaredPaths...)
 	if err == nil && compile != nil {
 		compile(doc, &model.Model, sources)
 		retained = true
