@@ -1,7 +1,6 @@
 package libopenapi
 
 import (
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,38 +12,24 @@ import (
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
-func (v *requestValidator) requestViolations(request *http.Request, path *v3.PathItem, failures []*native.ValidationError, data requestBodyInstance) []validation.Violation {
+func (v *requestValidator) requestBodyViolations(body *v3.RequestBody, media *v3.MediaType, failures []*native.ValidationError, data requestBodyInstance) []validation.Violation {
 	if len(failures) == 0 {
 		return nil
 	}
-	op := helpers.ExtractOperation(request, path)
-	params := helpers.ExtractParamsForOperation(request, path)
 	var schema *base.Schema
-	if op != nil && op.RequestBody != nil {
-		if media, found := helpers.FindMediaType(op.RequestBody.Content, request.Header.Get("Content-Type")); found && media.Schema != nil {
-			schema = media.Schema.Schema()
-		}
+	if media != nil {
+		schema = media.Schema.Schema()
 	}
 
 	var violations []validation.Violation
 	for _, failure := range failures {
-		switch failure.ValidationType {
-		case helpers.ParameterValidation:
-			violations = append(violations, v.parameterViolation(params, failure))
+		if failure.ValidationType == helpers.RequestBodyValidation && failure.ValidationSubType == helpers.RequestBodyContentType {
+			item := newViolation(validation.MediaTypeViolation, "The request media type is unsupported.")
+			v.locations.set(&item, body.GoLow().Content.KeyNode)
+			violations = append(violations, item)
 			continue
-		case helpers.RequestBodyValidation:
-			if failure.ValidationSubType == helpers.RequestBodyContentType {
-				item := newViolation(validation.MediaTypeViolation, "The request media type is unsupported.")
-				if op != nil && op.RequestBody != nil {
-					v.locations.set(&item, op.RequestBody.GoLow().Content.KeyNode)
-				}
-				violations = append(violations, item)
-				continue
-			}
 		}
-
-		findings := v.bodyViolations(schema, failure, data)
-		violations = append(violations, findings...)
+		violations = append(violations, v.bodyViolations(schema, failure, data)...)
 	}
 	return violations
 }
@@ -53,21 +38,21 @@ func newViolation(kind validation.ViolationKind, reason string) validation.Viola
 	return validation.Violation{Kind: kind, Direction: validation.InboundDirection, Reason: reason}
 }
 
-func (v *requestValidator) parameterViolation(params []*v3.Parameter, failure *native.ValidationError) validation.Violation {
-	item := newViolation(validation.ParameterViolation, "The request parameter does not satisfy the Contract.")
-	switch failure.ValidationSubType {
-	case helpers.ParameterValidationPath, helpers.ParameterValidationQuery, helpers.ParameterValidationHeader, helpers.ParameterValidationCookie:
-		item.ParameterLocation = failure.ValidationSubType
-	}
-	for _, parameter := range params {
-		if parameter.In == item.ParameterLocation && (parameter.Name == failure.ParameterName ||
-			(parameter.In == helpers.Header && strings.EqualFold(parameter.Name, failure.ParameterName))) {
-			item.ParameterName = parameter.Name
-			v.locations.set(&item, parameter.GoLow().GetRootNode())
-			break
+func (v *requestValidator) appendParameterViolations(violations []validation.Violation, params []*v3.Parameter, location string, failures []*native.ValidationError) []validation.Violation {
+	for _, failure := range failures {
+		item := newViolation(validation.ParameterViolation, "The request parameter does not satisfy the Contract.")
+		item.ParameterLocation = location
+		for _, parameter := range params {
+			if parameter.In == location && (parameter.Name == failure.ParameterName ||
+				(location == helpers.Header && strings.EqualFold(parameter.Name, failure.ParameterName))) {
+				item.ParameterName = parameter.Name
+				v.locations.set(&item, parameter.GoLow().GetRootNode())
+				break
+			}
 		}
+		violations = append(violations, item)
 	}
-	return item
+	return violations
 }
 
 func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.ValidationError, data requestBodyInstance) []validation.Violation {

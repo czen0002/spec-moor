@@ -319,6 +319,53 @@ paths:
 	}
 }
 
+func TestInboundObjectParameterLocations(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    get:
+      parameters:
+        - name: X-Object
+          in: header
+          schema: {type: object, properties: {count: {type: integer, minimum: 5}}}
+        - name: session
+          in: cookie
+          explode: false
+          schema: {type: object, properties: {count: {type: integer, minimum: 5}}}
+      responses: {'200': {description: OK}}
+`)
+	for _, serialized := range []string{"count,5", "count,2"} {
+		request := httptest.NewRequest(http.MethodGet, "/items", nil)
+		request.Header.Set("x-object", serialized)
+		request.Header.Set("Cookie", `session="`+serialized+`"`)
+		result := service.ValidateRequest(request, "")
+		if serialized == "count,5" {
+			if result.Problem != nil || len(result.Violations) != 0 {
+				t.Fatalf("valid object parameters returned %+v", result.Problem)
+			}
+			continue
+		}
+		if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 2 {
+			t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+		}
+		for i, want := range []struct {
+			name, location string
+			line           int
+		}{{"session", "cookie", 10}, {"X-Object", "header", 7}} {
+			got := result.Violations[i]
+			if got.ParameterName != want.name || got.ParameterLocation != want.location ||
+				got.SpecFile != "contract.yaml" || got.SpecLine != want.line || got.SpecColumn <= 0 {
+				t.Errorf("violation = %+v, want %s in %s on line %d", got, want.name, want.location, want.line)
+			}
+		}
+		report, err := json.Marshal(result.Problem)
+		if err != nil || strings.Contains(string(report), serialized) {
+			t.Fatalf("unsafe Problem %s, error %v", report, err)
+		}
+	}
+}
+
 func TestInboundOperationParameterOverrides(t *testing.T) {
 	service := inboundService(t, "", `openapi: 3.1.0
 info: {title: Items, version: '1'}
@@ -396,6 +443,12 @@ paths:
         content:
           text/plain:
             schema: {type: string, enum: [allowed]}
+          text/html:
+            schema: {type: string, enum: ['<b>allowed</b>']}
+          text/*:
+            schema: {type: string, enum: [allowed]}
+          text/x-json:
+            schema: {type: object, required: [label], properties: {label: {type: string}}}
           application/xml:
             schema: {type: object, required: [label], properties: {label: {type: string}}}
           application/x-www-form-urlencoded:
@@ -416,6 +469,11 @@ paths:
 		{"optional body present with valid media", "/optional", "application/json", "{}", 400, 1},
 		{"declared text matches", "/standard", "text/plain; charset=utf-8", "allowed", 0, 0},
 		{"declared text fails its schema", "/standard", "text/plain", "private-text", 400, 1},
+		{"declared HTML matches", "/standard", "text/html", "<b>allowed</b>", 0, 0},
+		{"declared HTML uses its specific schema", "/standard", "text/html", "allowed", 400, 1},
+		{"declared text range matches", "/standard", "text/markdown", "allowed", 0, 0},
+		{"declared text range fails its schema", "/standard", "text/markdown", "private-text", 400, 1},
+		{"legacy text JSON matches", "/standard", "text/x-json", `{"label":"allowed"}`, 0, 0},
 		{"declared XML matches", "/standard", "application/xml", "<record><label>allowed</label></record>", 0, 0},
 		{"declared XML is malformed", "/standard", "application/xml", "<private-xml", 400, 1},
 		{"declared form matches", "/standard", "application/x-www-form-urlencoded", "label=allowed", 0, 0},

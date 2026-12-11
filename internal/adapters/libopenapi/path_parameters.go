@@ -2,6 +2,7 @@ package libopenapi
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -114,16 +115,45 @@ func (p compiledPathParameter) accepts(parameter *v3.Parameter, raw string) bool
 		value, decoded := p.decodeContent(raw)
 		return decoded && p.valid(value)
 	}
-	kinds := p.schema.Type
-	if len(kinds) == 0 {
-		kinds = []string{helpers.String}
-	}
-	for _, kind := range kinds {
+	for _, kind := range pathParameterKinds(p.schema) {
 		if value, ok := decodePathParameter(parameter, p.schema, kind, raw); ok && p.valid(value) {
 			return true
 		}
 	}
 	return false
+}
+
+func pathParameterKinds(schema *base.Schema) []string {
+	if schema != nil && len(schema.Type) > 0 {
+		return schema.Type
+	}
+	// Branch types inform decoding. The compiled schema decides which branches match.
+	kinds := collectPathTypes(schema, nil, make(map[*base.Schema]bool))
+	if !slices.Contains(kinds, helpers.String) {
+		kinds = append(kinds, helpers.String)
+	}
+	return kinds
+}
+
+func collectPathTypes(schema *base.Schema, kinds []string, visited map[*base.Schema]bool) []string {
+	if schema == nil || visited[schema] {
+		return kinds
+	}
+	visited[schema] = true
+	if len(schema.Type) > 0 {
+		for _, kind := range schema.Type {
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+		return kinds
+	}
+	for _, alternatives := range [][]*base.SchemaProxy{schema.AllOf, schema.AnyOf, schema.OneOf} {
+		for _, alternative := range alternatives {
+			kinds = collectPathTypes(alternative.Schema(), kinds, visited)
+		}
+	}
+	return kinds
 }
 
 func decodePathParameter(parameter *v3.Parameter, schema *base.Schema, kind, raw string) (any, bool) {
@@ -172,14 +202,8 @@ func decodePathParameter(parameter *v3.Parameter, schema *base.Schema, kind, raw
 				}
 				token = value
 			}
-			var item *base.Schema
-			switch {
-			case i < len(schema.PrefixItems):
-				item = schema.PrefixItems[i].Schema()
-			case schema.Items != nil && schema.Items.IsA():
-				item = schema.Items.A.Schema()
-			}
-			values[i] = pathScalar(token, pathScalarKind(item))
+			item := instanceChild(schema, "", i, make(map[*base.Schema]bool)).Schema()
+			values[i] = pathScalar(token, pathParameterKinds(item)...)
 		}
 		return values, true
 	case helpers.Object:
@@ -212,23 +236,13 @@ func decodePathObject(schema *base.Schema, raw, delimiter string, explode, matri
 		if _, exists := values[key]; exists {
 			return nil, false
 		}
-		var property *base.Schema
-		if schema.Properties != nil {
-			property = schema.Properties.GetOrZero(key).Schema()
-		}
+		property := instanceChild(schema, key, -1, make(map[*base.Schema]bool)).Schema()
 		if property == nil && schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
 			property = schema.AdditionalProperties.A.Schema()
 		}
-		values[key] = pathScalar(value, pathScalarKind(property))
+		values[key] = pathScalar(value, pathParameterKinds(property)...)
 	}
 	return values, true
-}
-
-func pathScalarKind(schema *base.Schema) string {
-	if schema != nil && len(schema.Type) > 0 {
-		return schema.Type[0]
-	}
-	return helpers.String
 }
 
 // Split style delimiters first, then decode each value in its own wire position.
@@ -237,20 +251,24 @@ func unescapePathToken(raw string) string {
 	return value
 }
 
-func pathScalar(raw, kind string) any {
+func pathScalar(raw string, kinds ...string) any {
 	value := unescapePathToken(raw)
-	switch kind {
-	case helpers.Integer:
-		if n, err := helpers.ParseInteger(value); err == nil {
-			return n
-		}
-	case helpers.Number:
-		if n, err := helpers.ParseNumber(value); err == nil {
-			return n
-		}
-	case helpers.Boolean:
-		if b, err := strconv.ParseBool(value); err == nil {
-			return b
+	for _, kind := range kinds {
+		switch kind {
+		case helpers.String:
+			return value
+		case helpers.Integer:
+			if n, err := helpers.ParseInteger(value); err == nil {
+				return n
+			}
+		case helpers.Number:
+			if n, err := helpers.ParseNumber(value); err == nil {
+				return n
+			}
+		case helpers.Boolean:
+			if b, err := strconv.ParseBool(value); err == nil {
+				return b
+			}
 		}
 	}
 	return value

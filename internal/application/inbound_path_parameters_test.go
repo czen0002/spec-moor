@@ -32,6 +32,35 @@ paths:
       parameters:
         - {name: id, in: path, required: true, schema: {enum: [allowed]}}
       responses: {'200': {description: OK}}
+  /all-of/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            allOf: [{type: integer}, {minimum: 7}]
+      responses: {'200': {description: OK}}
+  /one-of/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            oneOf: [{type: integer, minimum: 7}, {type: string, enum: [allowed]}]
+      responses: {'200': {description: OK}}
+  /composed-array/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            allOf:
+              - {type: array, items: {allOf: [{type: integer}, {minimum: 7}]}}
+              - {minItems: 2}
+      responses: {'200': {description: OK}}
   /array/member-{id}.json:
     get:
       parameters:
@@ -109,6 +138,14 @@ paths:
 				{"/matrix/;other=7", false},
 				{"/enum/allowed", true},
 				{"/enum/private-value", false},
+				{"/all-of/7", true},
+				{"/all-of/6", false},
+				{"/one-of/7", true},
+				{"/one-of/allowed", true},
+				{"/one-of/6", false},
+				{"/composed-array/7,8", true},
+				{"/composed-array/7,6", false},
+				{"/composed-array/7", false},
 				{"/array/m%65mber-a%2Cb,a%2Fb,%252F.json", true},
 				{"/array/member-allowed.json", false},
 				{"/array/member-allowed,private-value.json", false},

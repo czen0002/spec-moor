@@ -33,10 +33,7 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 			options.WithFormatAssertions(), options.WithoutSecurityValidation(), options.WithoutRequestBodyValidation(),
 		}
 		for _, registration := range content.StandardDecoderRegistrations() {
-			// A catch-all text decoder would also intercept the pin's legacy JSON media types.
-			if registration.MediaType != "text/*" {
-				validatorOptions = append(validatorOptions, options.WithBodyDecoder(registration.MediaType, recordDecoded(registration.Decoder)))
-			}
+			validatorOptions = append(validatorOptions, options.WithBodyDecoder(registration.MediaType, recordDecoded(registration)))
 		}
 		v := validator.NewValidatorFromV3Model(&modelView, validatorOptions...)
 		// The validator warms its caches from Paths. Selected-PathItem validation
@@ -99,12 +96,16 @@ func validationPaths(paths *v3.Paths) map[string]*v3.PathItem {
 func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request *http.Request) []validation.Violation {
 	path := match.Operation.Path()
 	pathItem := v.paths[request.Method+" "+path]
-	violations := v.validatePathParameters(match, helpers.ExtractParamsForOperation(request, pathItem))
+	params := helpers.ExtractParamsForOperation(request, pathItem)
+	violations := v.validatePathParameters(match, params)
 	parameters := v.validator.GetParameterValidator()
 	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, pathItem, path)
 	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, pathItem, path)
 	_, query := parameters.ValidateQueryParamsWithPathItem(request, pathItem, path)
-	violations = append(violations, v.requestViolations(request, pathItem, slices.Concat(cookies, headers, query), requestBodyInstance{})...)
+	// The pin can report object header and cookie errors as query errors.
+	violations = v.appendParameterViolations(violations, params, helpers.Cookie, cookies)
+	violations = v.appendParameterViolations(violations, params, helpers.Header, headers)
+	violations = v.appendParameterViolations(violations, params, helpers.Query, query)
 	return append(violations, v.validateBody(request, pathItem, path)...)
 }
 
@@ -146,7 +147,7 @@ func (v *requestValidator) validateBody(request *http.Request, pathItem *v3.Path
 		// The pin also falls back to its JSON decoder for legacy JSON media types.
 		data = replayDecodedJSON(request)
 	}
-	items := v.requestViolations(request, pathItem, failures, data)
+	items := v.requestBodyViolations(body, media, failures, data)
 	if len(items) != 0 || media == nil || media.Schema == nil {
 		return items
 	}
@@ -166,8 +167,13 @@ type requestBodyInstance struct {
 	decoded bool
 }
 
-func recordDecoded(decoder content.Decoder) content.Decoder {
+func recordDecoded(registration content.Registration) content.Decoder {
 	return content.DecoderFunc(func(input *content.DecodeInput) (any, error) {
+		decoder := registration.Decoder
+		// Keep legacy JSON dispatch when the text wildcard would intercept it.
+		if registration.MediaType == "text/*" && strings.Contains(input.MediaType, helpers.JSONType) {
+			decoder = content.JSONDecoder()
+		}
 		value, err := decoder.Decode(input)
 		if err == nil && input != nil && input.Context != nil {
 			if instance, ok := input.Context.Value(requestBodyInstanceKey{}).(*requestBodyInstance); ok {
