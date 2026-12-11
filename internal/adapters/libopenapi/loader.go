@@ -12,6 +12,8 @@ import (
 	"github.com/czen/specmoor/internal/contract"
 	parser "github.com/pb33f/libopenapi"
 	"github.com/pb33f/libopenapi/datamodel"
+	"github.com/pb33f/libopenapi/datamodel/high/base"
+	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
 type Loader struct{}
@@ -20,7 +22,13 @@ var _ contract.Loader = Loader{}
 
 var supportedVersion = regexp.MustCompile(`^3\.[01]\.[0-9]+$`)
 
-func (Loader) Load(path string) (*contract.Contract, error) {
+func (l Loader) Load(path string) (*contract.Contract, error) {
+	return l.load(path, nil)
+}
+
+type compileDocument func(parser.Document, *v3.Document, *sourceReader)
+
+func (Loader) load(path string, compile compileDocument) (*contract.Contract, error) {
 	root, err := filepath.Abs(path)
 	if err != nil {
 		return nil, &contract.LoadError{Path: path, Err: err}
@@ -29,7 +37,7 @@ func (Loader) Load(path string) (*contract.Contract, error) {
 	targets := make(map[string]referenceTargets)
 	for {
 		sources := newSourceReader(root, reads, targets)
-		c, err := load(root, sources)
+		c, err := load(root, sources, compile)
 		// A newly discovered target can change how an earlier source is probed.
 		// Rebuild its parser state from the same captured input bytes.
 		if sources.retry {
@@ -42,7 +50,7 @@ func (Loader) Load(path string) (*contract.Contract, error) {
 	}
 }
 
-func load(root string, sources *sourceReader) (*contract.Contract, error) {
+func load(root string, sources *sourceReader, compile compileDocument) (*contract.Contract, error) {
 	rootFile, err := sources.read(root)
 	if err != nil {
 		sources.readErrors[root] = err
@@ -63,7 +71,12 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer releaseDocument(doc)
+	retained := false
+	defer func() {
+		if !retained {
+			releaseDocument(doc)
+		}
+	}()
 	if !supportedVersion.MatchString(doc.GetVersion()) {
 		return nil, fmt.Errorf("unsupported Contract version %q, expected OpenAPI 3.0.x or 3.1.x", doc.GetVersion())
 	}
@@ -100,11 +113,18 @@ func load(root string, sources *sourceReader) (*contract.Contract, error) {
 	if model.Model.Paths != nil {
 		for path, item := range model.Model.Paths.PathItems.FromOldest() {
 			for method, op := range item.GetOperations().FromOldest() {
-				definitions = append(definitions, contract.OperationDefinition{ID: op.OperationId, Method: method, Path: path})
+				definitions = append(definitions, contract.OperationDefinition{
+					ID: op.OperationId, Method: method, Path: path, Security: operationSecurity(&model.Model, op),
+				})
 			}
 		}
 	}
-	return contract.New(sources.bundle(root), definitions)
+	c, err := contract.New(sources.bundle(root), definitions)
+	if err == nil && compile != nil {
+		compile(doc, &model.Model, sources)
+		retained = true
+	}
+	return c, err
 }
 
 func releaseDocument(doc parser.Document) {
@@ -122,4 +142,30 @@ func releaseDocument(doc parser.Document) {
 		rolodex.Release()
 	}
 	doc.Release()
+}
+
+func operationSecurity(model *v3.Document, op *v3.Operation) [][]contract.SecurityScheme {
+	requirements := op.Security
+	if requirements == nil {
+		requirements = model.Security
+	}
+	var alternatives [][]contract.SecurityScheme
+	for _, requirement := range requirements {
+		alternatives = append(alternatives, securityAlternative(model, requirement))
+	}
+	return alternatives
+}
+
+func securityAlternative(model *v3.Document, requirement *base.SecurityRequirement) []contract.SecurityScheme {
+	var schemes []contract.SecurityScheme
+	for name := range requirement.Requirements.FromOldest() {
+		var scheme contract.SecurityScheme
+		if model.Components != nil && model.Components.SecuritySchemes != nil {
+			if defined := model.Components.SecuritySchemes.GetOrZero(name); defined != nil {
+				scheme = contract.SecurityScheme{Type: defined.Type, Scheme: defined.Scheme, In: defined.In, Name: defined.Name}
+			}
+		}
+		schemes = append(schemes, scheme)
+	}
+	return schemes
 }

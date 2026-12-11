@@ -23,6 +23,7 @@ func TestLoadServiceDiscoveryAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(service.Close)
 	cfg := service.Config
 	if cfg.Directory != dir || cfg.Contract != filepath.Join(root, "contract.yaml") {
 		t.Fatalf("resolved Service configuration = %+v", cfg)
@@ -63,6 +64,7 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(service.Close)
 	cfg := service.Config
 	if cfg.Name != "member-service" || cfg.Server.Port != 0 || cfg.Generation.MaxRetries != 0 ||
 		cfg.Generation.IgnoreExamples || cfg.History.RedactSensitive || cfg.History.CaptureBodies {

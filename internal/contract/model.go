@@ -1,26 +1,31 @@
 package contract
 
+import "slices"
+
 // Contract is an immutable index of Operations and the source files they were loaded from.
 type Contract struct {
 	sources      SourceBundle
 	byID         map[string]Operation
 	byMethodPath map[string]Operation
+	paths        []operationPath
 }
 
 // OperationDefinition is the information used to index a Contract Operation.
 type OperationDefinition struct {
-	ID     string
-	Method string
-	Path   string
+	ID       string
+	Method   string
+	Path     string
+	Security [][]SecurityScheme
 }
 
 type Operation struct {
-	definition OperationDefinition
+	id, method, path string
+	security         *[][]SecurityScheme
 }
 
-func (o Operation) ID() string     { return o.definition.ID }
-func (o Operation) Method() string { return o.definition.Method }
-func (o Operation) Path() string   { return o.definition.Path }
+func (o Operation) ID() string     { return o.id }
+func (o Operation) Method() string { return o.method }
+func (o Operation) Path() string   { return o.path }
 
 // Anchor prefers the Operation ID when one is supplied.
 func (o Operation) Anchor() string {
@@ -31,3 +36,27 @@ func (o Operation) Anchor() string {
 }
 
 func (c *Contract) Sources() SourceBundle { return c.sources }
+
+// SecurityScheme identifies a request credential declared by the Contract.
+type SecurityScheme struct {
+	Type   string
+	Scheme string
+	In     string
+	Name   string
+}
+
+// Security returns the effective security alternatives for the Operation.
+func (o Operation) Security() [][]SecurityScheme {
+	if o.security == nil {
+		return nil
+	}
+	return cloneSecurity(*o.security)
+}
+
+func cloneSecurity(security [][]SecurityScheme) [][]SecurityScheme {
+	alternatives := slices.Clone(security)
+	for i := range alternatives {
+		alternatives[i] = slices.Clone(alternatives[i])
+	}
+	return alternatives
+}

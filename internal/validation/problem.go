@@ -1,0 +1,69 @@
+package validation
+
+import (
+	"net/http"
+
+	"github.com/czen/specmoor/internal/contract"
+)
+
+// ViolationKind identifies which part of the request violated the Contract.
+type ViolationKind string
+
+const (
+	BodyViolation       ViolationKind = "body"
+	ParameterViolation  ViolationKind = "parameter"
+	CredentialViolation ViolationKind = "credential"
+	MediaTypeViolation  ViolationKind = "media-type"
+
+	InboundDirection = "inbound"
+
+	ProblemMediaType = "application/problem+json"
+)
+
+// Violation contains only Contract-derived locations and safe reasons. A
+// present empty Pointer identifies the whole request body.
+type Violation struct {
+	Kind              ViolationKind `json:"kind"`
+	Direction         string        `json:"direction"`
+	Reason            string        `json:"reason"`
+	Pointer           *string       `json:"pointer,omitempty"`
+	ParameterName     string        `json:"parameterName,omitempty"`
+	ParameterLocation string        `json:"parameterLocation,omitempty"`
+	SpecFile          string        `json:"specFile,omitempty"`
+	SpecLine          int           `json:"specLine,omitempty"`
+	SpecColumn        int           `json:"specColumn,omitempty"`
+}
+
+// Problem is a safe RFC 9457 response to an inbound rejection.
+type Problem struct {
+	Type            string      `json:"type"`
+	Title           string      `json:"title"`
+	Status          int         `json:"status"`
+	Detail          string      `json:"detail"`
+	OperationAnchor string      `json:"operationAnchor,omitempty"`
+	Violations      []Violation `json:"violations,omitempty"`
+}
+
+func requestProblem(status int, op *contract.Operation, violations []Violation) *Problem {
+	var slug, detail string
+	switch status {
+	case http.StatusBadRequest:
+		slug, detail = "request-contract-violation", "The request does not satisfy the Operation's Contract."
+	case http.StatusUnauthorized:
+		slug, detail = "authentication-required", "The Operation requires credentials."
+	case http.StatusNotFound:
+		slug, detail = "operation-not-found", "The Contract defines no Operation for this path."
+	case http.StatusMethodNotAllowed:
+		slug, detail = "method-not-allowed", "The Contract does not allow this method for the matched path."
+	case http.StatusUnsupportedMediaType:
+		slug, detail = "unsupported-media-type", "The request media type is unsupported by the Operation."
+	}
+	problem := &Problem{
+		Type: "https://specmoor.dev/problems/" + slug, Title: http.StatusText(status),
+		Status: status, Detail: detail, Violations: violations,
+	}
+	if op != nil {
+		problem.OperationAnchor = op.Anchor()
+	}
+	return problem
+}

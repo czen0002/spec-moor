@@ -2,6 +2,8 @@ package contract
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -12,13 +14,20 @@ func New(sources SourceBundle, definitions []OperationDefinition) (*Contract, er
 		byID:         make(map[string]Operation),
 		byMethodPath: make(map[string]Operation, len(definitions)),
 	}
+	paths := make(map[string][]string)
 	for _, definition := range definitions {
 		definition.Method = strings.ToUpper(definition.Method)
 		key := methodPath(definition.Method, definition.Path)
 		if _, exists := c.byMethodPath[key]; exists {
 			return nil, fmt.Errorf("duplicate Operation %q", key)
 		}
-		c.byMethodPath[key] = Operation{definition: definition}
+		op := Operation{id: definition.ID, method: definition.Method, path: definition.Path}
+		if len(definition.Security) != 0 {
+			security := cloneSecurity(definition.Security)
+			op.security = &security
+		}
+		c.byMethodPath[key] = op
+		paths[definition.Path] = append(paths[definition.Path], definition.Method)
 	}
 	for _, definition := range definitions {
 		id := definition.ID
@@ -26,7 +35,7 @@ func New(sources SourceBundle, definitions []OperationDefinition) (*Contract, er
 			continue
 		}
 		key := methodPath(definition.Method, definition.Path)
-		if other, exists := c.byMethodPath[id]; exists && other != c.byMethodPath[key] {
+		if _, exists := c.byMethodPath[id]; exists && id != key {
 			return nil, fmt.Errorf("operationId %q for %s collides with an Operation method/path anchor", id, key)
 		}
 		if strings.ContainsFunc(id, unicode.IsSpace) {
@@ -37,6 +46,10 @@ func New(sources SourceBundle, definitions []OperationDefinition) (*Contract, er
 		}
 		c.byID[id] = c.byMethodPath[key]
 	}
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		c.paths = append(c.paths, newOperationPath(path, paths[path]))
+	}
+	slices.SortStableFunc(c.paths, compareOperationPaths)
 	return c, nil
 }
 
