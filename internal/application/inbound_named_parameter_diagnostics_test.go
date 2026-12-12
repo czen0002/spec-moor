@@ -28,7 +28,7 @@ paths:
       parameters:
         - name: tags
           in: query
-          schema: {type: array, items: {$ref: 'tag.yaml'}}
+          schema: {type: array, maxItems: 1, items: {$ref: 'tag.yaml'}}
       responses: {'200': {description: OK}}
   /items/{tags}:
     get:
@@ -36,7 +36,7 @@ paths:
         - name: tags
           in: path
           required: true
-          schema: {type: array, items: {$ref: 'tag.yaml'}}
+          schema: {type: array, maxItems: 1, items: {$ref: 'tag.yaml'}}
       responses: {'200': {description: OK}}
   /shared-items:
     get:
@@ -75,20 +75,23 @@ Tag:
 			t.Cleanup(service.Close)
 
 			for _, tc := range []struct {
-				name, location, target, file string
-				line, column                 int
+				name, location, target, invalid, file string
+				line, column                          int
 			}{
-				{"query", "query", "/items?tags=", "tag.yaml", 2, 7},
-				{"path", "path", "/items/", "tag.yaml", 2, 7},
-				{"shared query", "query", "/shared-items?tags=", "parameters.yaml", 12, 9},
-				{"shared path", "path", "/shared-items/", "parameters.yaml", 12, 9},
+				{"query", "query", "/items?tags=", "draft-private-value", "tag.yaml", 2, 7},
+				{"path", "path", "/items/", "draft-private-value", "tag.yaml", 2, 7},
+				{"query with only local failure", "query", "/items?tags=", "published&tags=published", "contract.yaml", 9, 43},
+				{"query with local failure", "query", "/items?tags=", "draft-private-value&tags=draft-private-value", "tag.yaml", 2, 7},
+				{"path with local failure", "path", "/items/", "draft-private-value,draft-private-value", "tag.yaml", 2, 7},
+				{"shared query", "query", "/shared-items?tags=", "draft-private-value", "parameters.yaml", 12, 9},
+				{"shared path", "path", "/shared-items/", "draft-private-value", "parameters.yaml", 12, 9},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					good := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tc.target+"published", nil), "")
 					if good.Problem != nil || len(good.Violations) != 0 {
 						t.Fatalf("valid tags rejected: %+v", good)
 					}
-					bad := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tc.target+"draft-private-value", nil), "")
+					bad := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tc.target+tc.invalid, nil), "")
 					if bad.Problem == nil || bad.Problem.Status != http.StatusBadRequest || len(bad.Violations) != 1 {
 						t.Fatalf("expected a single parameter Contract Violation, got %+v", bad)
 					}

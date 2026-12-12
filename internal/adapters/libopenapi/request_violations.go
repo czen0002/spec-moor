@@ -89,7 +89,7 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 
 func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, schema *base.Schema, value any, err error) validation.Violation {
 	item := v.parameterViolation(parameter, schema)
-	v.locations.set(&item, v.locations.parameterSchemaFailure(schema, requestBodyInstance{value: value, decoded: true}, err, false))
+	v.locations.set(&item, v.locations.parameterSchemaFailure(schema, requestBodyInstance{value: value, decoded: true}, err, false, ""))
 	return item
 }
 
@@ -103,12 +103,13 @@ func (v *requestValidator) parameterChecks(parameter *v3.Parameter, schema *base
 	if len(v.locations.files) < 2 {
 		return checks
 	}
+	declarationFile := v.locations.origins[parameter.GoLow().GetRootNode()]
 	checks.collectionFailure = func(value any, err error) {
 		if collectionFinding.Kind != "" {
 			return
 		}
 		data := requestBodyInstance{value: value, decoded: true}
-		if node := v.locations.parameterSchemaFailure(schema, data, err, false); node != nil {
+		if node := v.locations.parameterSchemaFailure(schema, data, err, false, declarationFile); node != nil {
 			*collectionFinding = v.parameterViolation(parameter, schema)
 			v.locations.set(collectionFinding, node)
 		}
@@ -116,11 +117,12 @@ func (v *requestValidator) parameterChecks(parameter *v3.Parameter, schema *base
 	return checks
 }
 
-func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data requestBodyInstance, err error, skipType bool) *yaml.Node {
+func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data requestBodyInstance, err error, skipType bool, declarationFile string) *yaml.Node {
 	var failure *jsonschema.ValidationError
 	if !errors.As(err, &failure) {
 		return nil
 	}
+	var fallback *yaml.Node
 	for _, unit := range helpers.FlattenSchemaOutputErrors(failure.DetailedOutput()) {
 		if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
 			continue
@@ -131,11 +133,17 @@ func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data reques
 			continue
 		}
 		_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
-		if node := l.schemaFailure(schema, child, failure.SchemaURL, unit); l.origins[node] != "" {
-			return node
+		node := l.schemaFailure(schema, child, failure.SchemaURL, unit)
+		if file := l.origins[node]; file != "" {
+			if file != declarationFile {
+				return node
+			}
+			if fallback == nil {
+				fallback = node
+			}
 		}
 	}
-	return nil
+	return fallback
 }
 
 func (l sourceLocations) schemaFailure(schema, child *base.Schema, rootURL string, unit jsonschema.OutputUnit) *yaml.Node {
