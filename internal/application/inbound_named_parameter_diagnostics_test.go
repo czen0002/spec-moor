@@ -38,8 +38,31 @@ paths:
           required: true
           schema: {type: array, items: {$ref: 'tag.yaml'}}
       responses: {'200': {description: OK}}
+  /shared-items:
+    get:
+      parameters:
+        - $ref: 'parameters.yaml#/QueryTags'
+      responses: {'200': {description: OK}}
+  /shared-items/{tags}:
+    get:
+      parameters:
+        - $ref: 'parameters.yaml#/PathTags'
+      responses: {'200': {description: OK}}
 `, version),
 				"tag.yaml": "type: string\nenum: [published]\n",
+				"parameters.yaml": `QueryTags:
+  name: tags
+  in: query
+  schema: {type: array, items: {$ref: '#/Tag'}}
+PathTags:
+  name: tags
+  in: path
+  required: true
+  schema: {type: array, items: {$ref: '#/Tag'}}
+Tag:
+  type: string
+  enum: [published]
+`,
 			} {
 				if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
 					t.Fatal(err)
@@ -51,20 +74,28 @@ paths:
 			}
 			t.Cleanup(service.Close)
 
-			for location, target := range map[string]string{"query": "/items?tags=", "path": "/items/"} {
-				t.Run(location, func(t *testing.T) {
-					good := service.ValidateRequest(httptest.NewRequest(http.MethodGet, target+"published", nil), "")
+			for _, tc := range []struct {
+				name, location, target, file string
+				line, column                 int
+			}{
+				{"query", "query", "/items?tags=", "tag.yaml", 2, 7},
+				{"path", "path", "/items/", "tag.yaml", 2, 7},
+				{"shared query", "query", "/shared-items?tags=", "parameters.yaml", 12, 9},
+				{"shared path", "path", "/shared-items/", "parameters.yaml", 12, 9},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					good := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tc.target+"published", nil), "")
 					if good.Problem != nil || len(good.Violations) != 0 {
 						t.Fatalf("valid tags rejected: %+v", good)
 					}
-					bad := service.ValidateRequest(httptest.NewRequest(http.MethodGet, target+"draft-private-value", nil), "")
+					bad := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tc.target+"draft-private-value", nil), "")
 					if bad.Problem == nil || bad.Problem.Status != http.StatusBadRequest || len(bad.Violations) != 1 {
 						t.Fatalf("expected a single parameter Contract Violation, got %+v", bad)
 					}
 					finding := bad.Violations[0]
-					if finding.Kind != validation.ParameterViolation || finding.ParameterName != "tags" || finding.ParameterLocation != location ||
-						finding.Pointer != nil || finding.SpecFile != "tag.yaml" || finding.SpecLine != 2 || finding.SpecColumn != 7 {
-						t.Errorf("expected tags diagnostic at tag.yaml:2:7, got %+v", finding)
+					if finding.Kind != validation.ParameterViolation || finding.ParameterName != "tags" || finding.ParameterLocation != tc.location ||
+						finding.Pointer != nil || finding.SpecFile != tc.file || finding.SpecLine != tc.line || finding.SpecColumn != tc.column {
+						t.Errorf("expected tags diagnostic at %s:%d:%d, got %+v", tc.file, tc.line, tc.column, finding)
 					}
 					encoded, err := json.Marshal(bad.Problem)
 					if err != nil || strings.Contains(string(encoded), "draft-private-value") {

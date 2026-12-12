@@ -500,7 +500,7 @@ func (v *requestValidator) parameterSchemaViolation(parameter *v3.Parameter, sch
 	}
 	item := v.parameterViolation(parameter, schema)
 	for _, failure := range failures {
-		if node := v.locations.parameterSchemaFailure(schema, requestBodyInstance{}, failure, true, ""); node != nil {
+		if node := v.locations.parameterSchemaFailure(schema, requestBodyInstance{}, failure, true); node != nil {
 			v.locations.set(&item, node)
 			break
 		}
