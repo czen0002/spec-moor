@@ -78,10 +78,10 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 	}
 	visitParameters := func(parameters []*v3.Parameter) {
 		for _, parameter := range parameters {
-			if parameter.Schema == nil {
-				if media := parameter.Content.First(); media != nil && media.Value() != nil {
-					visit(media.Value().Schema.Schema())
-				}
+			if parameter.Schema != nil {
+				visit(parameter.Schema.Schema())
+			} else if media := parameter.Content.First(); media != nil && media.Value() != nil {
+				visit(media.Value().Schema.Schema())
 			}
 		}
 	}
@@ -148,6 +148,20 @@ func (v *requestValidator) readOnlyParameterViolation(parameter *v3.Parameter, s
 	item.Reason = readOnlyReason
 	v.locations.set(&item, followNode(schemaNode(findings[0].schema), []string{"readOnly"}))
 	return item, true
+}
+
+// A wire value may have several typed interpretations. Report a readOnly
+// finding only when no schema-valid interpretation also satisfies direction.
+func (v *requestValidator) parameterDirection(parameter *v3.Parameter, schema *base.Schema, finding *validation.Violation) func(any) bool {
+	return func(value any) bool {
+		if item, invalid := v.readOnlyParameterViolation(parameter, schema, value); invalid {
+			if finding.Kind == "" {
+				*finding = item
+			}
+			return false
+		}
+		return true
+	}
 }
 
 func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any) []readOnlyFinding {

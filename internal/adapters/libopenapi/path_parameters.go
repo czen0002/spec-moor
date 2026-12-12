@@ -55,6 +55,13 @@ func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions
 		result.kinds = append(kinds, helpers.String)
 	}
 	if slices.Contains(kinds, helpers.Array) || slices.Contains(kinds, helpers.Object) {
+		// Request direction changes required properties on collections.
+		directional, err := schema_validation.CompileSchemaForValidation(
+			schema, schema_validation.SchemaValidationPurposeRequestBody, opts, version)
+		if err != nil || directional == nil || directional.CompiledSchema == nil {
+			return compiledParameterSchema{}
+		}
+		result.validate = directional.CompiledSchema.Validate
 		result.collection = comp
 		result.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
 	}
@@ -158,8 +165,15 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		case captured && entry.validateContent != nil:
 			value, err := entry.validateContent(unescapePathToken(raw))
 			findings = v.appendContentParameterViolations(findings, parameter, entry.schema, value, err)
-		case !captured || !entry.accepts(ctx, parameter, raw):
-			findings = append(findings, v.parameterViolation(parameter, entry.schema))
+		default:
+			var finding validation.Violation
+			direction := v.parameterDirection(parameter, entry.schema, &finding)
+			if !captured || !entry.accepts(ctx, parameter, raw, direction) {
+				if finding.Kind == "" {
+					finding = v.parameterViolation(parameter, entry.schema)
+				}
+				findings = append(findings, finding)
+			}
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -180,7 +194,7 @@ func (v *requestValidator) appendContentParameterViolations(violations []validat
 	return violations
 }
 
-func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string) bool {
+func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string, direction func(any) bool) bool {
 	if p.validate == nil {
 		return false
 	}
@@ -188,7 +202,7 @@ func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parame
 		if ctx.Err() != nil {
 			return false
 		}
-		if p.acceptsStyle(ctx, parameter, kind, raw) {
+		if p.acceptsStyle(ctx, parameter, kind, raw, direction) {
 			return true
 		}
 	}
@@ -355,7 +369,7 @@ type pathContainsConstraint struct {
 	minimum int
 }
 
-func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string) bool {
+func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string, direction func(any) bool) bool {
 	style, explode := parameter.EffectiveStyle(), parameter.IsExploded()
 	delimiter := ","
 	switch style {
@@ -403,24 +417,26 @@ func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.P
 			}
 			tokens[i].value = unescapePathToken(token)
 		}
-		return p.acceptsCollection(ctx, kind, tokens)
+		return p.acceptsCollection(ctx, kind, tokens, direction)
 	case helpers.Object:
-		tokens, ok := pathObjectTokens(raw, delimiter, explode, style == helpers.MatrixStyle)
-		return ok && p.acceptsCollection(ctx, kind, tokens)
+		tokens, ok := objectTokens(strings.Split(raw, delimiter), explode, style == helpers.MatrixStyle, unescapePathToken)
+		return ok && p.acceptsCollection(ctx, kind, tokens, direction)
 	default:
 		choice, ok := pathScalar(unescapePathToken(raw), kind)
 		return ok && p.valid(choice.value)
 	}
 }
 
-func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken) bool {
+func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken, direction func(any) bool) bool {
 	if p.collection == nil {
 		return false
 	}
 	values := make([]any, len(tokens))
+	var instance any = values
 	valid := func() bool { return p.valid(values) }
 	if kind == helpers.Object {
 		object := make(map[string]any, len(tokens))
+		instance = object
 		valid = func() bool {
 			for i, token := range tokens {
 				object[token.name] = values[i]
@@ -440,15 +456,16 @@ func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind str
 		return false
 	}
 	if p.literals != nil {
-		return tryLiterals(p.literals)
+		return tryLiterals(p.literals) && direction(instance)
 	}
+	// Use the first schema-valid decoding, as before directional enforcement.
 	for shape := range pathCollectionShapes(ctx, p.collection, kind) {
 		if literals := pathCollectionLiterals(shape...); literals != nil {
 			if tryLiterals(literals) {
-				return true
+				return direction(instance)
 			}
 		} else if acceptsPathChoices(ctx, kind, tokens, shape, values, valid) {
-			return true
+			return direction(instance)
 		}
 	}
 	return false
@@ -762,8 +779,7 @@ func pathItemSchema(schema *jsonschema.Schema, index int) *jsonschema.Schema {
 	return nil
 }
 
-func pathObjectTokens(raw, delimiter string, explode, matrix bool) ([]pathCollectionToken, bool) {
-	parts := strings.Split(raw, delimiter)
+func objectTokens(parts []string, explode, matrix bool, decode func(string) string) ([]pathCollectionToken, bool) {
 	var tokens []pathCollectionToken
 	seen := make(map[string]bool)
 	for i := 0; i < len(parts); i++ {
@@ -782,12 +798,14 @@ func pathObjectTokens(raw, delimiter string, explode, matrix bool) ([]pathCollec
 			}
 			value = parts[i]
 		}
-		key = unescapePathToken(key)
+		if decode != nil {
+			key, value = decode(key), decode(value)
+		}
 		if seen[key] {
 			return nil, false
 		}
 		seen[key] = true
-		tokens = append(tokens, pathCollectionToken{key, unescapePathToken(value)})
+		tokens = append(tokens, pathCollectionToken{key, value})
 	}
 	return tokens, true
 }

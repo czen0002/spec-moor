@@ -15,6 +15,95 @@ import (
 	"github.com/czen/specmoor/internal/validation"
 )
 
+func TestInboundReadOnlySchemaParameter(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		for _, tc := range []struct {
+			name, location, style, explode, writable, readOnly string
+		}{
+			{"exploded query", "query", "form", "true", "term=all", "term=all&identifier=private-value"},
+			{"packed query", "query", "form", "false", "filter=term,all", "filter=term,all,identifier,private-value"},
+			{"deep query", "query", "deepObject", "true", "filter[term]=all", "filter[term]=all&filter[identifier]=private-value"},
+			{"simple path", "path", "simple", "false", "term,all", "term,all,identifier,private-value"},
+			{"exploded path", "path", "simple", "true", "term=all", "term=all,identifier=private-value"},
+			{"simple header", "header", "simple", "false", "term,all", "term,all,identifier,private-value"},
+			{"exploded header", "header", "simple", "true", "term=all", "term=all,identifier=private-value"},
+			{"packed cookie", "cookie", "form", "false", "filter=term,all", "filter=term,all,identifier,private-value"},
+			{"exploded cookie", "cookie", "form", "true", "term=all", "term=all; identifier=private-value"},
+			{"default cookie accepts packed", "cookie", "form", "", "filter=term,all", "filter=term,all,identifier,private-value"},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				route, name := "/check", "filter"
+				if tc.location == "path" {
+					route += "/{filter}"
+				}
+				if tc.location == "header" {
+					name = "X-Filter"
+				}
+				var explode string
+				if tc.explode != "" {
+					explode = "explode: " + tc.explode
+				}
+				service := inboundService(t, "", fmt.Sprintf(`openapi: %s
+info: {title: Directional parameters, version: '1'}
+paths:
+  '%s':
+    get:
+      parameters:
+        - name: %s
+          in: %s
+          required: true
+          style: %s
+          %s
+          schema: {$ref: '#/components/schemas/Filter'}
+      responses: {'200': {description: OK}}
+components:
+  schemas:
+    Filter:
+      type: object
+      properties:
+        term: {type: string}
+        identifier: {type: string, readOnly: true}
+      required: [term, identifier]
+`, version, route, name, tc.location, tc.style, explode))
+
+				check := func(value string) validation.InboundResult {
+					request := httptest.NewRequest(http.MethodGet, "/check", nil)
+					switch tc.location {
+					case "query":
+						request.URL.RawQuery = value
+					case "path":
+						request = httptest.NewRequest(http.MethodGet, "/check/"+value, nil)
+					case "header":
+						request.Header.Set(name, value)
+					case "cookie":
+						request.Header.Set("Cookie", value)
+					}
+					return service.ValidateRequest(request, "")
+				}
+				if result := check(tc.writable); result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("writable fields should pass without required readOnly fields: %+v", result)
+				}
+				result := check(tc.readOnly)
+				if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+					t.Fatalf("expected one readOnly Contract Violation, got %+v", result)
+				}
+				item := result.Violations[0]
+				if item.Kind != validation.ParameterViolation || item.Direction != validation.InboundDirection ||
+					item.ParameterName != name || item.ParameterLocation != tc.location || item.Pointer != nil ||
+					!strings.Contains(item.Reason, "read-only") || item.SpecFile != "contract.yaml" ||
+					item.SpecLine != 20 || item.SpecColumn < 1 {
+					t.Errorf("expected a readOnly diagnostic for %s %s at contract.yaml:20, got %+v", tc.location, name, item)
+				}
+				problem, err := json.Marshal(result.Problem)
+				if err != nil || strings.Contains(string(problem), "private-value") {
+					t.Errorf("unsafe Problem Details: %s (%v)", problem, err)
+				}
+			})
+		}
+	}
+}
+
 func TestInboundReadOnlyContentParameter(t *testing.T) {
 	for _, version := range []string{"3.0.3", "3.1.0"} {
 		t.Run(version, func(t *testing.T) {
