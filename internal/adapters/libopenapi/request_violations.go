@@ -174,6 +174,13 @@ func appendInstanceChildren(children []*base.Schema, schema *base.Schema, segmen
 		} else if schema.Items != nil && schema.Items.IsA() {
 			children = append(children, schema.Items.A.Schema())
 		}
+		// These applicators can declare properties for the same index.
+		if schema.Contains != nil {
+			children = append(children, schema.Contains.Schema())
+		}
+		if schema.UnevaluatedItems != nil {
+			children = append(children, schema.UnevaluatedItems.Schema())
+		}
 	} else if schema.Properties != nil {
 		if property := schema.Properties.GetOrZero(segment); property != nil {
 			children = append(children, property.Schema())

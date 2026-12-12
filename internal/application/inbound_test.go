@@ -849,3 +849,74 @@ paths:
 		})
 	}
 }
+
+func TestInboundBodyPointersUnderArrayApplicators(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contained:
+                  type: array
+                  contains:
+                    type: object
+                    required: ["a/b~c"]
+                    properties:
+                      "a/b~c": {type: integer}
+                combined:
+                  type: array
+                  items: {type: object}
+                  contains:
+                    patternProperties:
+                      "^private-": {type: integer}
+                    properties:
+                      "a/b~c": {type: integer}
+                remaining:
+                  type: array
+                  prefixItems:
+                    - {type: integer}
+                  unevaluatedItems:
+                    properties:
+                      "a/b~c": {type: integer}
+                mixed:
+                  type: [array, object]
+                  contains: {type: integer}
+                  additionalProperties: {type: integer}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		name, body, pointer string
+		line                int
+	}{
+		{"contains", `{"contained":[{"a/b~c":"private-value"}]}`, "/contained/0/a~1b~0c", 18},
+		{"contains alongside items", `{"combined":[{"a/b~c":"private-value"}]}`, "/combined/0/a~1b~0c", 26},
+		{"dynamic key stays private", `{"combined":[{"private-key":"private-value"}]}`, "/combined/0", 21},
+		{"unevaluatedItems after prefixItems", `{"remaining":[1,{"a/b~c":"private-value"}]}`, "/remaining/1/a~1b~0c", 33},
+		{"numeric object key stays private", `{"mixed":{"987654321":"private-value"}}`, "/mixed", 37},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/items", strings.NewReader(tt.body))
+			request.Header.Set("Content-Type", "application/json")
+			result := service.ValidateRequest(request, "")
+			report, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(report), "private-") || strings.Contains(string(report), "987654321") {
+				t.Fatalf("unsafe validation report %s, error %v", report, err)
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest {
+				t.Fatalf("want a 400 Problem, got %s", report)
+			}
+			for _, item := range result.Violations {
+				if item.Pointer != nil && *item.Pointer == tt.pointer && item.SpecFile == "contract.yaml" && item.SpecLine == tt.line && item.SpecColumn > 0 {
+					return
+				}
+			}
+			t.Errorf("want pointer %q at contract.yaml:%d in %s", tt.pointer, tt.line, report)
+		})
+	}
+}
