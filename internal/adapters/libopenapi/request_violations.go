@@ -131,6 +131,7 @@ func bodyPointer(segments []string) *string {
 // Preserve declared properties and array indexes. Dynamic object names can
 // contain credentials, so stop at the last location the Contract can name.
 func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyInstance) ([]string, *base.Schema) {
+	candidates := []*base.Schema{schema}
 	for i, segment := range path {
 		array, isArray := data.value.([]any)
 		arrayIndex := -1
@@ -141,11 +142,18 @@ func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyIn
 			}
 			arrayIndex = index
 		}
-		child := instanceChild(schema, segment, arrayIndex, make(map[*base.Schema]bool))
-		if child == nil {
+		var children []*base.Schema
+		visited := make(map[*base.Schema]bool)
+		for _, candidate := range candidates {
+			children = appendInstanceChildren(children, candidate, segment, arrayIndex, visited)
+		}
+		if len(children) == 0 {
 			return path[:i], schema
 		}
-		schema = child.Schema()
+		// A branch can add constraints inside a property declared by the
+		// parent schema. Keep both children for the next segment.
+		candidates = children
+		schema = children[0]
 		if isArray {
 			data.value = array[arrayIndex]
 		} else if object, ok := data.value.(map[string]any); ok {
@@ -155,30 +163,30 @@ func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyIn
 	return path, schema
 }
 
-func instanceChild(schema *base.Schema, segment string, arrayIndex int, visited map[*base.Schema]bool) *base.SchemaProxy {
+func appendInstanceChildren(children []*base.Schema, schema *base.Schema, segment string, arrayIndex int, visited map[*base.Schema]bool) []*base.Schema {
 	if schema == nil || visited[schema] {
-		return nil
+		return children
 	}
 	visited[schema] = true
 	if arrayIndex >= 0 {
 		if arrayIndex < len(schema.PrefixItems) {
-			return schema.PrefixItems[arrayIndex]
-		}
-		if schema.Items != nil && schema.Items.IsA() {
-			return schema.Items.A
+			children = append(children, schema.PrefixItems[arrayIndex].Schema())
+		} else if schema.Items != nil && schema.Items.IsA() {
+			children = append(children, schema.Items.A.Schema())
 		}
 	} else if schema.Properties != nil {
 		if property := schema.Properties.GetOrZero(segment); property != nil {
-			return property
+			children = append(children, property.Schema())
 		}
 	}
 
-	for _, alternatives := range [][]*base.SchemaProxy{schema.AllOf, schema.AnyOf, schema.OneOf} {
+	for _, alternatives := range [][]*base.SchemaProxy{schema.AllOf, schema.AnyOf, schema.OneOf, {schema.Then, schema.Else}} {
 		for _, alternative := range alternatives {
-			if child := instanceChild(alternative.Schema(), segment, arrayIndex, visited); child != nil {
-				return child
-			}
+			children = appendInstanceChildren(children, alternative.Schema(), segment, arrayIndex, visited)
 		}
 	}
-	return nil
+	for _, dependency := range schema.DependentSchemas.FromOldest() {
+		children = appendInstanceChildren(children, dependency.Schema(), segment, arrayIndex, visited)
+	}
+	return children
 }

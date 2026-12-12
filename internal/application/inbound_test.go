@@ -778,3 +778,74 @@ paths:
 		})
 	}
 }
+
+func TestInboundConditionalBodyPointers(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              if:
+                required: [enabled]
+              then:
+                properties:
+                  "conditional/a~b": {type: integer}
+                  record:
+                    properties:
+                      "nested/a~b": {type: integer}
+              else:
+                properties:
+                  "fallback/a~b": {type: integer}
+                patternProperties:
+                  "^private-": {type: integer}
+              dependentSchemas:
+                trigger:
+                  properties:
+                    "dependent/a~b": {type: integer}
+              properties:
+                record: {type: object}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		name, body, pointer string
+		line                int
+	}{
+		{"then", `{"enabled":true,"conditional/a~b":"private-value"}`, "/conditional~1a~0b", 15},
+		{"then extends a declared object", `{"enabled":true,"record":{"nested/a~b":"private-value"}}`, "/record/nested~1a~0b", 18},
+		{"else", `{"fallback/a~b":"private-value"}`, "/fallback~1a~0b", 21},
+		{"dependent schema", `{"trigger":true,"dependent/a~b":"private-value"}`, "/dependent~1a~0b", 27},
+		{"pattern key stays private", `{"private-key":"private-value"}`, "", 10},
+		{"inactive schemas allow properties", `{"conditional/a~b":"allowed","dependent/a~b":"allowed"}`, "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/items", strings.NewReader(tt.body))
+			request.Header.Set("Content-Type", "application/json")
+			result := service.ValidateRequest(request, "")
+			if tt.line == 0 {
+				if result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+				}
+				return
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("result = %+v, Problem = %+v", result, result.Problem)
+			}
+			item := result.Violations[0]
+			if item.Pointer == nil {
+				t.Fatal("violation is missing a pointer")
+			}
+			if *item.Pointer != tt.pointer || item.SpecFile != "contract.yaml" || item.SpecLine != tt.line || item.SpecColumn == 0 {
+				t.Errorf("pointer = %q at %s:%d:%d, want %q at contract.yaml:%d", *item.Pointer, item.SpecFile, item.SpecLine, item.SpecColumn, tt.pointer, tt.line)
+			}
+			report, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(report), "private-") {
+				t.Fatalf("unsafe validation report %s, error %v", report, err)
+			}
+		})
+	}
+}
