@@ -42,7 +42,7 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 		version := helpers.VersionToFloat(model.Version)
 		adapter = &requestValidator{
 			validator:      v,
-			paths:          validationPaths(model.Paths),
+			paths:          compileValidationPaths(model.Paths, version),
 			locations:      newSourceLocations(sources),
 			branchMatchers: compileReadOnlyBranchMatchers(model.Paths, version),
 			pathParameters: compilePathParameters(model.Paths, version),
@@ -61,19 +61,26 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 
 type requestValidator struct {
 	validator      validator.Validator
-	paths          map[string]*v3.PathItem
+	paths          map[string]validationPath
 	locations      sourceLocations
 	branchMatchers map[*base.Schema]func(any) bool
 	pathParameters map[*v3.Parameter]compiledPathParameter
 }
 
+type validationPath struct {
+	item  *v3.PathItem
+	query queryParameterValidation
+}
+
 // The pinned validator appends Operation parameters to PathItem parameters.
 // Preselect only the unshadowed inherited parameters for each Operation.
-func validationPaths(paths *v3.Paths) map[string]*v3.PathItem {
-	selected := make(map[string]*v3.PathItem)
+func compileValidationPaths(paths *v3.Paths, version float32) map[string]validationPath {
+	selected := make(map[string]validationPath)
 	if paths == nil {
 		return selected
 	}
+	opts := options.NewValidationOptions(options.WithFormatAssertions())
+	defer opts.Release()
 	for path, item := range paths.PathItems.FromOldest() {
 		for method, op := range item.GetOperations().FromOldest() {
 			view := *item
@@ -87,7 +94,11 @@ func validationPaths(paths *v3.Paths) map[string]*v3.PathItem {
 			}
 			// The validator may append during concurrent requests.
 			view.Parameters = slices.Clip(inherited)
-			selected[strings.ToUpper(method)+" "+path] = &view
+			query := compileQueryParameters(slices.Concat(inherited, op.Parameters), opts, version)
+			if query.pathItem == nil {
+				query.pathItem = &view
+			}
+			selected[strings.ToUpper(method)+" "+path] = validationPath{item: &view, query: query}
 		}
 	}
 	return selected
@@ -95,7 +106,8 @@ func validationPaths(paths *v3.Paths) map[string]*v3.PathItem {
 
 func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request *http.Request) []validation.Violation {
 	path := match.Operation.Path()
-	pathItem := v.paths[request.Method+" "+path]
+	selected := v.paths[request.Method+" "+path]
+	pathItem := selected.item
 	params := helpers.ExtractParamsForOperation(request, pathItem)
 	violations := v.validatePathParameters(request.Context(), match, params)
 	if request.Context().Err() != nil {
@@ -104,11 +116,12 @@ func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request 
 	parameters := v.validator.GetParameterValidator()
 	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, pathItem, path)
 	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, pathItem, path)
-	_, query := parameters.ValidateQueryParamsWithPathItem(request, pathItem, path)
+	_, query := parameters.ValidateQueryParamsWithPathItem(request, selected.query.pathItem, path)
 	// The pin can report object header and cookie errors as query errors.
 	violations = v.appendParameterViolations(violations, params, helpers.Cookie, cookies)
 	violations = v.appendParameterViolations(violations, params, helpers.Header, headers)
 	violations = v.appendParameterViolations(violations, params, helpers.Query, query)
+	violations = v.appendQuerySchemaViolations(violations, request, selected.query)
 	return append(violations, v.validateBody(request, pathItem, path)...)
 }
 
