@@ -23,8 +23,8 @@ import (
 )
 
 type compiledPathParameter struct {
-	schema        *base.Schema
-	decodeContent func(string) (any, bool)
+	schema         *base.Schema
+	acceptsContent func(string) bool
 	compiledParameterSchema
 }
 
@@ -73,19 +73,13 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 			}
 			entry := compiledPathParameter{schema: p.Schema.Schema()}
 			if p.Schema == nil {
-				media := p.Content.First()
-				if media == nil || media.Value() == nil {
+				entry.schema, entry.acceptsContent = compileParameterContent(p, decoders, opts, version)
+				if entry.acceptsContent == nil {
 					continue
 				}
-				entry.schema = media.Value().Schema.Schema()
-				entry.decodeContent = pathContentDecoder(decoders, media.Key(), media.Value())
-				if media.Value().Schema == nil {
-					entry.valid = func(any) bool { return true }
-					result[p] = entry
-					continue
-				}
+			} else {
+				entry.compiledParameterSchema = compileParameterSchema(entry.schema, opts, version)
 			}
-			entry.compiledParameterSchema = compileParameterSchema(entry.schema, opts, version)
 			result[p] = entry
 		}
 	}
@@ -98,18 +92,26 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 	return result
 }
 
-func pathContentDecoder(registry *content.Registry, mediaType string, media *v3.MediaType) func(string) (any, bool) {
-	decoder, mediaType, parameters := registry.Decoder(mediaType)
-	schema := media.Schema.Schema()
-	return func(raw string) (any, bool) {
+func compileParameterContent(parameter *v3.Parameter, registry *content.Registry, opts *options.ValidationOptions, version float32) (*base.Schema, func(string) bool) {
+	media := parameter.Content.First()
+	if media == nil || media.Value() == nil {
+		return nil, nil
+	}
+	decoder, mediaType, parameters := registry.Decoder(media.Key())
+	schema := media.Value().Schema.Schema()
+	valid := compileParameterSchema(schema, opts, version).valid
+	return schema, func(raw string) bool {
 		if decoder == nil {
-			return nil, false
+			return false
+		}
+		if (mediaType == helpers.JSONContentType || strings.HasSuffix(mediaType, "+json")) && strings.TrimSpace(raw) == "" {
+			return false
 		}
 		value, err := decoder.Decode(&content.DecodeInput{
-			Body: strings.NewReader(unescapePathToken(raw)), MediaType: mediaType,
-			Parameters: parameters, Schema: schema, Encoding: media.Encoding,
+			Body: strings.NewReader(raw), MediaType: mediaType,
+			Parameters: parameters, Schema: schema, Encoding: media.Value().Encoding,
 		})
-		return value, err == nil
+		return err == nil && (media.Value().Schema == nil || valid != nil && valid(value))
 	}
 }
 
@@ -127,7 +129,7 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		if !captured && (parameter.Required == nil || !*parameter.Required) {
 			continue
 		}
-		if captured && entry.valid != nil && entry.accepts(ctx, parameter, raw) {
+		if captured && entry.accepts(ctx, parameter, raw) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -139,9 +141,11 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 }
 
 func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string) bool {
-	if p.decodeContent != nil {
-		value, decoded := p.decodeContent(raw)
-		return decoded && p.valid(value)
+	if p.acceptsContent != nil {
+		return p.acceptsContent(unescapePathToken(raw))
+	}
+	if p.valid == nil {
+		return false
 	}
 	for _, kind := range p.kinds {
 		if ctx.Err() != nil {

@@ -81,6 +81,7 @@ func compileValidationPaths(paths *v3.Paths, version float32) map[string]validat
 	}
 	opts := options.NewValidationOptions(options.WithFormatAssertions())
 	defer opts.Release()
+	decoders := content.NewRegistry(content.StandardDecoderRegistrations(), nil)
 	for path, item := range paths.PathItems.FromOldest() {
 		for method, op := range item.GetOperations().FromOldest() {
 			view := *item
@@ -94,7 +95,7 @@ func compileValidationPaths(paths *v3.Paths, version float32) map[string]validat
 			}
 			// The validator may append during concurrent requests.
 			view.Parameters = slices.Clip(inherited)
-			named := compileNamedParameters(slices.Concat(inherited, op.Parameters), opts, version)
+			named := compileNamedParameters(slices.Concat(inherited, op.Parameters), decoders, opts, version)
 			if named.pathItem == nil {
 				named.pathItem = &view
 			}
@@ -122,7 +123,9 @@ func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request 
 	violations = v.appendParameterViolations(violations, params, helpers.Cookie, cookies)
 	violations = v.appendParameterViolations(violations, params, helpers.Header, headers)
 	violations = v.appendParameterViolations(violations, params, helpers.Query, query)
-	violations = v.appendNamedParameterViolations(violations, request, selected.named, queryValues)
+	for _, location := range []string{helpers.Cookie, helpers.Header, helpers.Query} {
+		violations = v.appendNamedParameterViolations(violations, request, selected.named, location, queryValues)
+	}
 	return append(violations, v.validateBody(request, pathItem, path)...)
 }
 

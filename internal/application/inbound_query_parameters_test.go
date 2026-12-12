@@ -43,6 +43,12 @@ paths:
               - {type: integer, minimum: 1}
               - {type: integer, maximum: 3}
       responses: {'200': {description: OK}}
+  /reserved:
+    get:
+      parameters:
+        - {name: value, in: query, schema: {type: string}}
+        - {name: unrestricted, in: query, allowReserved: true, schema: {type: string}}
+      responses: {'200': {description: OK}}
   /objects:
     get:
       parameters:
@@ -80,6 +86,9 @@ components:
 		{name: "literal form delimiter is rejected", target: "/union?value=word,word", invalidParameter: "value"},
 		{name: "literal reserved character is rejected", target: "/union?value=word/word", invalidParameter: "value"},
 		{name: "encoded reserved characters are values", target: "/union?value=word%2Cword%2Fword"},
+		{name: "default form rejects raw reserved characters", target: "/reserved?value=word/word", invalidParameter: "value"},
+		{name: "default form accepts encoded reserved characters", target: "/reserved?value=word%2Fword"},
+		{name: "allowReserved permits raw reserved characters", target: "/reserved?unrestricted=word/word"},
 		{name: "Operation overrides inherited required", target: "/composed"},
 		{name: "first anyOf branch", target: "/composed?value%5Bpart%5D=red"},
 		{name: "second anyOf branch", target: "/composed?value%5Bpart%5D=blue"},
@@ -186,6 +195,94 @@ paths:
 						t.Errorf("unsafe Problem Details: %s (%v)", report, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestInboundExplodedQueryObjects(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Query objects, version: '1'}
+paths:
+  /options:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          schema:
+            type: object
+            properties: {level: {type: integer}}
+            required: [level]
+            additionalProperties: false
+        - {name: term, in: query, required: true, schema: {type: string}}
+      responses: {'200': {description: OK}}
+  /required:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          schema:
+            type: object
+            properties: {level: {type: integer}}
+        - {name: term, in: query, required: true, schema: {type: string}}
+      responses: {'200': {description: OK}}
+  /separate:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          schema:
+            type: object
+            properties: {level: {type: integer}}
+            required: [level]
+            additionalProperties: false
+        - name: sort
+          in: query
+          schema:
+            type: object
+            properties: {order: {type: string, enum: [asc, desc]}}
+            required: [order]
+            additionalProperties: false
+        - name: paging
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            properties: {page: {type: integer}}
+      responses: {'200': {description: OK}}
+`)
+	for _, tc := range []struct {
+		name, target, invalid string
+	}{
+		{name: "required scalar checked after optional object", target: "/options?level=5", invalid: "term"},
+		{name: "required scalar does not require optional object", target: "/options?term=valid"},
+		{name: "declared scalar stays outside closed object", target: "/options?level=5&term=valid"},
+		{name: "invalid object member", target: "/options?level=private-value&term=valid", invalid: "filter"},
+		{name: "extra member violates closed object", target: "/options?level=5&term=valid&extra=private-value", invalid: "filter"},
+		{name: "required object needs a member", target: "/required?term=valid", invalid: "filter"},
+		{name: "each exploded object sees its own members", target: "/separate?level=5&order=asc&paging[page]=1"},
+		{name: "valid first object does not bypass later invalid object", target: "/separate?level=5&order=private-value", invalid: "sort"},
+		{name: "absent first object does not bypass later deepObject", target: "/separate?paging[page]=private-value", invalid: "paging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			request := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			result := service.ValidateRequest(request, "")
+			if tc.invalid == "" {
+				if result.Problem != nil || len(result.Violations) != 0 {
+					t.Fatalf("valid request rejected: %+v", result.Violations)
+				}
+				return
+			}
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("expected one parameter Contract Violation for %q, got %+v", tc.invalid, result)
+			}
+			finding := result.Violations[0]
+			if finding.Kind != validation.ParameterViolation || finding.ParameterName != tc.invalid || finding.ParameterLocation != "query" ||
+				finding.Pointer != nil || finding.SpecFile != "contract.yaml" || finding.SpecLine < 1 || finding.SpecColumn < 1 {
+				t.Errorf("unexpected parameter diagnostic: %+v", finding)
 			}
 		})
 	}
