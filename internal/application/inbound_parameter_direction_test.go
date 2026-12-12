@@ -104,6 +104,69 @@ components:
 	}
 }
 
+func TestInboundDeepObjectReadOnly(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		for _, schema := range []struct{ name, body string }{
+			{"inferred object", `properties:
+  code: {type: string, pattern: '^[0-9]{4}$'}
+  identifier: {type: string, readOnly: true}
+required: [code, identifier]`},
+			{"composed object", `type: object
+allOf:
+  - properties:
+      code: {type: string, pattern: '^[0-9]{4}$'}
+      identifier: {type: string, readOnly: true}
+    required: [code, identifier]`},
+		} {
+			t.Run(version+"/"+schema.name, func(t *testing.T) {
+				service := inboundService(t, "", fmt.Sprintf(`openapi: %s
+info: {title: Deep query parameters, version: '1'}
+paths:
+  /check:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          required: true
+          schema:
+            %s
+      responses: {'200': {description: OK}}
+`, version, strings.ReplaceAll(schema.body, "\n", "\n            ")))
+				for _, tc := range []struct {
+					name, query string
+					status      int
+					readOnly    bool
+				}{
+					{name: "missing required filter", status: http.StatusBadRequest},
+					{name: "writable code omits required readOnly property", query: "filter%5Bcode%5D=0005"},
+					{name: "readOnly property", query: "filter%5Bcode%5D=0005&filter%5Bidentifier%5D=private-value", status: http.StatusBadRequest, readOnly: true},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						request := httptest.NewRequest(http.MethodGet, "/check?"+tc.query, nil)
+						result := service.ValidateRequest(request, "")
+						if tc.status == 0 {
+							if result.Problem != nil || len(result.Violations) != 0 {
+								t.Fatalf("valid query rejected: %+v", result)
+							}
+							return
+						}
+						if result.Problem == nil || result.Problem.Status != tc.status || len(result.Violations) != 1 {
+							t.Fatalf("expected one parameter Contract Violation, got %+v", result)
+						}
+						item := result.Violations[0]
+						if item.Kind != validation.ParameterViolation || item.ParameterName != "filter" || item.ParameterLocation != "query" ||
+							strings.Contains(item.Reason, "read-only") != tc.readOnly {
+							t.Errorf("unexpected parameter diagnostic: %+v", item)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 func TestInboundReadOnlyContentParameter(t *testing.T) {
 	for _, version := range []string{"3.0.3", "3.1.0"} {
 		t.Run(version, func(t *testing.T) {

@@ -36,7 +36,7 @@ type compiledParameterSchema struct {
 	namedFormAlternative bool
 }
 
-func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions, version float32) compiledParameterSchema {
+func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions, version float32, implyObject bool) compiledParameterSchema {
 	compiled, err := schema_validation.CompileSchemaForValidation(
 		schema, schema_validation.SchemaValidationPurposeGeneric, opts, version)
 	if err != nil || compiled == nil || compiled.CompiledSchema == nil {
@@ -44,6 +44,9 @@ func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions
 	}
 	comp := compiled.CompiledSchema
 	kinds := pathParameterKinds(comp)
+	if implyObject && !slices.Contains(kinds, helpers.Object) {
+		kinds = append(kinds, helpers.Object)
+	}
 	result := compiledParameterSchema{validate: comp.Validate, kinds: kinds}
 	if slices.Contains(kinds, helpers.Object) {
 		result.namedFormAlternative = slices.ContainsFunc(kinds, func(kind string) bool {
@@ -97,7 +100,7 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 					continue
 				}
 			} else {
-				entry.compiledParameterSchema = compileParameterSchema(entry.schema, opts, version)
+				entry.compiledParameterSchema = compileParameterSchema(entry.schema, opts, version, false)
 			}
 			result[p] = entry
 		}

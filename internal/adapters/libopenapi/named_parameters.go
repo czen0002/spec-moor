@@ -60,7 +60,7 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 		if schema == nil {
 			continue
 		}
-		compiled := compileParameterSchema(schema, opts, version)
+		compiled := compileParameterSchema(schema, opts, version, deepObject && len(schema.Type) == 0)
 		object := slices.Contains(schema.Type, helpers.Object) || slices.Contains(compiled.kinds, helpers.Object)
 		array := slices.Contains(schema.Type, helpers.Array) || slices.Contains(compiled.kinds, helpers.Array)
 		if object {
@@ -356,6 +356,23 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 		}
 	}
 	if parameter.In == helpers.Query && parameter.EffectiveStyle() == helpers.DeepObject && len(queryFields) != 0 {
+		if !slices.ContainsFunc(queryFields, func(field *helpers.QueryParam) bool {
+			return len(field.PropertyPath) != 1 || helpers.DeepObjectAllowsMultipleValues(entry.schema, field)
+		}) {
+			tokens := make([]pathCollectionToken, len(queryFields))
+			for i, field := range queryFields {
+				tokens[i] = pathCollectionToken{name: field.Property, value: field.Values[0]}
+			}
+			var decoded bool
+			valid := entry.acceptsCollection(ctx, helpers.Object, tokens, func(instance any) bool {
+				decoded = true
+				return direction(instance)
+			})
+			// A schema-valid decoding still has to pass directional validation.
+			if decoded {
+				return valid, failures
+			}
+		}
 		decoded := helpers.ConstructParamMapFromDeepObjectEncoding(queryFields, entry.schema)
 		if instance, ok := decoded[parameter.Name].(map[string]any); ok && entry.validate != nil {
 			if err := entry.validate(instance); err != nil {
