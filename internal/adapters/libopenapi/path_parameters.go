@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"math/big"
 	"net/url"
 	"slices"
 	"strconv"
@@ -263,6 +264,19 @@ type pathCollectionToken struct {
 	value string
 }
 
+type pathScalarChoice struct {
+	value any
+	key   any // JSON scalar equality, including across numeric spellings
+	kind  string
+}
+
+type pathNumberKey string
+
+type pathContainsConstraint struct {
+	schema  *jsonschema.Schema
+	minimum int
+}
+
 func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string) bool {
 	style, explode := parameter.EffectiveStyle(), parameter.IsExploded()
 	delimiter := ","
@@ -316,8 +330,8 @@ func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.P
 		tokens, ok := pathObjectTokens(raw, delimiter, explode, style == helpers.MatrixStyle)
 		return ok && p.acceptsCollection(ctx, kind, tokens)
 	default:
-		value, ok := pathScalar(unescapePathToken(raw), kind)
-		return ok && p.valid(value)
+		choice, ok := pathScalar(unescapePathToken(raw), kind)
+		return ok && p.valid(choice.value)
 	}
 }
 
@@ -417,11 +431,11 @@ func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollecti
 			}
 			values[i] = value
 		default:
-			value, ok := pathScalar(token.value, pathLiteralKind(hint))
+			choice, ok := pathScalar(token.value, pathLiteralKind(hint))
 			if !ok {
 				return false
 			}
-			values[i] = value
+			values[i] = choice.value
 		}
 	}
 	return true
@@ -429,6 +443,7 @@ func decodePathCollectionLiteral(literal any, kind string, tokens []pathCollecti
 
 func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectionToken, shape []*jsonschema.Schema, values []any, valid func() bool) bool {
 	var uniqueItems bool
+	var contains []pathContainsConstraint
 	for _, schema := range shape {
 		minimum, maximum := schema.MinItems, schema.MaxItems
 		if kind == helpers.Object {
@@ -438,14 +453,24 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		if minimum != nil && len(tokens) < *minimum || maximum != nil && len(tokens) > *maximum {
 			return false
 		}
+		if kind == helpers.Array && schema.Contains != nil {
+			count := 1
+			if schema.MinContains != nil {
+				count = *schema.MinContains
+			}
+			if count > len(tokens) {
+				return false
+			}
+			contains = append(contains, pathContainsConstraint{schema.Contains, count})
+		}
 	}
-	var distinctChoices [][]any
+	var distinctChoices [][]pathScalarChoice
 	if kind == helpers.Array && uniqueItems && len(tokens) > 1 {
-		distinctChoices = make([][]any, len(tokens))
+		distinctChoices = make([][]pathScalarChoice, len(tokens))
 	}
 	type ambiguity struct {
 		index   int
-		choices []any
+		choices []pathScalarChoice
 		next    int
 	}
 	var ambiguous []ambiguity
@@ -462,17 +487,10 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 			if item := pathItemSchema(schema, i); item != nil {
 				constraints = append(constraints, item)
 			}
-			if schema.Contains != nil {
-				minimum := 1
-				if schema.MinContains != nil {
-					minimum = *schema.MinContains
-				}
-				if minimum > len(tokens) {
-					return false
-				}
-				if minimum == len(tokens) {
-					constraints = append(constraints, schema.Contains)
-				}
+		}
+		for _, clause := range contains {
+			if clause.minimum == len(tokens) {
+				constraints = append(constraints, clause.schema)
 			}
 		}
 		choices := pathScalarChoices(token.value, constraints)
@@ -481,25 +499,18 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		}
 		if distinctChoices != nil {
 			distinctChoices[i] = choices
-		}
-		values[i] = choices[0]
-		if len(choices) > 1 {
+		} else if len(choices) > 1 {
 			ambiguous = append(ambiguous, ambiguity{index: i, choices: choices})
 		}
+		values[i] = choices[0].value
 	}
 	if distinctChoices != nil {
-		if !assignDistinctPathChoices(ctx, distinctChoices, values) || ctx.Err() != nil {
-			return false
+		for _, clause := range contains {
+			if !clause.canContainDistinct(ctx, distinctChoices) {
+				return false
+			}
 		}
-		if valid() {
-			return true
-		}
-		if len(ambiguous) == 0 {
-			return false
-		}
-		for _, item := range ambiguous {
-			values[item.index] = item.choices[0]
-		}
+		return acceptsDistinctPathChoices(ctx, distinctChoices, values, valid)
 	}
 	for ctx.Err() == nil {
 		if valid() {
@@ -509,7 +520,7 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		for ; position >= 0; position-- {
 			item := &ambiguous[position]
 			item.next = (item.next + 1) % len(item.choices)
-			values[item.index] = item.choices[item.next]
+			values[item.index] = item.choices[item.next].value
 			if item.next != 0 {
 				break
 			}
@@ -521,9 +532,78 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 	return false
 }
 
-// Reassign earlier tokens to find a distinct scalar for every token. Go scalar
-// equality can miss numerically equal JSON values, so the schema still validates the assignment.
-func assignDistinctPathChoices(ctx context.Context, choices [][]any, values []any) bool {
+func acceptsDistinctPathChoices(ctx context.Context, choices [][]pathScalarChoice, values []any, valid func() bool) bool {
+	if !assignDistinctPathChoices(ctx, choices, values) || ctx.Err() != nil {
+		return false
+	}
+	if valid() {
+		return true
+	}
+	used := make(map[any]bool, len(choices))
+	for _, position := range choices {
+		if len(position) == 1 {
+			used[position[0].key] = true
+		}
+	}
+	if len(used) == len(choices) {
+		return false
+	}
+	var search func(int) bool
+	search = func(index int) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		for index < len(choices) && len(choices[index]) == 1 {
+			index++
+		}
+		if index == len(choices) {
+			return valid()
+		}
+		for _, choice := range choices[index] {
+			if used[choice.key] {
+				continue
+			}
+			used[choice.key] = true
+			values[index] = choice.value
+			if search(index + 1) {
+				return true
+			}
+			delete(used, choice.key)
+		}
+		return false
+	}
+	return search(0)
+}
+
+// A required type gives an upper bound on distinct matches without evaluating
+// a Contains subschema outside its reference scope.
+func (c pathContainsConstraint) canContainDistinct(ctx context.Context, choices [][]pathScalarChoice) bool {
+	if c.minimum <= 0 || c.minimum == len(choices) || c.schema.Types == nil {
+		return true
+	}
+	kinds := c.schema.Types.ToStrings()
+	if len(kinds) == 0 {
+		return true
+	}
+	matching := make(map[any]struct{})
+	for _, position := range choices {
+		if ctx.Err() != nil {
+			return false
+		}
+		for _, choice := range position {
+			if slices.Contains(kinds, choice.kind) || choice.kind == helpers.Integer && slices.Contains(kinds, helpers.Number) {
+				matching[choice.key] = struct{}{}
+				if len(matching) == c.minimum {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Reassign earlier tokens to find a distinct JSON scalar for every token.
+func assignDistinctPathChoices(ctx context.Context, choices [][]pathScalarChoice, values []any) bool {
 	owners := make(map[any]int, len(choices))
 	visited := make(map[any]int, len(choices))
 	var assign func(int, int) bool
@@ -532,14 +612,14 @@ func assignDistinctPathChoices(ctx context.Context, choices [][]any, values []an
 			return false
 		}
 		for _, choice := range choices[index] {
-			if visited[choice] == round {
+			if visited[choice.key] == round {
 				continue
 			}
-			visited[choice] = round
-			owner, occupied := owners[choice]
+			visited[choice.key] = round
+			owner, occupied := owners[choice.key]
 			if !occupied || assign(owner, round) {
-				owners[choice] = index
-				values[index] = choice
+				owners[choice.key] = index
+				values[index] = choice.value
 				return true
 			}
 		}
@@ -627,7 +707,7 @@ func unescapePathToken(raw string) string {
 	return value
 }
 
-func pathScalarChoices(value string, schemas []*jsonschema.Schema) []any {
+func pathScalarChoices(value string, schemas []*jsonschema.Schema) []pathScalarChoice {
 	// Collection-wide constraints can require a type absent from the member schema.
 	kinds := pathParameterKinds(schemas...)
 	for _, kind := range []string{helpers.Boolean, helpers.Number} {
@@ -635,11 +715,13 @@ func pathScalarChoices(value string, schemas []*jsonschema.Schema) []any {
 			kinds = append(kinds, kind)
 		}
 	}
-	var choices []any
+	var choices []pathScalarChoice
 	for _, kind := range kinds {
 		candidate, ok := pathScalar(value, kind)
-		if ok && !slices.Contains(choices, candidate) && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
-			return schema.Validate(candidate) != nil
+		if ok && !slices.ContainsFunc(choices, func(choice pathScalarChoice) bool {
+			return choice.key == candidate.key
+		}) && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
+			return schema.Validate(candidate.value) != nil
 		}) {
 			choices = append(choices, candidate)
 		}
@@ -647,23 +729,49 @@ func pathScalarChoices(value string, schemas []*jsonschema.Schema) []any {
 	return choices
 }
 
-func pathScalar(value, kind string) (any, bool) {
+func pathScalar(value, kind string) (pathScalarChoice, bool) {
 	switch kind {
 	case helpers.String:
-		return value, true
-	case helpers.Integer:
-		n, err := helpers.ParseInteger(value)
-		return n, err == nil
-	case helpers.Number:
-		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
-			return n, true
-		}
-		n, err := helpers.ParseNumber(value)
-		return n, err == nil
+		return pathScalarChoice{value, value, kind}, true
+	case helpers.Integer, helpers.Number:
+		return pathNumber(value, kind == helpers.Integer)
 	case helpers.Boolean:
 		b, err := strconv.ParseBool(value)
-		return b, err == nil
+		return pathScalarChoice{b, b, kind}, err == nil
 	default:
-		return nil, false
+		return pathScalarChoice{}, false
 	}
+}
+
+func pathNumber(value string, integer bool) (pathScalarChoice, bool) {
+	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return pathScalarChoice{n, n, helpers.Integer}, true
+	}
+	// Keep the existing decimal syntax and finite range. A value that
+	// parses to zero can carry an arbitrarily large exponent.
+	f, err := helpers.ParseNumber(value)
+	if err != nil {
+		return pathScalarChoice{}, false
+	}
+	if f == 0 {
+		return pathScalarChoice{int64(0), int64(0), helpers.Integer}, true
+	}
+	exact, ok := new(big.Rat).SetString(value)
+	if !ok {
+		return pathScalarChoice{}, false
+	}
+	if exact.IsInt() {
+		if exact.Num().IsInt64() {
+			n := exact.Num().Int64()
+			return pathScalarChoice{n, n, helpers.Integer}, true
+		}
+		if !integer {
+			digits := exact.Num().String()
+			return pathScalarChoice{json.Number(digits), pathNumberKey(digits), helpers.Integer}, true
+		}
+	}
+	if integer {
+		return pathScalarChoice{}, false
+	}
+	return pathScalarChoice{json.Number(value), pathNumberKey(exact.RatString()), helpers.Number}, true
 }

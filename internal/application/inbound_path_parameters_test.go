@@ -302,6 +302,18 @@ paths:
           required: true
           schema: {type: array, uniqueItems: true, items: {type: number}}
       responses: {'200': {description: OK}}
+  /unique-contains/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: array
+            allOf: [{uniqueItems: true}]
+            contains: {type: integer}
+            minContains: 13
+      responses: {'200': {description: OK}}
   /all-strings/{id}:
     get:
       parameters:
@@ -349,8 +361,17 @@ paths:
 			"20,20,21,21,22,22,23,23,24,24,25,25,26,26,27,27,28,28,29,29,30,30,31,31", true},
 		{"/unique-items/" + strings.Repeat("7,", 24) + "7", false},
 		{"/unique-items/7,7,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31", false},
+		{"/unique-items/9007199254740993,9007199254740993.0,9007199254740993.0", true},
+		{"/unique-items/9007199254740993,9007199254740993,9007199254740993.0,9007199254740993.0", false},
 		{"/unique-numbers/7,7.0", false},
 		{"/unique-numbers/9007199254740992,9007199254740993", true},
+		{"/unique-numbers/9007199254740992,9007199254740993.0", true},
+		{"/unique-numbers/9007199254740993,9007199254740993.0", false},
+		{"/unique-numbers/9007199254740992.1,9007199254740992.2", true},
+		{"/unique-numbers/9007199254740992.10,9007199254740992.1", false},
+		{"/unique-contains/10,11,12,13,14,15,16,17,18,19,20,21,22", true},
+		{"/unique-contains/10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18,19,19,20,20,21,21", false},
+		{"/unique-contains/10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18,19,19,20,20,21,21,22", true},
 		{"/all-strings/7,7,7,7,7,7,7,7", true},
 		{"/all-strings/7,7,7,7,7,7,7", false},
 		{"/no-integers/7,7,7,7,7,7,7,7", true},
