@@ -150,12 +150,25 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 	for _, branch := range schema.AllOf {
 		walkBranch(branch.Schema())
 	}
-	for _, branches := range [][]*base.SchemaProxy{schema.AnyOf, schema.OneOf} {
-		for _, branch := range branches {
-			if candidate := branch.Schema(); c.validator.matchesBranch(candidate, data) {
-				walkBranch(candidate)
-			}
+	for _, branch := range schema.AnyOf {
+		if candidate := branch.Schema(); c.validator.matchesBranch(candidate, data) {
+			walkBranch(candidate)
 		}
+	}
+	var selected *base.Schema
+	for _, branch := range schema.OneOf {
+		candidate := branch.Schema()
+		if !c.validator.matchesBranch(candidate, data) {
+			continue
+		}
+		if selected != nil {
+			selected = nil
+			break
+		}
+		selected = candidate
+	}
+	if selected != nil {
+		walkBranch(selected)
 	}
 	if condition := schema.If.Schema(); condition != nil {
 		branch := schema.Else

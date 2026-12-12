@@ -151,16 +151,19 @@ func (v *requestValidator) validateBody(request *http.Request, pathItem *v3.Path
 		data = replayDecodedJSON(request)
 	}
 	items := v.requestBodyViolations(body, media, failures, data)
-	if len(items) != 0 || media == nil || media.Schema == nil {
+	if media == nil || media.Schema == nil {
 		return items
 	}
-	if !data.decoded {
-		// The pin can accept a declared media type without decoding its schema-backed body.
-		item := newViolation(validation.MediaTypeViolation, "The request media type is unsupported.")
-		v.locations.set(&item, media.GoLow().GetRootNode())
-		return []validation.Violation{item}
+	if data.decoded {
+		return append(items, v.readOnlyViolations(media.Schema.Schema(), data.value)...)
 	}
-	return v.readOnlyViolations(media.Schema.Schema(), data.value)
+	if len(items) != 0 {
+		return items
+	}
+	// The pin can accept a declared media type without decoding its schema-backed body.
+	item := newViolation(validation.MediaTypeViolation, "The request media type is unsupported.")
+	v.locations.set(&item, media.GoLow().GetRootNode())
+	return []validation.Violation{item}
 }
 
 type requestBodyInstanceKey struct{}

@@ -3,6 +3,7 @@ package libopenapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"math/big"
 	"net/url"
@@ -506,7 +507,7 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 	}
 	if distinctChoices != nil {
 		for _, clause := range contains {
-			if !clause.canContainDistinct(ctx, distinctChoices) {
+			if !clause.prioritizeDistinctMatches(ctx, distinctChoices) {
 				return false
 			}
 		}
@@ -575,31 +576,59 @@ func acceptsDistinctPathChoices(ctx context.Context, choices [][]pathScalarChoic
 	return search(0)
 }
 
-// A required type gives an upper bound on distinct matches without evaluating
-// a Contains subschema outside its reference scope.
-func (c pathContainsConstraint) canContainDistinct(ctx context.Context, choices [][]pathScalarChoice) bool {
-	if c.minimum <= 0 || c.minimum == len(choices) || c.schema.Types == nil {
+// Direct constraints bound the number of distinct matches and guide the search.
+// The full validation still evaluates Contains in its original reference scope.
+func (c pathContainsConstraint) prioritizeDistinctMatches(ctx context.Context, choices [][]pathScalarChoice) bool {
+	if c.minimum <= 0 || c.minimum == len(choices) {
 		return true
 	}
-	kinds := c.schema.Types.ToStrings()
-	if len(kinds) == 0 {
-		return true
+	var kinds []string
+	if c.schema.Types != nil {
+		kinds = c.schema.Types.ToStrings()
 	}
 	matching := make(map[any]struct{})
 	for _, position := range choices {
 		if ctx.Err() != nil {
 			return false
 		}
-		for _, choice := range position {
-			if slices.Contains(kinds, choice.kind) || choice.kind == helpers.Integer && slices.Contains(kinds, helpers.Number) {
-				matching[choice.key] = struct{}{}
-				if len(matching) == c.minimum {
-					return true
-				}
+		preferred := false
+		for i, choice := range position {
+			if len(kinds) != 0 && !slices.Contains(kinds, choice.kind) &&
+				!(choice.kind == helpers.Integer && slices.Contains(kinds, helpers.Number)) {
+				continue
+			}
+			if !satisfiesPathNumericBounds(choice.value, c.schema) {
+				continue
+			}
+			matching[choice.key] = struct{}{}
+			if !preferred {
+				position[0], position[i] = choice, position[0]
+				preferred = true
 			}
 		}
 	}
-	return false
+	return len(matching) >= c.minimum
+}
+
+func satisfiesPathNumericBounds(value any, schema *jsonschema.Schema) bool {
+	if schema.Minimum == nil && schema.Maximum == nil && schema.ExclusiveMinimum == nil && schema.ExclusiveMaximum == nil {
+		return true
+	}
+	var number big.Rat
+	switch value := value.(type) {
+	case int64:
+		number.SetInt64(value)
+	case json.Number:
+		if _, ok := number.SetString(value.String()); !ok {
+			return true
+		}
+	default:
+		return true
+	}
+	return (schema.Minimum == nil || number.Cmp(schema.Minimum) >= 0) &&
+		(schema.Maximum == nil || number.Cmp(schema.Maximum) <= 0) &&
+		(schema.ExclusiveMinimum == nil || number.Cmp(schema.ExclusiveMinimum) > 0) &&
+		(schema.ExclusiveMaximum == nil || number.Cmp(schema.ExclusiveMaximum) < 0)
 }
 
 // Reassign earlier tokens to find a distinct JSON scalar for every token.
@@ -747,31 +776,24 @@ func pathNumber(value string, integer bool) (pathScalarChoice, bool) {
 	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
 		return pathScalarChoice{n, n, helpers.Integer}, true
 	}
-	// Keep the existing decimal syntax and finite range. A value that
-	// parses to zero can carry an arbitrarily large exponent.
-	f, err := helpers.ParseNumber(value)
-	if err != nil {
+	// Check the decimal syntax, then use the same exact representation
+	// and exponent limits as the compiled schema validator.
+	if _, err := helpers.ParseNumber(value); err != nil && !errors.Is(err, strconv.ErrRange) {
 		return pathScalarChoice{}, false
-	}
-	if f == 0 {
-		return pathScalarChoice{int64(0), int64(0), helpers.Integer}, true
 	}
 	exact, ok := new(big.Rat).SetString(value)
 	if !ok {
 		return pathScalarChoice{}, false
 	}
+	kind := helpers.Number
 	if exact.IsInt() {
+		kind = helpers.Integer
 		if exact.Num().IsInt64() {
 			n := exact.Num().Int64()
 			return pathScalarChoice{n, n, helpers.Integer}, true
 		}
-		if !integer {
-			digits := exact.Num().String()
-			return pathScalarChoice{json.Number(digits), pathNumberKey(digits), helpers.Integer}, true
-		}
-	}
-	if integer {
+	} else if integer {
 		return pathScalarChoice{}, false
 	}
-	return pathScalarChoice{json.Number(value), pathNumberKey(exact.RatString()), helpers.Number}, true
+	return pathScalarChoice{json.Number(value), pathNumberKey(exact.RatString()), kind}, true
 }

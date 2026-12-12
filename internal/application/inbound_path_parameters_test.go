@@ -314,6 +314,17 @@ paths:
             contains: {type: integer}
             minContains: 13
       responses: {'200': {description: OK}}
+  /distinct-bounded-contains/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            allOf:
+              - {type: array, uniqueItems: true}
+              - {contains: {type: integer, minimum: 30, exclusiveMaximum: 40}}
+      responses: {'200': {description: OK}}
   /all-strings/{id}:
     get:
       parameters:
@@ -338,6 +349,7 @@ paths:
             not: {contains: {type: integer}}
       responses: {'200': {description: OK}}
 `)
+	sequence := "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24"
 	for _, tt := range []struct {
 		target string
 		valid  bool
@@ -372,6 +384,9 @@ paths:
 		{"/unique-contains/10,11,12,13,14,15,16,17,18,19,20,21,22", true},
 		{"/unique-contains/10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18,19,19,20,20,21,21", false},
 		{"/unique-contains/10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18,19,19,20,20,21,21,22", true},
+		{"/distinct-bounded-contains/30," + sequence, true},
+		{"/distinct-bounded-contains/" + sequence, false},
+		{"/distinct-bounded-contains/40," + sequence, false},
 		{"/all-strings/7,7,7,7,7,7,7,7", true},
 		{"/all-strings/7,7,7,7,7,7,7", false},
 		{"/no-integers/7,7,7,7,7,7,7,7", true},
@@ -392,6 +407,58 @@ paths:
 			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 ||
 				result.Violations[0].Kind != validation.ParameterViolation || result.Violations[0].ParameterLocation != "path" {
 				t.Fatalf("Problem = %+v, violations = %+v", result.Problem, result.Violations)
+			}
+		})
+	}
+}
+
+func TestInboundPathParametersPreserveExactNumbers(t *testing.T) {
+	service := inboundService(t, "", `openapi: 3.1.0
+info: {title: Items, version: '1'}
+paths:
+  /number/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: number, minimum: 0}}
+      responses: {'200': {description: OK}}
+  /integer/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses: {'200': {description: OK}}
+  /distinct/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: array, uniqueItems: true, items: {type: number}}}
+      responses: {'200': {description: OK}}
+`)
+	for _, tt := range []struct {
+		target string
+		status int
+	}{
+		{"/number/-1e-400", http.StatusBadRequest},
+		{"/number/1e-400", 0},
+		{"/number/1e400", 0},
+		{"/number/1e1000001", http.StatusBadRequest},
+		{"/number/1e-1000001", http.StatusBadRequest},
+		{"/number/0x10", http.StatusBadRequest},
+		{"/number/1_000", http.StatusBadRequest},
+		{"/number/1%2F2", http.StatusBadRequest},
+		{"/integer/1e-400", http.StatusBadRequest},
+		{"/integer/9223372036854775808", 0},
+		{"/integer/9223372036854775808.0", 0},
+		{"/distinct/1e-400,0", 0},
+		{"/distinct/1e-400,10e-401", http.StatusBadRequest},
+		{"/distinct/9223372036854775808,9223372036854775808.0", http.StatusBadRequest},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			result := service.ValidateRequest(httptest.NewRequest(http.MethodGet, tt.target, nil), "")
+			status := 0
+			if result.Problem != nil {
+				status = result.Problem.Status
+			}
+			if status != tt.status || result.Err != nil {
+				t.Fatalf("status = %d, error = %v, want status %d", status, result.Err, tt.status)
 			}
 		})
 	}

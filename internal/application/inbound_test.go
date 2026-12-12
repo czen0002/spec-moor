@@ -257,6 +257,31 @@ paths:
 			}
 			t.Cleanup(service.Close)
 
+			t.Run("warning keeps schema and readOnly findings", func(t *testing.T) {
+				body := `{"records":[{"a/b~c":"private-typed"}],"assigned":"private-readonly"}`
+				request := httptest.NewRequest(http.MethodPut, "/members/7", strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				result := service.ValidateRequest(request, config.Warning)
+				if result.Err != nil || result.Problem != nil {
+					t.Fatalf("warning request did not continue, error = %v, Problem = %+v", result.Err, result.Problem)
+				}
+				var pointers []string
+				for _, violation := range result.Violations {
+					if violation.Kind != validation.BodyViolation || violation.Pointer == nil {
+						t.Fatalf("unexpected violation %+v", violation)
+					}
+					pointers = append(pointers, *violation.Pointer)
+				}
+				slices.Sort(pointers)
+				if want := []string{"/assigned", "/records/0/a~1b~0c"}; !slices.Equal(pointers, want) {
+					t.Errorf("warning pointers = %q, want %q", pointers, want)
+				}
+				report, err := json.Marshal(result)
+				if err != nil || strings.Contains(string(report), "private-") {
+					t.Fatalf("unsafe validation report %s, error %v", report, err)
+				}
+			})
+
 			for _, tt := range []struct {
 				name, body, media, trace, pointer, parameter, location, file string
 				status, line, column                                         int
@@ -557,6 +582,7 @@ paths:
 				{"scalar composition", `{"scalar":"private"}`, "/scalar", 22},
 				{"active oneOf branch", `{"chosen":{"label":"text","handle":"private"}}`, "/chosen/handle", 29},
 				{"inactive oneOf branch", `{"chosen":{"num":1,"handle":"allowed"}}`, "", 0},
+				{"ambiguous oneOf selects no branch", `{"chosen":{"label":"text","num":1,"handle":"allowed"}}`, "/chosen", 25},
 				{"dynamic key stays private", `{"dynamic":{"private-key":{"assigned":"private"}}}`, "/dynamic", 40},
 				{"nonarray branch", `{"composed":"allowed"}`, "", 0},
 			} {
