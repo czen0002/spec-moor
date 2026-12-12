@@ -211,9 +211,13 @@ paths:
           in: query
           schema:
             type: object
-            properties: {level: {type: integer}}
-            required: [level]
-            additionalProperties: false
+            allOf:
+              - properties:
+                  level: {type: integer}
+                  postal: {type: string, pattern: '^[0-9]{5}$'}
+                  tag: {type: string, enum: ['a/b', 'a b', 'a+b']}
+                required: [level]
+                additionalProperties: false
         - {name: term, in: query, required: true, schema: {type: string}}
       responses: {'200': {description: OK}}
   /required:
@@ -222,9 +226,14 @@ paths:
         - name: filter
           in: query
           required: true
+          allowReserved: true
           schema:
-            type: object
-            properties: {level: {type: integer}}
+            allOf:
+              - type: object
+                properties:
+                  level: {type: integer}
+                  tag: {type: string, enum: ['a/b']}
+                required: [level]
         - {name: term, in: query, required: true, schema: {type: string}}
       responses: {'200': {description: OK}}
   /separate:
@@ -242,6 +251,7 @@ paths:
           schema:
             type: object
             properties: {order: {type: string, enum: [asc, desc]}}
+            patternProperties: {'^label-': {type: string, enum: ['00123']}}
             required: [order]
             additionalProperties: false
         - name: paging
@@ -259,10 +269,21 @@ paths:
 		{name: "required scalar checked after optional object", target: "/options?level=5", invalid: "term"},
 		{name: "required scalar does not require optional object", target: "/options?term=valid"},
 		{name: "declared scalar stays outside closed object", target: "/options?level=5&term=valid"},
+		{name: "object property in allOf retains its string type", target: "/options?level=5&postal=00123&term=valid"},
+		{name: "object property in allOf must match its pattern", target: "/options?level=5&postal=private-value&term=valid", invalid: "filter"},
+		{name: "raw reserved character in object value", target: "/options?level=5&tag=a/b&term=valid", invalid: "filter"},
+		{name: "encoded reserved character in object value", target: "/options?level=5&tag=a%2Fb&term=valid"},
+		{name: "plus represents space in object value", target: "/options?level=5&tag=a+b&term=valid"},
+		{name: "encoded plus in object value", target: "/options?level=5&tag=a%2Bb&term=valid"},
 		{name: "invalid object member", target: "/options?level=private-value&term=valid", invalid: "filter"},
 		{name: "extra member violates closed object", target: "/options?level=5&term=valid&extra=private-value", invalid: "filter"},
 		{name: "required object needs a member", target: "/required?term=valid", invalid: "filter"},
+		{name: "required object type declared in allOf", target: "/required?level=5&term=valid"},
+		{name: "required object in allOf validates its properties", target: "/required?level=private-value&term=valid", invalid: "filter"},
+		{name: "allowReserved permits raw reserved character in object value", target: "/required?level=5&tag=a/b&term=valid"},
 		{name: "each exploded object sees its own members", target: "/separate?level=5&order=asc&paging[page]=1"},
+		{name: "matching pattern attributes a property to its object", target: "/separate?level=5&order=asc&label-id=00123"},
+		{name: "pattern property is validated alongside another object", target: "/separate?level=5&order=asc&label-id=private-value", invalid: "sort"},
 		{name: "valid first object does not bypass later invalid object", target: "/separate?level=5&order=private-value", invalid: "sort"},
 		{name: "absent first object does not bypass later deepObject", target: "/separate?paging[page]=private-value", invalid: "paging"},
 	} {

@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/czen/specmoor/internal/application"
 	"github.com/czen/specmoor/internal/validation"
 )
 
@@ -85,6 +89,58 @@ paths:
 						t.Errorf("unsafe Problem Details: %s (%v)", report, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestInboundContentParameterExternalPropertyLocation(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			writeService(t, filepath.Join(root, ".specmoor"), "version: 1\ncontract: ../contract.yaml\n")
+			for name, data := range map[string]string{
+				"contract.yaml": fmt.Sprintf(`openapi: %s
+info: {title: Content parameter locations, version: '1'}
+paths:
+  /items:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit: {$ref: 'limit.yaml'}
+      responses: {'200': {description: OK}}
+`, version),
+				"limit.yaml": "type: integer\nminimum: 5\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			service, err := application.LoadService(root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(service.Close)
+
+			request := httptest.NewRequest(http.MethodGet, "/items?filter="+url.QueryEscape(`{"limit":1,"private-value":"secret-value"}`), nil)
+			result := service.ValidateRequest(request, "")
+			if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+				t.Fatalf("expected one parameter Contract Violation, got %+v", result)
+			}
+			item := result.Violations[0]
+			if item.Kind != validation.ParameterViolation || item.ParameterName != "filter" || item.ParameterLocation != "query" ||
+				item.Pointer != nil || item.SpecFile != "limit.yaml" || item.SpecLine != 2 || item.SpecColumn < 1 {
+				t.Errorf("expected filter diagnostic at limit.yaml:2, got %+v", item)
+			}
+			report, err := json.Marshal(result.Problem)
+			if err != nil || strings.Contains(string(report), "private-value") || strings.Contains(string(report), "secret-value") {
+				t.Errorf("unsafe Problem Details: %s (%v)", report, err)
 			}
 		})
 	}

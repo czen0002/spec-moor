@@ -1,11 +1,14 @@
 package libopenapi
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/czen/specmoor/internal/validation"
+	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/jsonschema/v6"
 	native "github.com/pb33f/libopenapi-validator/errors"
 	"github.com/pb33f/libopenapi-validator/helpers"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
@@ -69,21 +72,7 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 				safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
 				item.Pointer = bodyPointer(safePath)
 
-				absolute := unit.AbsoluteKeywordLocation
-				var location = v.locations.keyword(absolute, nil)
-				if absolute == "" {
-					location = v.locations.keyword(native.SchemaURL, pointerSegments(unit.KeywordLocation))
-				}
-				if location == nil {
-					location = followNode(schemaNode(schema), pointerSegments(unit.KeywordLocation))
-				}
-				if location == nil {
-					location = followNode(schemaNode(child), keyword)
-				}
-				if location == nil {
-					location = schemaNode(child)
-				}
-				v.locations.set(&item, location)
+				v.locations.set(&item, v.locations.schemaFailure(schema, child, native.SchemaURL, unit))
 				findings = append(findings, item)
 			}
 			if len(findings) > 0 {
@@ -96,6 +85,41 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 	item.Pointer = bodyPointer(nil)
 	v.locations.set(&item, schemaNode(schema))
 	return []validation.Violation{item}
+}
+
+func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, schema *base.Schema, value any, err error) validation.Violation {
+	item := v.parameterViolation(parameter, schema)
+	var failure *jsonschema.ValidationError
+	if errors.As(err, &failure) {
+		for _, unit := range helpers.FlattenSchemaOutputErrors(failure.DetailedOutput()) {
+			if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
+				continue
+			}
+			_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), requestBodyInstance{value: value, decoded: true})
+			if node := v.locations.schemaFailure(schema, child, failure.SchemaURL, unit); node != nil {
+				v.locations.set(&item, node)
+				break
+			}
+		}
+	}
+	return item
+}
+
+func (l sourceLocations) schemaFailure(schema, child *base.Schema, rootURL string, unit jsonschema.OutputUnit) *yaml.Node {
+	location := l.keyword(unit.AbsoluteKeywordLocation, nil)
+	if unit.AbsoluteKeywordLocation == "" {
+		location = l.keyword(rootURL, pointerSegments(unit.KeywordLocation))
+	}
+	if location == nil {
+		location = followNode(schemaNode(schema), pointerSegments(unit.KeywordLocation))
+	}
+	if location == nil {
+		location = followNode(schemaNode(child), unit.Error.Kind.KeywordPath())
+	}
+	if location == nil {
+		location = schemaNode(child)
+	}
+	return location
 }
 
 func safeKeywordReason(keyword []string) string {

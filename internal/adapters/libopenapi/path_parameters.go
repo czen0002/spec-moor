@@ -23,13 +23,13 @@ import (
 )
 
 type compiledPathParameter struct {
-	schema         *base.Schema
-	acceptsContent func(string) bool
+	schema          *base.Schema
+	validateContent func(string) (any, error)
 	compiledParameterSchema
 }
 
 type compiledParameterSchema struct {
-	valid      func(any) bool
+	validate   func(any) error
 	kinds      []string
 	collection *jsonschema.Schema
 	literals   []any
@@ -43,14 +43,18 @@ func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions
 	}
 	comp := compiled.CompiledSchema
 	result := compiledParameterSchema{
-		valid: func(value any) bool { return comp.Validate(value) == nil },
-		kinds: pathParameterKinds(comp),
+		validate: comp.Validate,
+		kinds:    pathParameterKinds(comp),
 	}
 	if slices.Contains(result.kinds, helpers.Array) || slices.Contains(result.kinds, helpers.Object) {
 		result.collection = comp
 		result.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
 	}
 	return result
+}
+
+func (p compiledParameterSchema) valid(value any) bool {
+	return p.validate != nil && p.validate(value) == nil
 }
 
 // The pin validates parts of a path parameter in isolation. Compile the whole
@@ -73,8 +77,8 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 			}
 			entry := compiledPathParameter{schema: p.Schema.Schema()}
 			if p.Schema == nil {
-				entry.schema, entry.acceptsContent = compileParameterContent(p, decoders, opts, version)
-				if entry.acceptsContent == nil {
+				entry.schema, entry.validateContent = compileParameterContent(p, decoders, opts, version)
+				if entry.validateContent == nil {
 					continue
 				}
 			} else {
@@ -92,26 +96,34 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 	return result
 }
 
-func compileParameterContent(parameter *v3.Parameter, registry *content.Registry, opts *options.ValidationOptions, version float32) (*base.Schema, func(string) bool) {
+var errInvalidParameterContent = errors.New("invalid parameter content")
+
+func compileParameterContent(parameter *v3.Parameter, registry *content.Registry, opts *options.ValidationOptions, version float32) (*base.Schema, func(string) (any, error)) {
 	media := parameter.Content.First()
 	if media == nil || media.Value() == nil {
 		return nil, nil
 	}
 	decoder, mediaType, parameters := registry.Decoder(media.Key())
 	schema := media.Value().Schema.Schema()
-	valid := compileParameterSchema(schema, opts, version).valid
-	return schema, func(raw string) bool {
+	validate := compileParameterSchema(schema, opts, version).validate
+	return schema, func(raw string) (any, error) {
 		if decoder == nil {
-			return false
+			return nil, errInvalidParameterContent
 		}
 		if (mediaType == helpers.JSONContentType || strings.HasSuffix(mediaType, "+json")) && strings.TrimSpace(raw) == "" {
-			return false
+			return nil, errInvalidParameterContent
 		}
 		value, err := decoder.Decode(&content.DecodeInput{
 			Body: strings.NewReader(raw), MediaType: mediaType,
 			Parameters: parameters, Schema: schema, Encoding: media.Value().Encoding,
 		})
-		return err == nil && (media.Value().Schema == nil || valid != nil && valid(value))
+		if err != nil || media.Value().Schema == nil {
+			return nil, err
+		}
+		if validate == nil {
+			return nil, errInvalidParameterContent
+		}
+		return value, validate(value)
 	}
 }
 
@@ -129,22 +141,24 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		if !captured && (parameter.Required == nil || !*parameter.Required) {
 			continue
 		}
-		if captured && entry.accepts(ctx, parameter, raw) {
-			continue
+		switch {
+		case captured && entry.validateContent != nil:
+			value, err := entry.validateContent(unescapePathToken(raw))
+			if err != nil {
+				findings = append(findings, v.contentParameterViolation(parameter, entry.schema, value, err))
+			}
+		case !captured || !entry.accepts(ctx, parameter, raw):
+			findings = append(findings, v.parameterViolation(parameter, entry.schema))
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		findings = append(findings, v.parameterViolation(parameter, entry.schema))
 	}
 	return findings
 }
 
 func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string) bool {
-	if p.acceptsContent != nil {
-		return p.acceptsContent(unescapePathToken(raw))
-	}
-	if p.valid == nil {
+	if p.validate == nil {
 		return false
 	}
 	for _, kind := range p.kinds {
@@ -160,42 +174,74 @@ func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parame
 
 func pathParameterKinds(schemas ...*jsonschema.Schema) []string {
 	var kinds []string
-	visited := make(map[*jsonschema.Schema]bool)
-	for _, schema := range schemas {
-		kinds = collectPathTypes(schema, kinds, visited)
-	}
-	// Branch types inform decoding. The compiled schema decides which branches match.
-	if !slices.Contains(kinds, helpers.String) {
-		kinds = append(kinds, helpers.String)
-	}
-	return kinds
-}
-
-func collectPathTypes(schema *jsonschema.Schema, kinds []string, visited map[*jsonschema.Schema]bool) []string {
-	if schema == nil || visited[schema] {
-		return kinds
-	}
-	visited[schema] = true
-	if schema.Types != nil {
-		for _, kind := range schema.Types.ToStrings() {
-			if !slices.Contains(kinds, kind) {
-				kinds = append(kinds, kind)
-			}
-		}
-		return kinds
-	}
-	for _, literal := range pathCollectionLiterals(schema) {
-		if kind := pathLiteralKind(literal); kind != "" && !slices.Contains(kinds, kind) {
+	add := func(kind string) {
+		if kind != "" && !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
 		}
 	}
-	kinds = collectPathTypes(schema.Ref, kinds, visited)
+	visited := make(map[*jsonschema.Schema]bool)
+	for _, schema := range schemas {
+		visitParameterSchemas(schema, visited, false, func(schema *jsonschema.Schema) bool {
+			if schema.Types != nil {
+				for _, kind := range schema.Types.ToStrings() {
+					add(kind)
+				}
+				return false
+			}
+			for _, literal := range pathCollectionLiterals(schema) {
+				add(pathLiteralKind(literal))
+			}
+			return true
+		})
+	}
+	// Branch types inform decoding. The compiled schema decides which branches match.
+	add(helpers.String)
+	return kinds
+}
+
+func visitParameterSchemas(schema *jsonschema.Schema, visited map[*jsonschema.Schema]bool, includeObjectApplicators bool, descend func(*jsonschema.Schema) bool) {
+	if schema == nil || visited[schema] {
+		return
+	}
+	visited[schema] = true
+	if !descend(schema) {
+		return
+	}
+	visitParameterSchemas(schema.Ref, visited, includeObjectApplicators, descend)
 	for _, alternatives := range [][]*jsonschema.Schema{schema.AllOf, schema.AnyOf, schema.OneOf} {
 		for _, alternative := range alternatives {
-			kinds = collectPathTypes(alternative, kinds, visited)
+			visitParameterSchemas(alternative, visited, includeObjectApplicators, descend)
 		}
 	}
-	return kinds
+	if includeObjectApplicators {
+		visitParameterSchemas(schema.Then, visited, true, descend)
+		visitParameterSchemas(schema.Else, visited, true, descend)
+		for _, dependency := range schema.DependentSchemas {
+			visitParameterSchemas(dependency, visited, true, descend)
+		}
+	}
+}
+
+func (p compiledParameterSchema) queryObjectMemberMatcher() func(string) bool {
+	names := make(map[string]bool)
+	var patterns []jsonschema.Regexp
+	visitParameterSchemas(p.collection, make(map[*jsonschema.Schema]bool), true, func(schema *jsonschema.Schema) bool {
+		if schema.Types != nil && !slices.Contains(schema.Types.ToStrings(), helpers.Object) {
+			return false
+		}
+		for name := range schema.Properties {
+			names[name] = true
+		}
+		for pattern := range schema.PatternProperties {
+			patterns = append(patterns, pattern)
+		}
+		return true
+	})
+	return func(name string) bool {
+		return names[name] || slices.ContainsFunc(patterns, func(pattern jsonschema.Regexp) bool {
+			return pattern.MatchString(name)
+		})
+	}
 }
 
 func pathLiteralKind(value any) string {

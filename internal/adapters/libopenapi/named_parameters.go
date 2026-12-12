@@ -23,11 +23,11 @@ type namedParameterValidation struct {
 }
 
 type compiledNamedParameter struct {
-	parameter      *v3.Parameter
-	schema         *base.Schema
-	array          bool
-	queryObject    bool
-	acceptsContent func(string) bool
+	parameter       *v3.Parameter
+	schema          *base.Schema
+	array           bool
+	queryObject     func(string) bool
+	validateContent func(string) (any, error)
 	compiledParameterSchema
 }
 
@@ -36,8 +36,8 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 	var exactQueryNames []string
 	for i, parameter := range params {
 		if parameter.Schema == nil && parameter.In != helpers.Path {
-			schema, accepts := compileParameterContent(parameter, decoders, opts, version)
-			if accepts != nil {
+			schema, validate := compileParameterContent(parameter, decoders, opts, version)
+			if validate != nil {
 				// Keep the name visible for exact query matching while the
 				// adapter handles presence, media decoding, and validation.
 				params[i] = &v3.Parameter{Name: parameter.Name, In: parameter.In}
@@ -45,7 +45,7 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 					exactQueryNames = append(exactQueryNames, parameter.Name)
 				}
 				result.schemas[parameter.In] = append(result.schemas[parameter.In], compiledNamedParameter{
-					parameter: parameter, schema: schema, acceptsContent: accepts,
+					parameter: parameter, schema: schema, validateContent: validate,
 				})
 			}
 			continue
@@ -57,25 +57,22 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 		if schema == nil {
 			continue
 		}
-		if parameter.In == helpers.Query && parameter.IsDefaultFormEncoding() &&
-			len(schema.Type) > 0 && schema.Type[0] == helpers.Object {
+		compiled := compileParameterSchema(schema, opts, version)
+		object := slices.Contains(schema.Type, helpers.Object) || slices.Contains(compiled.kinds, helpers.Object)
+		if parameter.In == helpers.Query && parameter.IsDefaultFormEncoding() && object {
 			// The native validator consumes the whole query for this object
 			// and exits its parameter loop. Retain the name for its siblings.
 			params[i] = &v3.Parameter{Name: parameter.Name, In: parameter.In}
 			exactQueryNames = append(exactQueryNames, parameter.Name)
 			result.queryObjects++
 			result.schemas[parameter.In] = append(result.schemas[parameter.In], compiledNamedParameter{
-				parameter: parameter, schema: schema, queryObject: true,
-				compiledParameterSchema: compileParameterSchema(schema, opts, version),
+				parameter: parameter, schema: schema, queryObject: compiled.queryObjectMemberMatcher(),
+				compiledParameterSchema: compiled,
 			})
 			continue
 		}
-		if slices.Contains(schema.Type, helpers.Object) {
-			continue
-		}
-		compiled := compileParameterSchema(schema, opts, version)
 		array := slices.Contains(schema.Type, helpers.Array) || slices.Contains(compiled.kinds, helpers.Array)
-		if slices.Contains(compiled.kinds, helpers.Object) || !supportsNamedStyle(parameter, array) {
+		if object || !supportsNamedStyle(parameter, array) {
 			continue
 		}
 		// The pin has no null case for query, header or cookie parameters.
@@ -159,9 +156,12 @@ func (p namedParameterValidation) queryWirePathItem(queryValues url.Values) *v3.
 	return &wire
 }
 
-func (p namedParameterValidation) acceptsExplodedQueryObject(entry compiledNamedParameter, queryValues url.Values) bool {
-	properties := make(map[string][]*helpers.QueryParam)
+func (p namedParameterValidation) acceptsExplodedQueryObject(ctx context.Context, entry compiledNamedParameter, queryValues url.Values, rawQuery map[string][]string) bool {
+	var tokens []pathCollectionToken
 	for name, values := range queryValues {
+		if ctx.Err() != nil {
+			return false
+		}
 		if _, declared := p.queryNames[name]; declared && name != entry.parameter.Name {
 			continue
 		}
@@ -170,18 +170,26 @@ func (p namedParameterValidation) acceptsExplodedQueryObject(entry compiledNamed
 				continue
 			}
 		}
-		// With multiple exploded objects, only schema-declared property
-		// names can distinguish their otherwise unprefixed keys.
-		if p.queryObjects > 1 && len(appendInstanceChildren(nil, entry.schema, name, -1, make(map[*base.Schema]bool))) == 0 {
+		// Named properties and patterns distinguish unprefixed keys when
+		// the Operation declares multiple exploded objects.
+		if p.queryObjects > 1 && !entry.queryObject(name) {
 			continue
 		}
-		properties[name] = []*helpers.QueryParam{{Key: name, Values: values}}
+		if !entry.parameter.AllowReserved && slices.ContainsFunc(rawQuery[name], hasRawQueryReservedCharacter) {
+			return false
+		}
+		tokens = append(tokens, pathCollectionToken{name: name, value: values[0]})
 	}
-	if len(properties) == 0 {
+	if len(tokens) == 0 {
 		return entry.parameter.Required == nil || !*entry.parameter.Required
 	}
-	value := helpers.ConstructParamMapFromQueryParamInputWithSchema(properties, entry.schema)
-	return entry.valid != nil && entry.valid(value)
+	return entry.acceptsCollection(ctx, helpers.Object, tokens)
+}
+
+func hasRawQueryReservedCharacter(value string) bool {
+	// Raw '+' encodes a space in form values. Percent escapes do not
+	// contain any literal reserved character.
+	return strings.ContainsAny(value, ":/?#[]@!$&'()*,;=")
 }
 
 func (v *requestValidator) appendNamedParameterViolations(violations []validation.Violation, request *http.Request, params namedParameterValidation, location string, queryValues url.Values) []validation.Violation {
@@ -193,8 +201,11 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 			return nil
 		}
 		parameter := entry.parameter
-		if entry.queryObject {
-			if !params.acceptsExplodedQueryObject(entry, queryValues) {
+		if entry.queryObject != nil {
+			if !parameter.AllowReserved && rawQuery == nil {
+				rawQuery = helpers.ExtractRawQueryValues(request.URL.RawQuery)
+			}
+			if !params.acceptsExplodedQueryObject(ctx, entry, queryValues, rawQuery) {
 				violations = append(violations, v.parameterViolation(parameter, entry.schema))
 			}
 			continue
@@ -213,7 +224,7 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 			// The pin combines repeated header field lines and treats an
 			// empty combined value as absent.
 			lines := request.Header.Values(parameter.Name)
-			if value := strings.Join(lines, ","); value != "" || entry.acceptsContent != nil && len(lines) > 0 {
+			if value := strings.Join(lines, ","); value != "" || entry.validateContent != nil && len(lines) > 0 {
 				values = []string{value}
 				if entry.array {
 					items = strings.Split(value, ",")
@@ -229,7 +240,7 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 			if occurrences := cookies[parameter.Name]; len(occurrences) > 0 {
 				// Keep the pin's last value for a scalar or packed cookie.
 				values = occurrences[len(occurrences)-1:]
-				if entry.acceptsContent != nil {
+				if entry.validateContent != nil {
 					values = occurrences
 				}
 				if entry.array {
@@ -244,9 +255,15 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 		switch {
 		case len(values) == 0:
 			// Native validation still checks presence for schema-based names.
-			invalid = entry.acceptsContent != nil && parameter.Required != nil && *parameter.Required
-		case entry.acceptsContent != nil:
-			invalid = slices.ContainsFunc(values, func(value string) bool { return !entry.acceptsContent(value) })
+			invalid = entry.validateContent != nil && parameter.Required != nil && *parameter.Required
+		case entry.validateContent != nil:
+			for _, raw := range values {
+				value, err := entry.validateContent(raw)
+				if err != nil {
+					violations = append(violations, v.contentParameterViolation(parameter, entry.schema, value, err))
+					break
+				}
+			}
 		default:
 			invalid = !entry.accepts(ctx, values, items)
 		}
