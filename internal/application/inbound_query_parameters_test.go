@@ -43,6 +43,22 @@ paths:
               - {type: integer, minimum: 1}
               - {type: integer, maximum: 3}
       responses: {'200': {description: OK}}
+  /objects:
+    get:
+      parameters:
+        - name: value
+          in: query
+          schema: {type: integer}
+        - name: filter
+          in: query
+          required: true
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            properties: {level: {type: integer}}
+            required: [level]
+      responses: {'200': {description: OK}}
 components:
   parameters:
     Color:
@@ -59,6 +75,8 @@ components:
 		{name: "string in type union", target: "/union?value=word"},
 		{name: "integer in type union", target: "/union?value=7"},
 		{name: "required is preserved", target: "/union", invalidParameter: "value"},
+		{name: "bracketed key cannot stand in for required scalar", target: "/union?value[part]=7", invalidParameter: "value"},
+		{name: "bracketed key alongside required scalar", target: "/union?value=7&value[part]=ignored,ignored"},
 		{name: "literal form delimiter is rejected", target: "/union?value=word,word", invalidParameter: "value"},
 		{name: "literal reserved character is rejected", target: "/union?value=word/word", invalidParameter: "value"},
 		{name: "encoded reserved characters are values", target: "/union?value=word%2Cword%2Fword"},
@@ -69,6 +87,8 @@ components:
 		{name: "later occurrence outside anyOf", target: "/composed?value%5Bpart%5D=red&value%5Bpart%5D=private-green", invalidParameter: "value[part]"},
 		{name: "value matching exactly one oneOf branch", target: "/exclusive?value=0"},
 		{name: "value matching overlapping oneOf branches", target: "/exclusive?value=2", invalidParameter: "value"},
+		{name: "deepObject beside an undeclared bracketed key", target: "/objects?filter[level]=5&value[part]=ignored"},
+		{name: "invalid deepObject member", target: "/objects?filter[level]=invalid", invalidParameter: "filter"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
