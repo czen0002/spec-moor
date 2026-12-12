@@ -2,6 +2,7 @@ package application_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,68 @@ import (
 	"github.com/czen/specmoor/internal/application"
 	"github.com/czen/specmoor/internal/validation"
 )
+
+func TestInboundParameterExternalArrayItemCoordinates(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			writeService(t, filepath.Join(root, ".specmoor"), "version: 1\ncontract: ../contract.yaml\n")
+			for name, data := range map[string]string{
+				"contract.yaml": fmt.Sprintf(`openapi: %s
+info: {title: Tags, version: '1'}
+paths:
+  /items:
+    get:
+      parameters:
+        - name: tags
+          in: query
+          schema: {type: array, items: {$ref: 'tag.yaml'}}
+      responses: {'200': {description: OK}}
+  /items/{tags}:
+    get:
+      parameters:
+        - name: tags
+          in: path
+          required: true
+          schema: {type: array, items: {$ref: 'tag.yaml'}}
+      responses: {'200': {description: OK}}
+`, version),
+				"tag.yaml": "type: string\nenum: [published]\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			service, err := application.LoadService(root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(service.Close)
+
+			for location, target := range map[string]string{"query": "/items?tags=", "path": "/items/"} {
+				t.Run(location, func(t *testing.T) {
+					good := service.ValidateRequest(httptest.NewRequest(http.MethodGet, target+"published", nil), "")
+					if good.Problem != nil || len(good.Violations) != 0 {
+						t.Fatalf("valid tags rejected: %+v", good)
+					}
+					bad := service.ValidateRequest(httptest.NewRequest(http.MethodGet, target+"draft-private-value", nil), "")
+					if bad.Problem == nil || bad.Problem.Status != http.StatusBadRequest || len(bad.Violations) != 1 {
+						t.Fatalf("expected a single parameter Contract Violation, got %+v", bad)
+					}
+					finding := bad.Violations[0]
+					if finding.Kind != validation.ParameterViolation || finding.ParameterName != "tags" || finding.ParameterLocation != location ||
+						finding.Pointer != nil || finding.SpecFile != "tag.yaml" || finding.SpecLine != 2 || finding.SpecColumn != 7 {
+						t.Errorf("expected tags diagnostic at tag.yaml:2:7, got %+v", finding)
+					}
+					encoded, err := json.Marshal(bad.Problem)
+					if err != nil || strings.Contains(string(encoded), "draft-private-value") {
+						t.Errorf("unsafe Problem Details: %s (%v)", encoded, err)
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestInboundEmptyHeaderParameter(t *testing.T) {
 	service := inboundService(t, "", `openapi: 3.1.0

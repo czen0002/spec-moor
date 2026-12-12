@@ -71,10 +71,6 @@ func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions
 	return result
 }
 
-func (p compiledParameterSchema) valid(value any) bool {
-	return p.validate != nil && p.validate(value) == nil
-}
-
 // The pin validates parts of a path parameter in isolation. Compile the whole
 // schema before serving so constraints also apply to the decoded collection.
 func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]compiledPathParameter {
@@ -169,13 +165,10 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 			value, err := entry.validateContent(unescapePathToken(raw))
 			findings = v.appendContentParameterViolations(findings, parameter, entry.schema, value, err)
 		default:
-			var finding validation.Violation
-			direction := v.parameterDirection(parameter, entry.schema, &finding)
-			if !captured || !entry.accepts(ctx, parameter, raw, direction) {
-				if finding.Kind == "" {
-					finding = v.parameterViolation(parameter, entry.schema)
-				}
-				findings = append(findings, finding)
+			var finding, collectionFinding validation.Violation
+			checks := v.parameterChecks(parameter, entry.schema, &finding, &collectionFinding)
+			if !captured || !entry.accepts(ctx, parameter, raw, checks) {
+				findings = append(findings, v.parameterSchemaViolation(parameter, entry.schema, nil, finding, collectionFinding))
 			}
 		}
 		if ctx.Err() != nil {
@@ -197,7 +190,7 @@ func (v *requestValidator) appendContentParameterViolations(violations []validat
 	return violations
 }
 
-func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string, direction func(any) bool) bool {
+func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string, checks parameterChecks) bool {
 	if p.validate == nil {
 		return false
 	}
@@ -205,7 +198,7 @@ func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parame
 		if ctx.Err() != nil {
 			return false
 		}
-		if p.acceptsStyle(ctx, parameter, kind, raw, direction) {
+		if p.acceptsStyle(ctx, parameter, kind, raw, checks) {
 			return true
 		}
 	}
@@ -372,7 +365,7 @@ type pathContainsConstraint struct {
 	minimum int
 }
 
-func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string, direction func(any) bool) bool {
+func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.Parameter, kind, raw string, checks parameterChecks) bool {
 	style, explode := parameter.EffectiveStyle(), parameter.IsExploded()
 	delimiter := ","
 	switch style {
@@ -420,32 +413,40 @@ func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.P
 			}
 			tokens[i].value = unescapePathToken(token)
 		}
-		return p.acceptsCollection(ctx, kind, tokens, direction)
+		return p.acceptsCollection(ctx, kind, tokens, checks)
 	case helpers.Object:
 		tokens, ok := objectTokens(strings.Split(raw, delimiter), explode, style == helpers.MatrixStyle, unescapePathToken)
-		return ok && p.acceptsCollection(ctx, kind, tokens, direction)
+		return ok && p.acceptsCollection(ctx, kind, tokens, checks)
 	default:
 		choice, ok := pathScalar(unescapePathToken(raw), kind)
-		return ok && p.valid(choice.value)
+		return ok && p.validate(choice.value) == nil
 	}
 }
 
-func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken, direction func(any) bool) bool {
+func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken, checks parameterChecks) bool {
 	if p.collection == nil {
 		return false
 	}
 	values := make([]any, len(tokens))
 	var instance any = values
-	valid := func() bool { return p.valid(values) }
+	var object map[string]any
 	if kind == helpers.Object {
-		object := make(map[string]any, len(tokens))
+		object = make(map[string]any, len(tokens))
 		instance = object
-		valid = func() bool {
+	}
+	var validated bool
+	valid := func() bool {
+		if object != nil {
 			for i, token := range tokens {
 				object[token.name] = values[i]
 			}
-			return p.valid(object)
 		}
+		err := p.validate(instance)
+		if err != nil && !validated && checks.collectionFailure != nil {
+			checks.collectionFailure(instance, err)
+		}
+		validated = true
+		return err == nil
 	}
 	tryLiterals := func(literals []any) bool {
 		for _, literal := range literals {
@@ -459,16 +460,37 @@ func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind str
 		return false
 	}
 	if p.literals != nil {
-		return tryLiterals(p.literals) && direction(instance)
-	}
-	// Use the first schema-valid decoding, as before directional enforcement.
-	for shape := range pathCollectionShapes(ctx, p.collection, kind) {
-		if literals := pathCollectionLiterals(shape...); literals != nil {
-			if tryLiterals(literals) {
-				return direction(instance)
+		if tryLiterals(p.literals) {
+			return checks.direction(instance)
+		}
+	} else {
+		// Use the first schema-valid decoding, as before directional enforcement.
+		for shape := range pathCollectionShapes(ctx, p.collection, kind) {
+			literals := pathCollectionLiterals(shape...)
+			if literals != nil && tryLiterals(literals) || literals == nil && acceptsPathChoices(ctx, kind, tokens, shape, values, valid) {
+				return checks.direction(instance)
 			}
-		} else if acceptsPathChoices(ctx, kind, tokens, shape, values, valid) {
-			return direction(instance)
+		}
+	}
+	// Pruning can reject every interpretation before whole-schema validation.
+	// Check one representative decoding for source locations in that case.
+	if !validated && checks.collectionFailure != nil && ctx.Err() == nil {
+		for shape := range pathCollectionShapes(ctx, p.collection, kind) {
+			for i, token := range tokens {
+				if ctx.Err() != nil {
+					return false
+				}
+				constraints := pathMemberSchemas(kind, shape, token.name, i)
+				choices, value := pathScalarChoices(token.value, constraints)
+				if len(choices) != 0 {
+					value = choices[0].value
+				}
+				values[i] = value
+			}
+			if ctx.Err() == nil {
+				valid()
+			}
+			break
 		}
 	}
 	return false
@@ -579,22 +601,13 @@ func acceptsPathChoices(ctx context.Context, kind string, tokens []pathCollectio
 		if ctx.Err() != nil {
 			return false
 		}
-		var constraints []*jsonschema.Schema
-		for _, schema := range shape {
-			if kind == helpers.Object {
-				constraints = appendPathPropertySchemas(constraints, schema, token.name)
-				continue
-			}
-			if item := pathItemSchema(schema, i); item != nil {
-				constraints = append(constraints, item)
-			}
-		}
+		constraints := pathMemberSchemas(kind, shape, token.name, i)
 		for _, clause := range contains {
 			if clause.minimum == len(tokens) {
 				constraints = append(constraints, clause.schema)
 			}
 		}
-		choices := pathScalarChoices(token.value, constraints)
+		choices, _ := pathScalarChoices(token.value, constraints)
 		if len(choices) == 0 {
 			return false
 		}
@@ -831,13 +844,25 @@ func appendPathPropertySchemas(schemas []*jsonschema.Schema, parent *jsonschema.
 	return schemas
 }
 
+func pathMemberSchemas(kind string, shape []*jsonschema.Schema, name string, index int) []*jsonschema.Schema {
+	var constraints []*jsonschema.Schema
+	for _, schema := range shape {
+		if kind == helpers.Object {
+			constraints = appendPathPropertySchemas(constraints, schema, name)
+		} else if item := pathItemSchema(schema, index); item != nil {
+			constraints = append(constraints, item)
+		}
+	}
+	return constraints
+}
+
 // Split style delimiters first, then decode each value in its own wire position.
 func unescapePathToken(raw string) string {
 	value, _ := url.PathUnescape(raw) // the matcher has already checked the escape sequences
 	return value
 }
 
-func pathScalarChoices(value string, schemas []*jsonschema.Schema) []pathScalarChoice {
+func pathScalarChoices(value string, schemas []*jsonschema.Schema) ([]pathScalarChoice, any) {
 	// Collection-wide constraints can require a type absent from the member schema.
 	kinds := pathParameterKinds(schemas...)
 	for _, kind := range []string{helpers.String, helpers.Boolean, helpers.Number} {
@@ -846,9 +871,16 @@ func pathScalarChoices(value string, schemas []*jsonschema.Schema) []pathScalarC
 		}
 	}
 	var choices []pathScalarChoice
+	var first any
 	for _, kind := range kinds {
 		candidate, ok := pathScalar(value, kind)
-		if ok && !slices.ContainsFunc(choices, func(choice pathScalarChoice) bool {
+		if !ok {
+			continue
+		}
+		if first == nil {
+			first = candidate.value
+		}
+		if !slices.ContainsFunc(choices, func(choice pathScalarChoice) bool {
 			return choice.key == candidate.key
 		}) && !slices.ContainsFunc(schemas, func(schema *jsonschema.Schema) bool {
 			return schema.Validate(candidate.value) != nil
@@ -856,7 +888,7 @@ func pathScalarChoices(value string, schemas []*jsonschema.Schema) []pathScalarC
 			choices = append(choices, candidate)
 		}
 	}
-	return choices
+	return choices, first
 }
 
 func pathScalar(value, kind string) (pathScalarChoice, bool) {

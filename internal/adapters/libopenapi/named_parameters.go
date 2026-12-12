@@ -179,7 +179,7 @@ func (p namedParameterValidation) queryWirePathItem(queryValues url.Values) *v3.
 	return &wire
 }
 
-func (p namedParameterValidation) acceptsExplodedQueryObject(ctx context.Context, entry compiledNamedParameter, queryValues url.Values, rawQuery map[string][]string, direction func(any) bool) bool {
+func (p namedParameterValidation) acceptsExplodedQueryObject(ctx context.Context, entry compiledNamedParameter, queryValues url.Values, rawQuery map[string][]string, checks parameterChecks) bool {
 	var tokens []pathCollectionToken
 	for name, values := range queryValues {
 		if ctx.Err() != nil {
@@ -206,7 +206,7 @@ func (p namedParameterValidation) acceptsExplodedQueryObject(ctx context.Context
 	if len(tokens) == 0 {
 		return entry.parameter.Required == nil || !*entry.parameter.Required
 	}
-	return entry.acceptsCollection(ctx, helpers.Object, tokens, direction)
+	return entry.acceptsCollection(ctx, helpers.Object, tokens, checks)
 }
 
 func hasRawQueryReservedCharacter(value string) bool {
@@ -224,8 +224,8 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 			return nil
 		}
 		parameter := entry.parameter
-		var finding validation.Violation
-		direction := v.parameterDirection(parameter, entry.schema, &finding)
+		var finding, collectionFinding validation.Violation
+		checks := v.parameterChecks(parameter, entry.schema, &finding, &collectionFinding)
 		if entry.objectMember != nil && location == helpers.Query && parameter.IsDefaultFormEncoding() {
 			if !parameter.AllowReserved && rawQuery == nil {
 				rawQuery = helpers.ExtractRawQueryValues(request.URL.RawQuery)
@@ -238,7 +238,7 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 						items = values // exploded form arrays use one occurrence per item
 					}
 					var valid bool
-					valid, failures = entry.checkSchema(ctx, values, items, direction)
+					valid, failures = entry.checkSchema(ctx, values, items, checks)
 					if valid {
 						continue
 					}
@@ -246,12 +246,12 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 				// A mixed schema's exact key belongs to the object alternative
 				// only if the schema identifies it as an object property.
 				if entry.namedFormAlternative && !entry.objectMember(parameter.Name) {
-					violations = append(violations, v.namedParameterSchemaViolation(entry, failures, finding))
+					violations = append(violations, v.parameterSchemaViolation(parameter, entry.schema, failures, finding, collectionFinding))
 					continue
 				}
 			}
-			if !params.acceptsExplodedQueryObject(ctx, entry, queryValues, rawQuery, direction) {
-				violations = append(violations, v.namedParameterSchemaViolation(entry, failures, finding))
+			if !params.acceptsExplodedQueryObject(ctx, entry, queryValues, rawQuery, checks) {
+				violations = append(violations, v.parameterSchemaViolation(parameter, entry.schema, failures, finding, collectionFinding))
 			}
 			continue
 		}
@@ -299,8 +299,8 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 		}
 		switch {
 		case entry.objectMember != nil:
-			if valid, failures := params.checkObjectParameter(ctx, entry, values, items, queryValues, rawQuery, cookies, direction); !valid {
-				violations = append(violations, v.namedParameterSchemaViolation(entry, failures, finding))
+			if valid, failures := params.checkObjectParameter(ctx, entry, values, items, queryValues, rawQuery, cookies, checks); !valid {
+				violations = append(violations, v.parameterSchemaViolation(parameter, entry.schema, failures, finding, collectionFinding))
 			}
 		case len(values) == 0:
 			// Native validation checks presence for schema-based query and cookie parameters.
@@ -317,8 +317,8 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 				}
 			}
 		default:
-			if valid, failures := entry.checkSchema(ctx, values, items, direction); !valid {
-				violations = append(violations, v.namedParameterSchemaViolation(entry, failures, finding))
+			if valid, failures := entry.checkSchema(ctx, values, items, checks); !valid {
+				violations = append(violations, v.parameterSchemaViolation(parameter, entry.schema, failures, finding, collectionFinding))
 			}
 		}
 	}
@@ -326,7 +326,7 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 }
 
 func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entry compiledNamedParameter, values, items []string,
-	queryValues url.Values, rawQuery, cookies map[string][]string, direction func(any) bool,
+	queryValues url.Values, rawQuery, cookies map[string][]string, checks parameterChecks,
 ) (bool, []error) {
 	parameter := entry.parameter
 	var queryFields []*helpers.QueryParam
@@ -350,7 +350,7 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 			arrayItems = items
 		}
 		var valid bool
-		valid, failures = entry.checkSchema(ctx, values, arrayItems, direction)
+		valid, failures = entry.checkSchema(ctx, values, arrayItems, checks)
 		if valid {
 			return true, nil
 		}
@@ -364,10 +364,12 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 				tokens[i] = pathCollectionToken{name: field.Property, value: field.Values[0]}
 			}
 			var decoded bool
-			valid := entry.acceptsCollection(ctx, helpers.Object, tokens, func(instance any) bool {
+			flatChecks := checks
+			flatChecks.direction = func(instance any) bool {
 				decoded = true
-				return direction(instance)
-			})
+				return checks.direction(instance)
+			}
+			valid := entry.acceptsCollection(ctx, helpers.Object, tokens, flatChecks)
 			// A schema-valid decoding still has to pass directional validation.
 			if decoded {
 				return valid, failures
@@ -378,7 +380,7 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 			if err := entry.validate(instance); err != nil {
 				return false, append(failures, err)
 			}
-			return direction(instance), failures
+			return checks.direction(instance), failures
 		}
 		return false, failures
 	}
@@ -390,7 +392,7 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 			}
 		}
 		if len(tokens) > 0 {
-			return entry.acceptsCollection(ctx, helpers.Object, tokens, direction), failures
+			return entry.acceptsCollection(ctx, helpers.Object, tokens, checks), failures
 		}
 	}
 	if len(values) == 0 {
@@ -401,7 +403,7 @@ func (p namedParameterValidation) checkObjectParameter(ctx context.Context, entr
 		items = strings.Split(values[0], ",")
 	}
 	tokens, valid := objectTokens(items, explode, false, nil)
-	return valid && len(tokens) != 0 && entry.acceptsCollection(ctx, helpers.Object, tokens, direction), failures
+	return valid && len(tokens) != 0 && entry.acceptsCollection(ctx, helpers.Object, tokens, checks), failures
 }
 
 func (p namedParameterValidation) objectQueryFields(parameter *v3.Parameter, values url.Values, raw map[string][]string) []*helpers.QueryParam {
@@ -454,7 +456,7 @@ func queryArrayItems(parameter *v3.Parameter, values, raw []string) []string {
 	return items
 }
 
-func (p compiledNamedParameter) checkSchema(ctx context.Context, values, items []string, direction func(any) bool) (bool, []error) {
+func (p compiledNamedParameter) checkSchema(ctx context.Context, values, items []string, checks parameterChecks) (bool, []error) {
 	if p.validate == nil {
 		return false, nil
 	}
@@ -463,7 +465,7 @@ func (p compiledNamedParameter) checkSchema(ctx context.Context, values, items [
 		for i, item := range items {
 			tokens[i].value = item
 		}
-		if p.acceptsCollection(ctx, helpers.Array, tokens, direction) {
+		if p.acceptsCollection(ctx, helpers.Array, tokens, checks) {
 			return true, nil
 		}
 	}
@@ -489,13 +491,16 @@ func (p compiledNamedParameter) checkScalar(value string) (bool, []error) {
 	return false, failures
 }
 
-func (v *requestValidator) namedParameterSchemaViolation(entry compiledNamedParameter, failures []error, finding validation.Violation) validation.Violation {
+func (v *requestValidator) parameterSchemaViolation(parameter *v3.Parameter, schema *base.Schema, failures []error, finding, collectionFinding validation.Violation) validation.Violation {
 	if finding.Kind != "" {
 		return finding
 	}
-	item := v.parameterViolation(entry.parameter, entry.schema)
+	if collectionFinding.Kind != "" {
+		return collectionFinding
+	}
+	item := v.parameterViolation(parameter, schema)
 	for _, failure := range failures {
-		if node := v.locations.parameterSchemaFailure(entry.schema, requestBodyInstance{}, failure, true); node != nil {
+		if node := v.locations.parameterSchemaFailure(schema, requestBodyInstance{}, failure, true, ""); node != nil {
 			v.locations.set(&item, node)
 			break
 		}

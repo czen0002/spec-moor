@@ -89,11 +89,35 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 
 func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, schema *base.Schema, value any, err error) validation.Violation {
 	item := v.parameterViolation(parameter, schema)
-	v.locations.set(&item, v.locations.parameterSchemaFailure(schema, requestBodyInstance{value: value, decoded: true}, err, false))
+	v.locations.set(&item, v.locations.parameterSchemaFailure(schema, requestBodyInstance{value: value, decoded: true}, err, false, ""))
 	return item
 }
 
-func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data requestBodyInstance, err error, skipType bool) *yaml.Node {
+type parameterChecks struct {
+	direction         func(any) bool
+	collectionFailure func(any, error)
+}
+
+func (v *requestValidator) parameterChecks(parameter *v3.Parameter, schema *base.Schema, finding, collectionFinding *validation.Violation) parameterChecks {
+	checks := parameterChecks{direction: v.parameterDirection(parameter, schema, finding)}
+	if len(v.locations.files) < 2 {
+		return checks
+	}
+	checks.collectionFailure = func(value any, err error) {
+		if collectionFinding.Kind != "" {
+			return
+		}
+		declaration := v.locations.origins[parameter.GoLow().GetRootNode()]
+		data := requestBodyInstance{value: value, decoded: true}
+		if node := v.locations.parameterSchemaFailure(schema, data, err, false, declaration); node != nil {
+			*collectionFinding = v.parameterViolation(parameter, schema)
+			v.locations.set(collectionFinding, node)
+		}
+	}
+	return checks
+}
+
+func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data requestBodyInstance, err error, skipType bool, omitFile string) *yaml.Node {
 	var failure *jsonschema.ValidationError
 	if !errors.As(err, &failure) {
 		return nil
@@ -108,7 +132,7 @@ func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data reques
 			continue
 		}
 		_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
-		if node := l.schemaFailure(schema, child, failure.SchemaURL, unit); l.origins[node] != "" {
+		if node := l.schemaFailure(schema, child, failure.SchemaURL, unit); l.origins[node] != "" && l.origins[node] != omitFile {
 			return node
 		}
 	}
