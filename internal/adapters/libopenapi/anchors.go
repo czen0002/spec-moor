@@ -33,7 +33,7 @@ func (s *sourceReader) localSchemaAnchor(path, base, name string) (string, error
 func (f *capturedFile) collectSchemaAnchors(targets referenceTargets) {
 	node := f.node.Content[0]
 	f.schemaAnchors = make(map[schemaAnchor]string)
-	f.indexSchemaAnchors(node, referenceRootRole(node, targets), targets, f.path, "")
+	f.indexSchemaAnchors(node, referenceRootRole(node, targets), targets, sourceURIPath(f.path), "")
 }
 
 var pointerEscapes = strings.NewReplacer("~", "~0", "/", "~1")

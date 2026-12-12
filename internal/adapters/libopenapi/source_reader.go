@@ -65,7 +65,7 @@ func (s *sourceReader) Open(name string) (fs.File, error) {
 func (s *sourceReader) OpenWithContext(ctx context.Context, name string) (fs.File, error) {
 	path := filepath.FromSlash(name)
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(s.base, path)
+		path = filepath.Join(indexLocation(s.base), path)
 	}
 	path = filepath.Clean(path)
 	file, first, err := s.capture(path)
@@ -75,7 +75,7 @@ func (s *sourceReader) OpenWithContext(ctx context.Context, name string) (fs.Fil
 	if first {
 		// Publish the parsed file before indexing it so recursive local references can inspect its nodes.
 		config := *s.rolodex.GetConfig()
-		config.SpecAbsolutePath = path
+		config.SpecAbsolutePath = indexPath(file.path)
 		config.SpecInfo = nil
 		config.AvoidBuildIndex = true
 		idx := index.NewSpecIndexWithConfigAndContext(ctx, file.node, &config)
@@ -239,7 +239,7 @@ func (f *capturedFile) GetContent() string { return string(f.data) }
 func (f *capturedFile) GetFileExtension() index.FileExtension {
 	return index.ExtractFileType(indexPath(f.path))
 }
-func (f *capturedFile) GetFullPath() string                       { return f.path }
+func (f *capturedFile) GetFullPath() string                       { return indexPath(f.path) }
 func (f *capturedFile) GetErrors() []error                        { return nil }
 func (f *capturedFile) GetContentAsYAMLNode() (*yaml.Node, error) { return f.node, nil }
 func (f *capturedFile) GetIndex() *index.SpecIndex                { return f.idx.Load() }

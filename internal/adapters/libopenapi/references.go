@@ -38,7 +38,7 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 	probeNode := s.referenceProbeNode(node.Content[0], role, targets)
 	// Reuse the parser's reference walk without supplying any filesystem to the probe.
 	config := index.CreateClosedAPIIndexConfig()
-	config.SpecAbsolutePath = path
+	config.SpecAbsolutePath = sourceURIPath(path)
 	config.SkipMetadataCollection = true
 	config.Logger = slog.New(slog.DiscardHandler)
 	probe := index.NewSpecIndexWithConfig(nil, config)
@@ -79,9 +79,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 			node.Value = "#" + pointer
 			if ref.SchemaIdBase != "" {
 				// The pointer is relative to the file, including when $id changes the base.
-				path := indexPath(source)
-				s.references[path] = source
-				node.Value = path
+				node.Value = s.referencePath(source)
 				if pointer != "" {
 					node.Value += "#" + pointer
 				}
@@ -117,7 +115,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 	}
 	path = filepath.Clean(path)
 	if s.anchors {
-		id := (&url.URL{Path: filepath.ToSlash(path)}).String()
+		id := sourceURIPath(path)
 		if resource := probe.GetSchemaById(id); resource != nil {
 			// An embedded resource shares the source file even when its $id looks like a filename.
 			if plainName {
@@ -140,13 +138,18 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 		}
 	}
 	// Supply an absolute path to bypass the resolver's root fallback and directory overlap heuristic.
-	node.Value = indexPath(path)
-	s.references[node.Value] = path
+	node.Value = s.referencePath(path)
 	if fragment != "" {
 		s.recordPointerTarget(path, fragment)
 		node.Value += "#" + fragment
 	}
 	return nil
+}
+
+func (s *sourceReader) referencePath(path string) string {
+	key := indexPath(path)
+	s.references[key] = path
+	return key
 }
 
 func schemaResourcePointer(definition string, role fieldRole, fragment string) string {
@@ -185,9 +188,22 @@ func (s *sourceReader) recordPointerTarget(path, fragment string) {
 func indexPath(path string) string {
 	if filepath.Ext(path) == "" {
 		// libopenapi treats extensionless paths as in-document references.
-		return path + "\x00.yaml"
+		path += "\x00.yaml"
 	}
-	return path
+	return indexLocation(path)
+}
+
+func indexLocation(path string) string {
+	// The parser uses native paths, then the validator re-encodes them as URIs.
+	// Use a URI-safe private path so both agree on the resource identity.
+	// Escape literal tildes before using them as the escape marker.
+	escaped := sourceURIPath(strings.ReplaceAll(path, "~", "~0"))
+	return filepath.FromSlash(strings.ReplaceAll(escaped, "%", "~1"))
+}
+
+// Use an escaped path when resolving authored $id and $ref URI references.
+func sourceURIPath(path string) string {
+	return (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
 }
 
 func localPathURI(path string) (*url.URL, error) {

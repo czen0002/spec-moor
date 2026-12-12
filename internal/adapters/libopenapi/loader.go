@@ -59,7 +59,7 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 	sources.files[root] = rootFile
 	config := datamodel.NewDocumentConfiguration()
 	config.SpecFilePath = indexPath(root)
-	config.BasePath = sources.base
+	config.BasePath = indexLocation(sources.base)
 	config.LocalFS = sources
 	config.AllowFileReferences = true
 	config.AllowRemoteReferences = false
