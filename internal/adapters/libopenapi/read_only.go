@@ -76,8 +76,19 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 			visit(schema.UnevaluatedProperties.A.Schema())
 		}
 	}
+	visitParameters := func(parameters []*v3.Parameter) {
+		for _, parameter := range parameters {
+			if parameter.Schema == nil {
+				if media := parameter.Content.First(); media != nil && media.Value() != nil {
+					visit(media.Value().Schema.Schema())
+				}
+			}
+		}
+	}
 	for _, path := range paths.PathItems.FromOldest() {
+		visitParameters(path.Parameters)
 		for _, op := range path.GetOperations().FromOldest() {
+			visitParameters(op.Parameters)
 			if op.RequestBody == nil {
 				continue
 			}
@@ -111,11 +122,35 @@ type readOnlyFinding struct {
 
 type readOnlyCollector struct {
 	validator *requestValidator
-	findings  []validation.Violation
+	findings  []readOnlyFinding
 	seen      map[readOnlyFinding]bool
 }
 
+const readOnlyReason = "The request contains a read-only property."
+
 func (v *requestValidator) readOnlyViolations(schema *base.Schema, data any) []validation.Violation {
+	var violations []validation.Violation
+	for _, finding := range v.findReadOnlyProperties(schema, data) {
+		item := newViolation(validation.BodyViolation, readOnlyReason)
+		item.Pointer = &finding.pointer
+		v.locations.set(&item, followNode(schemaNode(finding.schema), []string{"readOnly"}))
+		violations = append(violations, item)
+	}
+	return violations
+}
+
+func (v *requestValidator) readOnlyParameterViolation(parameter *v3.Parameter, schema *base.Schema, data any) (validation.Violation, bool) {
+	findings := v.findReadOnlyProperties(schema, data)
+	if len(findings) == 0 {
+		return validation.Violation{}, false
+	}
+	item := v.parameterViolation(parameter, schema)
+	item.Reason = readOnlyReason
+	v.locations.set(&item, followNode(schemaNode(findings[0].schema), []string{"readOnly"}))
+	return item, true
+}
+
+func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any) []readOnlyFinding {
 	collector := readOnlyCollector{validator: v, seen: make(map[readOnlyFinding]bool)}
 	collector.walk(schema, data, readOnlyLocation{}, make(map[*base.Schema]bool))
 	return collector.findings
@@ -136,10 +171,7 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 		finding := readOnlyFinding{location.pointer, schema}
 		if !c.seen[finding] {
 			c.seen[finding] = true
-			item := newViolation(validation.BodyViolation, "The request contains a read-only property.")
-			item.Pointer = &finding.pointer
-			c.validator.locations.set(&item, followNode(schemaNode(schema), []string{"readOnly"}))
-			c.findings = append(c.findings, item)
+			c.findings = append(c.findings, finding)
 		}
 	}
 

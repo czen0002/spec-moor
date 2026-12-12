@@ -89,20 +89,30 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 
 func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, schema *base.Schema, value any, err error) validation.Violation {
 	item := v.parameterViolation(parameter, schema)
+	v.locations.set(&item, v.locations.parameterSchemaFailure(schema, requestBodyInstance{value: value, decoded: true}, err, false))
+	return item
+}
+
+func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data requestBodyInstance, err error, skipType bool) *yaml.Node {
 	var failure *jsonschema.ValidationError
-	if errors.As(err, &failure) {
-		for _, unit := range helpers.FlattenSchemaOutputErrors(failure.DetailedOutput()) {
-			if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
-				continue
-			}
-			_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), requestBodyInstance{value: value, decoded: true})
-			if node := v.locations.schemaFailure(schema, child, failure.SchemaURL, unit); node != nil {
-				v.locations.set(&item, node)
-				break
-			}
+	if !errors.As(err, &failure) {
+		return nil
+	}
+	for _, unit := range helpers.FlattenSchemaOutputErrors(failure.DetailedOutput()) {
+		if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
+			continue
+		}
+		// A type mismatch in a scalar interpretation can come from an
+		// alternative that the wire value could not represent.
+		if skipType && slices.Equal(unit.Error.Kind.KeywordPath(), []string{"type"}) {
+			continue
+		}
+		_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
+		if node := l.schemaFailure(schema, child, failure.SchemaURL, unit); l.origins[node] != "" {
+			return node
 		}
 	}
-	return item
+	return nil
 }
 
 func (l sourceLocations) schemaFailure(schema, child *base.Schema, rootURL string, unit jsonschema.OutputUnit) *yaml.Node {
@@ -111,7 +121,11 @@ func (l sourceLocations) schemaFailure(schema, child *base.Schema, rootURL strin
 		location = l.keyword(rootURL, pointerSegments(unit.KeywordLocation))
 	}
 	if location == nil {
-		location = followNode(schemaNode(schema), pointerSegments(unit.KeywordLocation))
+		path := pointerSegments(unit.KeywordLocation)
+		location = followNode(schemaNode(schema), path)
+		if location == nil {
+			location = composedSchemaKeyword(schema, path)
+		}
 	}
 	if location == nil {
 		location = followNode(schemaNode(child), unit.Error.Kind.KeywordPath())
@@ -120,6 +134,41 @@ func (l sourceLocations) schemaFailure(schema, child *base.Schema, rootURL strin
 		location = schemaNode(child)
 	}
 	return location
+}
+
+// The compiler can inline a referenced composition branch and report only its
+// position in the compiled schema. Follow that position in the resolved model.
+func composedSchemaKeyword(schema *base.Schema, path []string) *yaml.Node {
+	root := schema
+	for schema != nil && len(path) > 2 {
+		var branches []*base.SchemaProxy
+		switch path[0] {
+		case "allOf":
+			branches = schema.AllOf
+		case "anyOf":
+			branches = schema.AnyOf
+		case "oneOf":
+			branches = schema.OneOf
+		}
+		index, err := strconv.Atoi(path[1])
+		if err != nil || index < 0 || index >= len(branches) {
+			break
+		}
+		schema = branches[index].Schema()
+		path = path[2:]
+	}
+	if schema == root {
+		return nil
+	}
+	parent := followNode(schemaNode(schema), path[:len(path)-1])
+	if parent != nil && parent.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(parent.Content); i += 2 {
+			if key := parent.Content[i]; key.Value == path[len(path)-1] {
+				return key
+			}
+		}
+	}
+	return nil
 }
 
 func safeKeywordReason(keyword []string) string {

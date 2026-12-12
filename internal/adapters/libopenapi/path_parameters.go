@@ -29,10 +29,11 @@ type compiledPathParameter struct {
 }
 
 type compiledParameterSchema struct {
-	validate   func(any) error
-	kinds      []string
-	collection *jsonschema.Schema
-	literals   []any
+	validate             func(any) error
+	kinds                []string
+	collection           *jsonschema.Schema
+	literals             []any
+	namedFormAlternative bool
 }
 
 func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions, version float32) compiledParameterSchema {
@@ -42,11 +43,18 @@ func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions
 		return compiledParameterSchema{}
 	}
 	comp := compiled.CompiledSchema
-	result := compiledParameterSchema{
-		validate: comp.Validate,
-		kinds:    pathParameterKinds(comp),
+	kinds := pathParameterKinds(comp)
+	result := compiledParameterSchema{validate: comp.Validate, kinds: kinds}
+	if slices.Contains(kinds, helpers.Object) {
+		result.namedFormAlternative = slices.ContainsFunc(kinds, func(kind string) bool {
+			return kind != helpers.Object && kind != "null"
+		})
 	}
-	if slices.Contains(result.kinds, helpers.Array) || slices.Contains(result.kinds, helpers.Object) {
+	// Branch types inform decoding. The compiled schema decides which branches match.
+	if !slices.Contains(kinds, helpers.String) {
+		result.kinds = append(kinds, helpers.String)
+	}
+	if slices.Contains(kinds, helpers.Array) || slices.Contains(kinds, helpers.Object) {
 		result.collection = comp
 		result.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
 	}
@@ -105,7 +113,12 @@ func compileParameterContent(parameter *v3.Parameter, registry *content.Registry
 	}
 	decoder, mediaType, parameters := registry.Decoder(media.Key())
 	schema := media.Value().Schema.Schema()
-	validate := compileParameterSchema(schema, opts, version).validate
+	var validate func(any) error
+	compiled, err := schema_validation.CompileSchemaForValidation(
+		schema, schema_validation.SchemaValidationPurposeRequestBody, opts, version)
+	if err == nil && compiled != nil && compiled.CompiledSchema != nil {
+		validate = compiled.CompiledSchema.Validate
+	}
 	return schema, func(raw string) (any, error) {
 		if decoder == nil {
 			return nil, errInvalidParameterContent
@@ -144,9 +157,7 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		switch {
 		case captured && entry.validateContent != nil:
 			value, err := entry.validateContent(unescapePathToken(raw))
-			if err != nil {
-				findings = append(findings, v.contentParameterViolation(parameter, entry.schema, value, err))
-			}
+			findings = v.appendContentParameterViolations(findings, parameter, entry.schema, value, err)
 		case !captured || !entry.accepts(ctx, parameter, raw):
 			findings = append(findings, v.parameterViolation(parameter, entry.schema))
 		}
@@ -155,6 +166,18 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		}
 	}
 	return findings
+}
+
+func (v *requestValidator) appendContentParameterViolations(violations []validation.Violation, parameter *v3.Parameter, schema *base.Schema, value any, err error) []validation.Violation {
+	if err != nil {
+		violations = append(violations, v.contentParameterViolation(parameter, schema, value, err))
+	}
+	if value != nil {
+		if item, invalid := v.readOnlyParameterViolation(parameter, schema, value); invalid {
+			violations = append(violations, item)
+		}
+	}
+	return violations
 }
 
 func (p compiledPathParameter) accepts(ctx context.Context, parameter *v3.Parameter, raw string) bool {
@@ -194,8 +217,6 @@ func pathParameterKinds(schemas ...*jsonschema.Schema) []string {
 			return true
 		})
 	}
-	// Branch types inform decoding. The compiled schema decides which branches match.
-	add(helpers.String)
 	return kinds
 }
 
@@ -798,7 +819,7 @@ func unescapePathToken(raw string) string {
 func pathScalarChoices(value string, schemas []*jsonschema.Schema) []pathScalarChoice {
 	// Collection-wide constraints can require a type absent from the member schema.
 	kinds := pathParameterKinds(schemas...)
-	for _, kind := range []string{helpers.Boolean, helpers.Number} {
+	for _, kind := range []string{helpers.String, helpers.Boolean, helpers.Number} {
 		if !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
 		}

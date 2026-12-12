@@ -59,6 +59,7 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 		}
 		compiled := compileParameterSchema(schema, opts, version)
 		object := slices.Contains(schema.Type, helpers.Object) || slices.Contains(compiled.kinds, helpers.Object)
+		array := slices.Contains(schema.Type, helpers.Array) || slices.Contains(compiled.kinds, helpers.Array)
 		if parameter.In == helpers.Query && parameter.IsDefaultFormEncoding() && object {
 			// The native validator consumes the whole query for this object
 			// and exits its parameter loop. Retain the name for its siblings.
@@ -66,22 +67,25 @@ func compileNamedParameters(params []*v3.Parameter, decoders *content.Registry, 
 			exactQueryNames = append(exactQueryNames, parameter.Name)
 			result.queryObjects++
 			result.schemas[parameter.In] = append(result.schemas[parameter.In], compiledNamedParameter{
-				parameter: parameter, schema: schema, queryObject: compiled.queryObjectMemberMatcher(),
+				parameter: parameter, schema: schema, array: array, queryObject: compiled.queryObjectMemberMatcher(),
 				compiledParameterSchema: compiled,
 			})
 			continue
 		}
-		array := slices.Contains(schema.Type, helpers.Array) || slices.Contains(compiled.kinds, helpers.Array)
 		if object || !supportsNamedStyle(parameter, array) {
 			continue
 		}
 		// The pin has no null case for query, header or cookie parameters.
-		// Exposing just that type retains its presence and wire checks and
-		// bypasses its per-type schema checks and untyped header fallback.
+		// Exposing just that type bypasses its per-type schema checks and
+		// untyped header fallback while retaining query and cookie wire checks.
 		wire := *parameter
 		wireSchema := *schema
 		wireSchema.Type = []string{"null"}
 		wire.Schema = base.CreateSchemaProxy(&wireSchema)
+		if parameter.In == helpers.Header {
+			// The native required check treats a single empty field as missing.
+			wire.Required = nil
+		}
 		if parameter.In == helpers.Query {
 			exactQueryNames = append(exactQueryNames, parameter.Name)
 			if parameter.Explode == nil && parameter.IsDefaultFormEncoding() {
@@ -205,8 +209,28 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 			if !parameter.AllowReserved && rawQuery == nil {
 				rawQuery = helpers.ExtractRawQueryValues(request.URL.RawQuery)
 			}
+			var failures []error
+			if values := queryValues[parameter.Name]; len(values) > 0 {
+				if parameter.AllowReserved || !slices.ContainsFunc(rawQuery[parameter.Name], hasRawQueryReservedCharacter) {
+					var items []string
+					if entry.array {
+						items = values // exploded form arrays use one occurrence per item
+					}
+					var valid bool
+					valid, failures = entry.checkSchema(ctx, values, items)
+					if valid {
+						continue
+					}
+				}
+				// A mixed schema's exact key belongs to the object alternative
+				// only if the schema identifies it as an object property.
+				if entry.namedFormAlternative && !entry.queryObject(parameter.Name) {
+					violations = append(violations, v.namedParameterSchemaViolation(entry, failures))
+					continue
+				}
+			}
 			if !params.acceptsExplodedQueryObject(ctx, entry, queryValues, rawQuery) {
-				violations = append(violations, v.parameterViolation(parameter, entry.schema))
+				violations = append(violations, v.namedParameterSchemaViolation(entry, failures))
 			}
 			continue
 		}
@@ -221,10 +245,10 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 				items = queryArrayItems(parameter, values, rawQuery[parameter.Name])
 			}
 		case helpers.Header:
-			// The pin combines repeated header field lines and treats an
-			// empty combined value as absent.
-			lines := request.Header.Values(parameter.Name)
-			if value := strings.Join(lines, ","); value != "" || entry.validateContent != nil && len(lines) > 0 {
+			// Repeated field lines form one comma-separated value. An empty
+			// line still represents a present header field.
+			if lines := request.Header.Values(parameter.Name); len(lines) > 0 {
+				value := strings.Join(lines, ",")
 				values = []string{value}
 				if entry.array {
 					items = strings.Split(value, ",")
@@ -251,24 +275,25 @@ func (v *requestValidator) appendNamedParameterViolations(violations []validatio
 				}
 			}
 		}
-		var invalid bool
 		switch {
 		case len(values) == 0:
-			// Native validation still checks presence for schema-based names.
-			invalid = entry.validateContent != nil && parameter.Required != nil && *parameter.Required
+			// Native validation checks presence for schema-based query and cookie parameters.
+			if (entry.validateContent != nil || location == helpers.Header) && parameter.Required != nil && *parameter.Required {
+				violations = append(violations, v.parameterViolation(parameter, entry.schema))
+			}
 		case entry.validateContent != nil:
 			for _, raw := range values {
 				value, err := entry.validateContent(raw)
-				if err != nil {
-					violations = append(violations, v.contentParameterViolation(parameter, entry.schema, value, err))
+				before := len(violations)
+				violations = v.appendContentParameterViolations(violations, parameter, entry.schema, value, err)
+				if len(violations) > before {
 					break
 				}
 			}
 		default:
-			invalid = !entry.accepts(ctx, values, items)
-		}
-		if invalid {
-			violations = append(violations, v.parameterViolation(parameter, entry.schema))
+			if valid, failures := entry.checkSchema(ctx, values, items); !valid {
+				violations = append(violations, v.namedParameterSchemaViolation(entry, failures))
+			}
 		}
 	}
 	return violations
@@ -302,24 +327,50 @@ func queryArrayItems(parameter *v3.Parameter, values, raw []string) []string {
 	return items
 }
 
-func (p compiledNamedParameter) accepts(ctx context.Context, values, items []string) bool {
+func (p compiledNamedParameter) checkSchema(ctx context.Context, values, items []string) (bool, []error) {
+	if p.validate == nil {
+		return false, nil
+	}
 	if items != nil {
 		tokens := make([]pathCollectionToken, len(items))
 		for i, item := range items {
 			tokens[i].value = item
 		}
 		if p.acceptsCollection(ctx, helpers.Array, tokens) {
-			return true
+			return true, nil
 		}
 	}
-	return !slices.ContainsFunc(values, func(value string) bool {
-		for _, kind := range p.kinds {
-			if candidate, decoded := pathScalar(value, kind); decoded && p.valid(candidate.value) {
-				return false
-			}
+	for _, value := range values {
+		if valid, failures := p.checkScalar(value); !valid {
+			return false, failures
 		}
-		return true
-	})
+	}
+	return true, nil
+}
+
+func (p compiledNamedParameter) checkScalar(value string) (bool, []error) {
+	var failures []error
+	for _, kind := range p.kinds {
+		if candidate, decoded := pathScalar(value, kind); decoded {
+			err := p.validate(candidate.value)
+			if err == nil {
+				return true, nil
+			}
+			failures = append(failures, err)
+		}
+	}
+	return false, failures
+}
+
+func (v *requestValidator) namedParameterSchemaViolation(entry compiledNamedParameter, failures []error) validation.Violation {
+	item := v.parameterViolation(entry.parameter, entry.schema)
+	for _, failure := range failures {
+		if node := v.locations.parameterSchemaFailure(entry.schema, requestBodyInstance{}, failure, true); node != nil {
+			v.locations.set(&item, node)
+			break
+		}
+	}
+	return item
 }
 
 func (v *requestValidator) parameterViolation(parameter *v3.Parameter, schema *base.Schema) validation.Violation {
