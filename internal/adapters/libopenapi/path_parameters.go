@@ -25,10 +25,32 @@ import (
 type compiledPathParameter struct {
 	schema        *base.Schema
 	decodeContent func(string) (any, bool)
-	valid         func(any) bool
-	kinds         []string
-	collection    *jsonschema.Schema
-	literals      []any
+	compiledParameterSchema
+}
+
+type compiledParameterSchema struct {
+	valid      func(any) bool
+	kinds      []string
+	collection *jsonschema.Schema
+	literals   []any
+}
+
+func compileParameterSchema(schema *base.Schema, opts *options.ValidationOptions, version float32) compiledParameterSchema {
+	compiled, err := schema_validation.CompileSchemaForValidation(
+		schema, schema_validation.SchemaValidationPurposeGeneric, opts, version)
+	if err != nil || compiled == nil || compiled.CompiledSchema == nil {
+		return compiledParameterSchema{}
+	}
+	comp := compiled.CompiledSchema
+	result := compiledParameterSchema{
+		valid: func(value any) bool { return comp.Validate(value) == nil },
+		kinds: pathParameterKinds(comp),
+	}
+	if slices.Contains(result.kinds, helpers.Array) || slices.Contains(result.kinds, helpers.Object) {
+		result.collection = comp
+		result.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
+	}
+	return result
 }
 
 // The pin validates parts of a path parameter in isolation. Compile the whole
@@ -59,21 +81,11 @@ func compilePathParameters(paths *v3.Paths, version float32) map[*v3.Parameter]c
 				entry.decodeContent = pathContentDecoder(decoders, media.Key(), media.Value())
 				if media.Value().Schema == nil {
 					entry.valid = func(any) bool { return true }
+					result[p] = entry
+					continue
 				}
 			}
-			compiled, err := schema_validation.CompileSchemaForValidation(
-				entry.schema, schema_validation.SchemaValidationPurposeGeneric, opts, version)
-			if err == nil && compiled != nil && compiled.CompiledSchema != nil {
-				comp := compiled.CompiledSchema
-				entry.valid = func(value any) bool { return comp.Validate(value) == nil }
-				if entry.decodeContent == nil {
-					entry.kinds = pathParameterKinds(comp)
-					if slices.Contains(entry.kinds, helpers.Array) || slices.Contains(entry.kinds, helpers.Object) {
-						entry.collection = comp
-						entry.literals = requiredPathLiterals(comp, make(map[*jsonschema.Schema]bool))
-					}
-				}
-			}
+			entry.compiledParameterSchema = compileParameterSchema(entry.schema, opts, version)
 			result[p] = entry
 		}
 	}
@@ -121,13 +133,7 @@ func (v *requestValidator) validatePathParameters(ctx context.Context, match con
 		if ctx.Err() != nil {
 			return nil
 		}
-		item := newViolation(validation.ParameterViolation, "The request parameter does not satisfy the Contract.")
-		item.ParameterName, item.ParameterLocation = parameter.Name, helpers.Path
-		v.locations.set(&item, parameter.GoLow().GetRootNode())
-		if node := schemaNode(entry.schema); v.locations.origins[node] != item.SpecFile {
-			v.locations.set(&item, node)
-		}
-		findings = append(findings, item)
+		findings = append(findings, v.parameterViolation(parameter, entry.schema))
 	}
 	return findings
 }
@@ -336,7 +342,10 @@ func (p compiledPathParameter) acceptsStyle(ctx context.Context, parameter *v3.P
 	}
 }
 
-func (p compiledPathParameter) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken) bool {
+func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind string, tokens []pathCollectionToken) bool {
+	if p.collection == nil {
+		return false
+	}
 	values := make([]any, len(tokens))
 	valid := func() bool { return p.valid(values) }
 	if kind == helpers.Object {
