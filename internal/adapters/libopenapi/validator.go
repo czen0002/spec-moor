@@ -68,8 +68,8 @@ type requestValidator struct {
 }
 
 type validationPath struct {
-	item  *v3.PathItem
-	query queryParameterValidation
+	item    *v3.PathItem
+	scalars scalarParameterValidation
 }
 
 // The pinned validator appends Operation parameters to PathItem parameters.
@@ -94,11 +94,11 @@ func compileValidationPaths(paths *v3.Paths, version float32) map[string]validat
 			}
 			// The validator may append during concurrent requests.
 			view.Parameters = slices.Clip(inherited)
-			query := compileQueryParameters(slices.Concat(inherited, op.Parameters), opts, version)
-			if query.pathItem == nil {
-				query.pathItem = &view
+			scalars := compileScalarParameters(slices.Concat(inherited, op.Parameters), opts, version)
+			if scalars.pathItem == nil {
+				scalars.pathItem = &view
 			}
-			selected[strings.ToUpper(method)+" "+path] = validationPath{item: &view, query: query}
+			selected[strings.ToUpper(method)+" "+path] = validationPath{item: &view, scalars: scalars}
 		}
 	}
 	return selected
@@ -114,14 +114,14 @@ func (v *requestValidator) ValidateRequest(match contract.RequestMatch, request 
 		return nil
 	}
 	parameters := v.validator.GetParameterValidator()
-	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, pathItem, path)
-	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, pathItem, path)
-	_, query := parameters.ValidateQueryParamsWithPathItem(request, selected.query.pathItem, path)
+	_, cookies := parameters.ValidateCookieParamsWithPathItem(request, selected.scalars.pathItem, path)
+	_, headers := parameters.ValidateHeaderParamsWithPathItem(request, selected.scalars.pathItem, path)
+	_, query := parameters.ValidateQueryParamsWithPathItem(request, selected.scalars.pathItem, path)
 	// The pin can report object header and cookie errors as query errors.
 	violations = v.appendParameterViolations(violations, params, helpers.Cookie, cookies)
 	violations = v.appendParameterViolations(violations, params, helpers.Header, headers)
 	violations = v.appendParameterViolations(violations, params, helpers.Query, query)
-	violations = v.appendQuerySchemaViolations(violations, request, selected.query)
+	violations = v.appendScalarParameterViolations(violations, request, selected.scalars)
 	return append(violations, v.validateBody(request, pathItem, path)...)
 }
 

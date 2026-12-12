@@ -2,8 +2,10 @@ package application_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -90,6 +92,80 @@ components:
 			encoded, err := json.Marshal(result.Problem)
 			if err != nil || strings.Contains(string(encoded), "private-green") {
 				t.Errorf("unsafe Problem Details: %s (%v)", encoded, err)
+			}
+		})
+	}
+}
+
+func TestInboundNamedScalarParameterSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		version, location, name, schema, valid, invalid string
+	}{
+		{"3.0.3", "query", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.0.3", "header", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.0.3", "cookie", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.1.0", "query", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.1.0", "header", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.1.0", "cookie", "boolean enum", "{type: boolean, enum: [true]}", "true", "false"},
+		{"3.1.0", "query", "untyped const", "{const: allowed}", "allowed", "private-value"},
+		{"3.1.0", "header", "composed alternatives", "{anyOf: [{type: integer, minimum: 4}, {type: string, enum: [allowed]}]}", "42", "private-value"},
+		{"3.1.0", "cookie", "composed alternatives", "{anyOf: [{type: integer, minimum: 4}, {type: string, enum: [allowed]}]}", "42", "private-value"},
+	} {
+		t.Run(tc.version+"/"+tc.location+"/"+tc.name, func(t *testing.T) {
+			service := inboundService(t, "", fmt.Sprintf(`openapi: %s
+info: {title: Parameters, version: '1'}
+paths:
+  /feature:
+    get:
+      parameters:
+        - name: enabled
+          in: %s
+          required: true
+          schema: %s
+      responses: {'200': {description: OK}}
+`, tc.version, tc.location, tc.schema))
+			for _, check := range []struct {
+				name, value string
+				wantError   bool
+			}{
+				{"valid", tc.valid, false},
+				{"invalid", tc.invalid, true},
+				{"missing required", "", true},
+			} {
+				t.Run(check.name, func(t *testing.T) {
+					t.Parallel()
+					request := httptest.NewRequest(http.MethodGet, "/feature", nil)
+					if check.value != "" {
+						switch tc.location {
+						case "query":
+							request.URL.RawQuery = "enabled=" + url.QueryEscape(check.value)
+						case "header":
+							request.Header.Set("enabled", check.value)
+						case "cookie":
+							request.AddCookie(&http.Cookie{Name: "enabled", Value: check.value})
+						}
+					}
+					result := service.ValidateRequest(request, "")
+					if !check.wantError {
+						if result.Problem != nil || len(result.Violations) != 0 {
+							t.Fatalf("valid parameter rejected: %+v", result.Violations)
+						}
+						return
+					}
+					if result.Problem == nil || result.Problem.Status != http.StatusBadRequest || len(result.Violations) != 1 {
+						t.Fatalf("expected one parameter Contract Violation, got %+v", result)
+					}
+					finding := result.Violations[0]
+					if finding.Kind != validation.ParameterViolation || finding.ParameterName != "enabled" ||
+						finding.ParameterLocation != tc.location || finding.Pointer != nil || finding.SpecFile != "contract.yaml" ||
+						finding.SpecLine < 1 || finding.SpecColumn < 1 {
+						t.Errorf("unexpected parameter diagnostic: %+v", finding)
+					}
+					report, err := json.Marshal(result.Problem)
+					if err != nil || strings.Contains(string(report), "private-value") {
+						t.Errorf("unsafe Problem Details: %s (%v)", report, err)
+					}
+				})
 			}
 		})
 	}
