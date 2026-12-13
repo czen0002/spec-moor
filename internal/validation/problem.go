@@ -82,3 +82,15 @@ func newProblem(status int, slug, detail string, op *contract.Operation, violati
 	}
 	return problem
 }
+
+// GenerationFailureProblem reports that no generated response satisfied the Contract.
+func GenerationFailureProblem(op *contract.Operation, violations []Violation) *Problem {
+	return newProblem(http.StatusInternalServerError, "response-generation-failed",
+		"A response satisfying the Operation's Contract could not be generated.", op, violations)
+}
+
+// UnsupportedResponseMediaProblem reports a representation unavailable for synthesis.
+func UnsupportedResponseMediaProblem(op *contract.Operation) *Problem {
+	return newProblem(http.StatusNotImplemented, "unsupported-response-media-type",
+		"The selected response media type is unsupported for synthesis.", op, nil)
+}

@@ -2,8 +2,11 @@ package libopenapi
 
 import (
 	"maps"
+	"math/big"
+	"net/url"
 	"slices"
 
+	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/jsonschema/v6"
 	options "github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/schema_validation"
@@ -31,6 +34,7 @@ func compileResponseSchema(model *base.Schema, opts *options.ValidationOptions, 
 		return nil
 	}
 	schema := compiled.CompiledSchema
+	restoreExactResponseBounds(schema, compiled.ResourceNodes)
 	allowOmittedWriteOnly(schema)
 	return schema
 }
@@ -41,14 +45,8 @@ func compileResponseSchema(model *base.Schema, opts *options.ValidationOptions, 
 // before updating the response's private compiled graph so shared references
 // retain their own requirements.
 func allowOmittedWriteOnly(root *jsonschema.Schema) {
-	seen := make(map[*jsonschema.Schema]bool)
 	replacements := make(map[*jsonschema.Schema]*jsonschema.Schema)
-	var visit func(*jsonschema.Schema)
-	visit = func(schema *jsonschema.Schema) {
-		if schema == nil || seen[schema] {
-			return
-		}
-		seen[schema] = true
+	walkResponseSchemas(root, func(schema *jsonschema.Schema) {
 		writeOnly := make(map[string]bool)
 		alternatives := make(map[string][]*jsonschema.Schema)
 		branchOmissions := func(branch, condition *jsonschema.Schema) {
@@ -80,6 +78,61 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 				replacements[schema] = replacement
 			}
 		}
+	})
+	for original, replacement := range replacements {
+		*original = *replacement
+	}
+}
+
+// The vendor compiler decodes YAML decimals through float64 before compiling
+// them as rationals. Restore the authored values on the private response graph.
+func restoreExactResponseBounds(root *jsonschema.Schema, resources map[string]*yaml.Node) {
+	walkResponseSchemas(root, func(schema *jsonschema.Schema) {
+		if schema.Minimum == nil && schema.Maximum == nil && schema.ExclusiveMinimum == nil &&
+			schema.ExclusiveMaximum == nil && schema.MultipleOf == nil {
+			return
+		}
+		location, err := url.Parse(schema.Location)
+		if err != nil {
+			return
+		}
+		path := pointerSegments(location.Fragment)
+		location.Fragment, location.RawFragment = "", ""
+		resource := resources[location.String()]
+		if resource == nil {
+			resource = resources[""]
+		}
+		node := followNode(resource, path)
+		if node == nil {
+			return
+		}
+		restore := func(value **big.Rat, keyword string) {
+			if *value != nil {
+				if exact := authoredNumber(followNode(node, []string{keyword})); exact != nil {
+					*value = exact
+				}
+			}
+		}
+		restore(&schema.Minimum, "minimum")
+		restore(&schema.Maximum, "maximum")
+		restore(&schema.MultipleOf, "multipleOf")
+		// A 3.0 boolean exclusive bound uses the value of minimum or maximum.
+		restore(&schema.ExclusiveMinimum, "minimum")
+		restore(&schema.ExclusiveMaximum, "maximum")
+		restore(&schema.ExclusiveMinimum, "exclusiveMinimum")
+		restore(&schema.ExclusiveMaximum, "exclusiveMaximum")
+	})
+}
+
+func walkResponseSchemas(root *jsonschema.Schema, handle func(*jsonschema.Schema)) {
+	seen := make(map[*jsonschema.Schema]bool)
+	var visit func(*jsonschema.Schema)
+	visit = func(schema *jsonschema.Schema) {
+		if schema == nil || seen[schema] {
+			return
+		}
+		seen[schema] = true
+		handle(schema)
 		for _, child := range []*jsonschema.Schema{
 			schema.Ref, schema.Not, schema.If, schema.Then, schema.Else, schema.PropertyNames,
 			schema.Contains, schema.Items2020, schema.UnevaluatedProperties, schema.UnevaluatedItems,
@@ -118,9 +171,6 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 		}
 	}
 	visit(root)
-	for original, replacement := range replacements {
-		*original = *replacement
-	}
 }
 
 func responseWriteOnlyNames(schema *jsonschema.Schema, visit func(string)) {

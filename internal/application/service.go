@@ -9,6 +9,7 @@ import (
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/generator"
 	"github.com/czen/specmoor/internal/rules"
 	"github.com/czen/specmoor/internal/validation"
 )
@@ -20,6 +21,7 @@ type Service struct {
 	OperationModes map[string]config.ValidationMode
 	Warnings       []string
 	validator      validation.Validator
+	generator      generator.Generator
 	ruleEngine     *rules.Engine
 	release        func()
 }
@@ -38,6 +40,7 @@ func LoadService(startDir, configDir string) (*Service, error) {
 		Contract:       c,
 		OperationModes: make(map[string]config.ValidationMode),
 		validator:      validator,
+		generator:      generator.New(cfg.Generation, validator, validator),
 		release:        release,
 	}
 	aliases := make(map[string]string)

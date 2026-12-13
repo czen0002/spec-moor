@@ -1,0 +1,336 @@
+package libopenapi_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/czen/specmoor/internal/adapters/libopenapi"
+	"github.com/czen/specmoor/internal/config"
+	"github.com/czen/specmoor/internal/generator"
+)
+
+func TestCompiledRendererProducesWireRepresentations(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/vnd.sample+json:
+              schema: {type: string, enum: [sample]}
+            text/plain:
+              schema: {type: integer, enum: [7]}
+              examples:
+                zero: {value: 0}
+                false: {value: false}
+            application/json: {}
+            application/xml:
+              schema: {type: object}
+              examples:
+                xml: {value: '<sample/>'}
+`)
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("sample")
+	for _, tc := range []struct{ media, payload string }{
+		{"application/vnd.sample+json", `"sample"`}, {"text/plain", "7"}, {"application/json", "null"}, {"application/xml", ""},
+	} {
+		t.Run(tc.media, func(t *testing.T) {
+			target := generator.Target{Operation: &op, Status: 200, MediaType: tc.media}
+			body, err := adapter.Render(target, 42)
+			if tc.media == "application/xml" {
+				if !errors.Is(err, generator.ErrUnsupportedMedia) || string(adapter.Examples(target).Named["xml"]) != "<sample/>" {
+					t.Fatalf("unsupported synthesis error = %v or usable example missing", err)
+				}
+			} else if err != nil || string(body) != tc.payload {
+				t.Fatalf("body = %q, error = %v", body, err)
+			}
+			if tc.media == "text/plain" {
+				examples := adapter.Examples(target)
+				if string(examples.Named["zero"]) != "0" || string(examples.Named["false"]) != "false" {
+					t.Fatalf("plain scalar examples = %q", examples.Named)
+				}
+			}
+		})
+	}
+}
+
+func TestCompiledRendererProjectsNestedResponseFields(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, info]
+                properties:
+                  items:
+                    type: array
+                    minItems: 1
+                    items:
+                      type: object
+                      required: [id, secret]
+                      properties:
+                        id: {type: integer, enum: [8], example: 99}
+                        secret: {type: string, writeOnly: true}
+                  info:
+                    type: object
+                    properties:
+                      optional: {type: string}
+`)
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("sample")
+	target := generator.Target{Operation: &op, Status: 200, MediaType: "application/json"}
+	body, err := adapter.Render(target, 42)
+	if err != nil || string(body) != `{"info":{},"items":[{"id":8}]}` {
+		t.Fatalf("body = %s, error = %v", body, err)
+	}
+	findings, err := adapter.ValidateResponse(&op, 200, http.Header{"Content-Type": {"application/json"}}, body)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("Contract Violations = %+v, error = %v", findings, err)
+	}
+}
+
+func TestCompiledRendererRepairsExactNumericRegions(t *testing.T) {
+	cases := []struct {
+		name, schema, want string
+	}{
+		{"integer singleton", "{type: integer, minimum: 9007199254740993, maximum: 9007199254740993}", "9007199254740993"},
+		{"decimal singleton", "{type: number, minimum: 0.123456789012345678, maximum: 0.123456789012345678}", "0.123456789012345678"},
+		{"inclusive", "{type: number, minimum: 0.25, maximum: 0.3, multipleOf: 0.1}", "0.3"},
+		{"exclusive", "{type: number, exclusiveMinimum: 0.01, exclusiveMaximum: 0.02}", "0.015"},
+		{"lower only", "{type: integer, exclusiveMinimum: 150, multipleOf: 8}", "152"},
+		{"upper only", "{type: integer, exclusiveMaximum: -11, multipleOf: 4}", "-12"},
+		{"integer multiple of decimal", "{type: integer, minimum: 11, maximum: 12, multipleOf: 0.3}", "12"},
+		{"overlap", "{allOf: [{type: number, minimum: 0.11, multipleOf: 0.06}, {maximum: 0.15, multipleOf: 0.04}]}", "0.12"},
+		{"missing integer", "{type: integer, exclusiveMinimum: 1, exclusiveMaximum: 2}", ""},
+		{"missing multiple", "{type: number, exclusiveMinimum: 0.1, exclusiveMaximum: 0.2, multipleOf: 0.1}", ""},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			generateFallbackResponse(t, "3.1.0", test.schema, test.want)
+		})
+	}
+	t.Run("OpenAPI 3.0 exclusive bounds", func(t *testing.T) {
+		generateFallbackResponse(t, "3.0.3", "{type: integer, minimum: 1, exclusiveMinimum: true, maximum: 3, exclusiveMaximum: true}", "2")
+	})
+}
+
+func generateFallbackResponse(t *testing.T, version, schema, want string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", "openapi: "+version+`
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema: `+schema+"\n")
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("sample")
+	g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
+	result := g.Respond(&op, nil, config.Disabled, generator.Preference{})
+	if want == "" {
+		if result.Problem == nil || result.Problem.Type != "https://specmoor.dev/problems/response-generation-failed" || len(result.Body) != 0 {
+			t.Fatalf("empty region response = %+v", result)
+		}
+		return
+	}
+	if result.Err != nil || result.Problem != nil || string(result.Body) != want {
+		t.Fatalf("response = %+v, body = %s, want %s", result, result.Body, want)
+	}
+}
+
+func TestCompiledRendererCombinesRequiredPropertiesAcrossAllOf(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{allOf: [{required: [count]},
+                {type: object, properties: {count: {type: integer, enum: [7]}, optional: {type: boolean}}}]}`, `{"count":7}`)
+}
+
+func TestCompiledRendererEnrichesOnlyEligibleSemanticProperties(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email, firstName, lastName, phoneNumber, uuid, postcode, Email]
+                properties:
+                  email: {type: string, format: email}
+                  firstName: {type: string, pattern: '^X{5}$'}
+                  lastName: {type: string, format: date-time}
+                  phoneNumber: {type: string, enum: ['555-555-5555']}
+                  uuid: {type: string, format: uuid}
+                  postcode: {type: string, maxLength: 2}
+                  Email: {type: string, format: email}
+`)
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("GET /sample")
+	g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
+	result := g.Respond(&op, nil, config.Strict, generator.Preference{})
+	if result.Err != nil || result.Problem != nil || result.Status != 200 {
+		t.Fatalf("result = %+v", result)
+	}
+	var object map[string]string
+	if err := json.Unmarshal(result.Body, &object); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasSuffix(object["email"], ".com") && len(strings.Split(object["email"], "@")[0]) == 3 {
+		t.Fatalf("email retains its un-enriched three-letter local part: %s", result.Body)
+	}
+	if !strings.HasSuffix(object["Email"], ".com") || len(strings.Split(object["Email"], "@")[0]) != 3 ||
+		object["firstName"] != "XXXXX" || object["lastName"] != "2025-01-01T12:00:00Z" ||
+		object["phoneNumber"] != "555-555-5555" || len(object["postcode"]) != 2 {
+		t.Fatalf("constrained or case-sensitive properties = %s", result.Body)
+	}
+}
+
+func TestCompiledRendererReportsUnsupportedDependencyWithoutPanicking(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: object, required: [id], properties: {id: {type: integer, enum: [7]}},
+                dependentSchemas: {id: {type: object, required: [title], properties: {title: {type: string, enum: [ok]}}}}}`, "")
+}
+
+func TestCompiledRendererRepairsOnlyDiscriminatedAlternatives(t *testing.T) {
+	for _, test := range []struct {
+		name, composition, discriminator, tag string
+	}{
+		{"explicit oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: '#/components/schemas/Cat'}}", "cat"},
+		{"implicit anyOf", "anyOf", "discriminator: {propertyName: kind}", "Cat"},
+		{"untagged oneOf", "oneOf", "", "cat"},
+		{"untagged anyOf", "anyOf", "", "cat"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "contract.yaml", fmt.Sprintf(`openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                %s:
+                  - $ref: '#/components/schemas/Cat'
+                  - type: string
+                %s
+components:
+  schemas:
+    Cat:
+      type: object
+      required: [kind, count, secret]
+      properties:
+        kind: {type: string, enum: [%s]}
+        count: {type: integer, minimum: 111, maximum: 112, exclusiveMinimum: 111}
+        secret: {type: string, writeOnly: true}
+`, test.composition, test.discriminator, test.tag))
+			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			op, _ := c.ResolveOperation("sample")
+			g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
+			result := g.Respond(&op, nil, config.Strict, generator.Preference{})
+			if test.discriminator == "" {
+				if result.Problem == nil || result.Problem.Type != "https://specmoor.dev/problems/response-generation-failed" {
+					t.Fatalf("untagged alternative = %+v, body %s", result, result.Body)
+				}
+			} else if result.Problem != nil || result.Err != nil || string(result.Body) != fmt.Sprintf(`{"count":112,"kind":%q}`, test.tag) {
+				t.Fatalf("discriminated alternative = %+v, body %s", result, result.Body)
+			}
+		})
+	}
+}
+
+func TestCompiledRendererUsesRequiredFieldsFromEachSharedSchemaContext(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [left, right]
+                properties:
+                  left:
+                    allOf:
+                      - required: [a]
+                      - $ref: '#/components/schemas/Shared'
+                  right:
+                    allOf:
+                      - required: [b]
+                      - $ref: '#/components/schemas/Shared'
+components:
+  schemas:
+    Shared:
+      type: object
+      properties:
+        a: {type: integer, enum: [3]}
+        b: {type: integer, enum: [4]}
+`)
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("GET /sample")
+	g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
+	result := g.Respond(&op, nil, config.Strict, generator.Preference{})
+	if result.Err != nil || result.Problem != nil || string(result.Body) != `{"left":{"a":3},"right":{"b":4}}` {
+		t.Fatalf("distinct shared schema contexts = %+v, body %s", result, result.Body)
+	}
+}

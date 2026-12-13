@@ -1,0 +1,134 @@
+package generator
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/czen/specmoor/internal/config"
+	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/validation"
+)
+
+// ErrUnsupportedMedia identifies a representation the renderer cannot synthesize.
+var ErrUnsupportedMedia = errors.New("unsupported response media type for synthesis")
+
+// Preference contains the supported values parsed from the request's Prefer header.
+type Preference struct {
+	Code    int
+	Example string
+}
+
+type Source string
+
+const (
+	ExampleResponse   Source = "example"
+	GeneratedResponse Source = "generated"
+)
+
+type Result struct {
+	Source            Source
+	Status            int
+	Headers           http.Header
+	Body              []byte
+	AppliedPreference Preference
+	OutboundMode      config.ValidationMode
+	Violations        []validation.Violation
+	Problem           *validation.Problem
+	Err               error
+}
+
+type Generator struct {
+	content   responseContent
+	validator validation.ResponseValidator
+	config    config.Generation
+}
+
+func New(settings config.Generation, content responseContent, validator validation.ResponseValidator) Generator {
+	if settings.Seed == 0 {
+		settings.Seed = processSeed
+	}
+	return Generator{content: content, validator: validator, config: settings}
+}
+
+// Seed returns the effective base seed for this Snapshot.
+func (g Generator) Seed() int64 { return g.config.Seed }
+
+// Respond selects and validates the fallback for an Operation with no matching Rule.
+// The mode controls Accept and outbound enforcement for examples.
+func (g Generator) Respond(op *contract.Operation, accept []string, mode config.ValidationMode, preferred Preference) Result {
+	var result Result
+	selection, ok := op.SelectResponse(0, preferred.Code)
+	if !ok {
+		return result.reject(validation.GenerationFailureProblem(op, nil))
+	}
+	representation := validation.NegotiateResponse(op, selection, accept, mode, nil)
+	result.Violations = representation.Violations
+	result.Err = representation.Err
+	if result.Err != nil {
+		return result
+	}
+	if representation.Problem != nil {
+		return result.reject(representation.Problem)
+	}
+	target := Target{Operation: op, Status: selection.Status, MediaType: representation.MediaType}
+	headers := make(http.Header)
+	if target.MediaType != "" {
+		headers.Set("Content-Type", target.MediaType)
+	}
+	var applied Preference
+	if preferred.Code == selection.Status && selection.Declaration.Key != "default" {
+		applied.Code = preferred.Code
+	}
+	if target.MediaType != "" && !g.config.IgnoreExamples {
+		body, name := g.content.Examples(target).selectBody(preferred.Example)
+		if body != nil {
+			applied.Example = name
+			return g.example(result, target, headers, body, mode, applied)
+		}
+	}
+	return g.generate(result, target, headers, applied)
+}
+
+func (g Generator) example(result Result, target Target, headers http.Header, body []byte, mode config.ValidationMode, applied Preference) Result {
+	outbound := validation.Outbound(g.validator, target.Operation, target.Status, headers, body, mode)
+	result.Source, result.OutboundMode, result.Err = ExampleResponse, outbound.Mode, outbound.Err
+	result.Violations = append(result.Violations, outbound.Violations...)
+	switch {
+	case outbound.Err != nil:
+	case outbound.Problem != nil:
+		result.Status, result.Problem, result.Headers = outbound.Problem.Status, outbound.Problem, outbound.ProblemHeaders
+	default:
+		result.Status, result.Headers, result.Body, result.AppliedPreference = target.Status, headers, body, applied
+	}
+	return result
+}
+
+func (g Generator) generate(result Result, target Target, headers http.Header, applied Preference) Result {
+	result.Source, result.OutboundMode = GeneratedResponse, config.Strict
+	var finalViolations []validation.Violation
+	for attempt := 0; attempt <= g.config.MaxRetries; attempt++ {
+		var candidate []byte
+		if target.MediaType != "" {
+			candidate, result.Err = g.content.Render(target, attemptSeed(g.config.Seed, target, attempt))
+			if errors.Is(result.Err, ErrUnsupportedMedia) {
+				return result.reject(validation.UnsupportedResponseMediaProblem(target.Operation))
+			}
+			if result.Err != nil {
+				continue
+			}
+		}
+		finalViolations, result.Err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
+		if result.Err == nil && len(finalViolations) == 0 {
+			result.Status, result.Headers, result.Body, result.AppliedPreference = target.Status, headers, candidate, applied
+			return result
+		}
+	}
+	result.Violations = append(result.Violations, finalViolations...)
+	return result.reject(validation.GenerationFailureProblem(target.Operation, finalViolations))
+}
+
+func (r Result) reject(problem *validation.Problem) Result {
+	r.Status, r.Problem, r.Err = problem.Status, problem, nil
+	r.Headers = http.Header{"Content-Type": {validation.ProblemMediaType}}
+	return r
+}

@@ -10,17 +10,27 @@ import (
 	"sync"
 
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/generator"
 	"github.com/czen/specmoor/internal/validation"
+	"github.com/pb33f/jsonschema/v6"
 	parser "github.com/pb33f/libopenapi"
 	validator "github.com/pb33f/libopenapi-validator"
 	options "github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/content"
 	"github.com/pb33f/libopenapi-validator/helpers"
+	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
+// CompiledContract exposes validation and rendering without the private parser state.
+type CompiledContract interface {
+	validation.Validator
+	generator.SchemaRenderer
+	generator.ResponseExamples
+}
+
 // Compile loads a Contract and retains its private validator and parser state.
-func (l Loader) Compile(path string) (*contract.Contract, validation.Validator, func(), error) {
+func (l Loader) Compile(path string) (*contract.Contract, CompiledContract, func(), error) {
 	var adapter *requestValidator
 	var release func()
 	c, err := l.load(path, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
@@ -49,6 +59,8 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.Validator, 
 			responseDecoders: content.NewRegistry(content.StandardDecoderRegistrations(), nil),
 			responseSchemas:  compileDirectionalSchemas(model.Paths, version, responseDirection),
 		}
+		adapter.renderSchemas = adapter.buildRenderSchemas()
+		adapter.renderFormats = adapter.responseFormats()
 		release = sync.OnceFunc(func() {
 			v.Release()
 			releaseDocument(doc)
@@ -67,6 +79,8 @@ type requestValidator struct {
 	responses        map[string]operationResponses
 	responseDecoders *content.Registry
 	responseSchemas  directionalSchemas
+	renderSchemas    map[*base.Schema]*base.Schema
+	renderFormats    map[string]*jsonschema.Format
 	validator        validator.Validator
 	paths            map[string]validationPath
 	locations        sourceLocations
