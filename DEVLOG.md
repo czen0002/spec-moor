@@ -1,5 +1,16 @@
 # Development log
 
+## 1.4.0 (2026-12-13)
+
+Completed Milestone 1 ticket 05, Serve a matched Rule response (`bd03796`).
+
+- Load versioned Rule files and reject duplicate IDs, invalid anchors, conflicting response sources and malformed expressions or templates.
+- Match path parameters, repeated query and header values, and JSON body predicates. Rank Rules by priority, normalized predicate count, filename and declaration order. Warn when Rules on the same Operation have equal priority and identical normalized predicates.
+- Confine Fixture reads to the Service's Fixture directory and pin the bytes once per file, including when Rules use different paths to the same file.
+- Render inline, Fixture, template and empty responses. Keep inbound validation and `Accept` policy independent of Rule overrides. Return safe `500 template-render-failed` Problem Details on template execution errors.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The zero-CGO Windows amd64 cross-build also passed.
+
 ## 1.3.0 (2026-12-13)
 
 Completed Milestone 1 ticket 04, Select and validate a response representation (`834a857`).
