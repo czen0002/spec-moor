@@ -20,8 +20,10 @@ type responseXMLElement struct {
 }
 
 type responseXMLProperty struct {
-	name   string
-	schema *base.Schema
+	name    string
+	schema  *base.Schema // The value schema, or the item schema for an array.
+	array   bool
+	wrapped bool
 }
 
 type responseXMLProperties struct {
@@ -51,8 +53,11 @@ func declaredResponseXMLProperties(schema *base.Schema) responseXMLProperties {
 		for name, proxy := range member.Properties.FromOldest() {
 			properties.add(name, proxy.Schema())
 		}
-		for _, branch := range member.AllOf {
-			collect(branch.Schema())
+		// Discover wire names before the decoded object can be tested against each branch.
+		for _, branches := range [][]*base.SchemaProxy{member.AllOf, member.OneOf, member.AnyOf} {
+			for _, branch := range branches {
+				collect(branch.Schema())
+			}
 		}
 	}
 	collect(schema)
@@ -64,20 +69,37 @@ func (properties responseXMLProperties) add(name string, property *base.Schema) 
 		return
 	}
 	properties.names[name] = true
-	wireName := xml.Name{Local: name}
+	wireName := responseXMLWireName(name, property)
 	target := properties.elements
-	if property.XML != nil {
-		if property.XML.Name != "" {
-			wireName.Local = property.XML.Name
+	if property.XML != nil && property.XML.Attribute {
+		target = properties.attributes
+	}
+	field := responseXMLProperty{name: name, schema: property}
+	if slices.Contains(property.Type, "array") {
+		field.array = true
+		field.wrapped = property.XML != nil && property.XML.Wrapped
+		field.schema = nil
+		if property.Items != nil && property.Items.IsA() {
+			field.schema = property.Items.A.Schema()
 		}
-		wireName.Space = property.XML.Namespace
-		if property.XML.Attribute {
-			target = properties.attributes
+		if !field.wrapped {
+			wireName = responseXMLWireName(name, field.schema)
 		}
 	}
 	if _, exists := target[wireName]; !exists {
-		target[wireName] = responseXMLProperty{name: name, schema: property}
+		target[wireName] = field
 	}
+}
+
+func responseXMLWireName(name string, schema *base.Schema) xml.Name {
+	wireName := xml.Name{Local: name}
+	if schema != nil && schema.XML != nil {
+		if schema.XML.Name != "" {
+			wireName.Local = schema.XML.Name
+		}
+		wireName.Space = schema.XML.Namespace
+	}
+	return wireName
 }
 
 // Project serialized element and attribute names onto their Contract properties.
@@ -97,12 +119,12 @@ func (element responseXMLElement) value(schema *base.Schema) any {
 			// declares a different name, namespace or XML node kind.
 			continue
 		}
-		property := field.schema
-		item := property
-		if property != nil && property.Items != nil && property.Items.IsA() && property.Items.A != nil {
-			item = property.Items.A.Schema()
+		var value any
+		if field.wrapped {
+			value = child.arrayValue(field.schema)
+		} else {
+			value = child.value(field.schema)
 		}
-		value := child.value(item)
 		switch previous, exists := object[name]; {
 		case exists:
 			if values, ok := previous.([]any); ok {
@@ -110,7 +132,7 @@ func (element responseXMLElement) value(schema *base.Schema) any {
 			} else {
 				object[name] = []any{previous, value}
 			}
-		case property != nil && slices.Contains(property.Type, "array"):
+		case field.array && !field.wrapped:
 			object[name] = []any{value}
 		default:
 			object[name] = value
@@ -126,6 +148,22 @@ func (element responseXMLElement) value(schema *base.Schema) any {
 		return object
 	}
 	return responseXMLScalar(text, schema)
+}
+
+func (element responseXMLElement) arrayValue(item *base.Schema) any {
+	if strings.TrimSpace(element.Text) != "" {
+		return element.value(nil)
+	}
+	name := responseXMLWireName(element.XMLName.Local, item)
+	values := make([]any, 0, len(element.Children))
+	for _, child := range element.Children {
+		if name.Local != child.XMLName.Local || name.Space != "" && name.Space != child.XMLName.Space {
+			// Keep an unexpected element visible to schema validation.
+			return element.value(nil)
+		}
+		values = append(values, child.value(item))
+	}
+	return values
 }
 
 func responseXMLScalar(value string, schema *base.Schema) any {

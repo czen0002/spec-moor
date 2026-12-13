@@ -155,6 +155,66 @@ paths:
                     required: [title]
                     properties:
                       title: {type: string, xml: {name: asset-title}}
+        '208':
+          description: XML asset with exactly one variant
+          content:
+            application/xml:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [variant]
+                    properties:
+                      variant: {type: string, enum: [a]}
+                      secret: {type: string, writeOnly: true, xml: {attribute: true}}
+                  - type: object
+                    required: [variant, secret]
+                    properties:
+                      variant: {type: string, enum: [b]}
+                      secret: {type: string, minLength: 2, xml: {attribute: true}}
+        '209':
+          description: XML asset with matching variants
+          content:
+            application/xml:
+              schema:
+                anyOf:
+                  - type: object
+                    required: [variant]
+                    properties:
+                      variant: {type: string, enum: [a]}
+                      secret: {type: string, writeOnly: true, xml: {attribute: true}}
+                  - type: object
+                    required: [variant, secret]
+                    properties:
+                      variant: {type: string, enum: [b]}
+                      secret: {type: string, minLength: 2, xml: {attribute: true}}
+        '210':
+          description: XML asset with wrapped lists
+          content:
+            application/xml:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    xml: {wrapped: true}
+                    items: {type: string, enum: [one, two], xml: {name: item}}
+                  numbers:
+                    type: array
+                    xml: {wrapped: true, name: counts}
+                    items: {type: integer, minimum: 10}
+        '211':
+          description: XML asset with an unwrapped list
+          content:
+            application/xml:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    xml: {name: ignored}
+                    items: {type: string, enum: [one, two], xml: {name: item, namespace: 'urn:specmoor:asset'}}
   /records:
     get:
       operationId: readRecord
@@ -865,6 +925,19 @@ func TestResponsePortValidatesDeclaredXMLNames(t *testing.T) {
 				{name: "aliased elements", status: 207, body: `<root xmlns:a="urn:specmoor:asset"><a:asset-metadata><asset-title>Title</asset-title></a:asset-metadata></root>`},
 				{name: "child with aliased property name", status: 207, body: `<root xmlns:a="urn:specmoor:asset"><a:metadata><asset-title>Title</asset-title></a:metadata></root>`, reason: "A required property is missing."},
 				{name: "aliased element in wrong namespace", status: 207, body: `<root xmlns:a="urn:wrong"><a:asset-metadata><asset-title>Title</asset-title></a:asset-metadata></root>`, reason: "A required property is missing."},
+				{name: "oneOf write-only attribute", status: 208, body: `<root secret="hidden"><variant>a</variant></root>`, reason: "The response contains a write-only property.", pointer: "/secret"},
+				{name: "oneOf ordinary attribute", status: 208, body: `<root secret="public"><variant>b</variant></root>`},
+				{name: "anyOf write-only attribute", status: 209, body: `<root secret="hidden"><variant>a</variant></root>`, reason: "The response contains a write-only property.", pointer: "/secret"},
+				{name: "anyOf ordinary attribute", status: 209, body: `<root secret="public"><variant>b</variant></root>`},
+				{name: "wrapped items", status: 210, body: `<root><items><item>one</item><item>two</item></items></root>`},
+				{name: "empty wrapper", status: 210, body: `<root><items/></root>`},
+				{name: "wrong wrapped item name", status: 210, body: `<root><items><other>one</other></items></root>`, reason: "The value has an invalid type.", pointer: "/items"},
+				{name: "wrong wrapped item value", status: 210, body: `<root><items><item>other</item></items></root>`, reason: "The value is outside the choices allowed by the Contract.", pointer: "/items/0"},
+				{name: "aliased wrapper with default item name", status: 210, body: `<root><items/><counts><counts>12</counts></counts></root>`},
+				{name: "one unwrapped item", status: 211, body: `<root xmlns:a="urn:specmoor:asset"><a:item>one</a:item></root>`},
+				{name: "multiple unwrapped items", status: 211, body: `<root xmlns:a="urn:specmoor:asset"><a:item>one</a:item><a:item>two</a:item></root>`},
+				{name: "ignored unwrapped collection name", status: 211, body: `<root><ignored>one</ignored></root>`, reason: "A required property is missing."},
+				{name: "wrong unwrapped item namespace", status: 211, body: `<root xmlns:a="urn:wrong"><a:item>one</a:item></root>`, reason: "A required property is missing."},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					findings, err := service.ValidateResponse(&op, tc.status, headers, []byte(tc.body))
