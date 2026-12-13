@@ -137,9 +137,24 @@ paths:
           content:
             application/xml:
               schema:
+                allOf:
+                  - type: object
+                    properties:
+                      secret: {type: string, writeOnly: true, xml: {attribute: true, namespace: 'urn:specmoor:asset'}}
+        '207':
+          description: XML asset with an aliased element
+          content:
+            application/xml:
+              schema:
                 type: object
+                required: [metadata]
                 properties:
-                  secret: {type: string, writeOnly: true, xml: {attribute: true}}
+                  metadata:
+                    type: object
+                    xml: {name: asset-metadata, namespace: 'urn:specmoor:asset'}
+                    required: [title]
+                    properties:
+                      title: {type: string, xml: {name: asset-title}}
   /records:
     get:
       operationId: readRecord
@@ -829,7 +844,7 @@ func TestResponsePortRequiresOneXMLDocument(t *testing.T) {
 	}
 }
 
-func TestResponsePortValidatesDeclaredXMLAttributes(t *testing.T) {
+func TestResponsePortValidatesDeclaredXMLNames(t *testing.T) {
 	for _, version := range []string{"3.0.3", "3.1.0"} {
 		t.Run(version, func(t *testing.T) {
 			service := responseService(t, version, "")
@@ -841,10 +856,15 @@ func TestResponsePortValidatesDeclaredXMLAttributes(t *testing.T) {
 			}{
 				{name: "required attribute", status: 203, body: `<root category-id="12"><title>Title</title></root>`},
 				{name: "missing attribute", status: 203, body: `<root><title>Title</title></root>`, reason: "A required property is missing."},
+				{name: "child with attribute property name", status: 203, body: `<root><title>Title</title><category>12</category></root>`, reason: "A required property is missing."},
 				{name: "attribute below its minimum", status: 203, body: `<root category-id="1"><title>Title</title></root>`, reason: "The value does not satisfy the Contract.", pointer: "/category"},
 				{name: "write-only attribute", status: 203, body: `<root category-id="12" secret="hidden"><title>Title</title></root>`, reason: "The response contains a write-only property.", pointer: "/secret"},
 				{name: "empty object", status: 206, body: `<root/>`},
-				{name: "write-only attribute only", status: 206, body: `<root secret="hidden"/>`, reason: "The response contains a write-only property.", pointer: "/secret"},
+				{name: "composed write-only attribute", status: 206, body: `<root xmlns:a="urn:specmoor:asset" a:secret="hidden"/>`, reason: "The response contains a write-only property.", pointer: "/secret"},
+				{name: "attribute in wrong namespace", status: 206, body: `<root secret="hidden"/>`},
+				{name: "aliased elements", status: 207, body: `<root xmlns:a="urn:specmoor:asset"><a:asset-metadata><asset-title>Title</asset-title></a:asset-metadata></root>`},
+				{name: "child with aliased property name", status: 207, body: `<root xmlns:a="urn:specmoor:asset"><a:metadata><asset-title>Title</asset-title></a:metadata></root>`, reason: "A required property is missing."},
+				{name: "aliased element in wrong namespace", status: 207, body: `<root xmlns:a="urn:wrong"><a:asset-metadata><asset-title>Title</asset-title></a:asset-metadata></root>`, reason: "A required property is missing."},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					findings, err := service.ValidateResponse(&op, tc.status, headers, []byte(tc.body))

@@ -19,16 +19,85 @@ type responseXMLElement struct {
 	Children   []responseXMLElement `xml:",any"`
 }
 
-// The generic XML decoder drops attributes. Preserve its element mapping and
-// also project declared attributes onto their Contract property names.
+type responseXMLProperty struct {
+	name   string
+	schema *base.Schema
+}
+
+type responseXMLProperties struct {
+	object     bool
+	names      map[string]bool
+	elements   map[xml.Name]responseXMLProperty
+	attributes map[xml.Name]responseXMLProperty
+}
+
+func declaredResponseXMLProperties(schema *base.Schema) responseXMLProperties {
+	if schema == nil {
+		return responseXMLProperties{}
+	}
+	properties := responseXMLProperties{
+		names:      make(map[string]bool),
+		elements:   make(map[xml.Name]responseXMLProperty),
+		attributes: make(map[xml.Name]responseXMLProperty),
+	}
+	seen := make(map[*base.Schema]bool)
+	var collect func(*base.Schema)
+	collect = func(member *base.Schema) {
+		if member == nil || seen[member] {
+			return
+		}
+		seen[member] = true
+		properties.object = properties.object || slices.Equal(member.Type, []string{"object"})
+		for name, proxy := range member.Properties.FromOldest() {
+			properties.add(name, proxy.Schema())
+		}
+		for _, branch := range member.AllOf {
+			collect(branch.Schema())
+		}
+	}
+	collect(schema)
+	return properties
+}
+
+func (properties responseXMLProperties) add(name string, property *base.Schema) {
+	if property == nil {
+		return
+	}
+	properties.names[name] = true
+	wireName := xml.Name{Local: name}
+	target := properties.elements
+	if property.XML != nil {
+		if property.XML.Name != "" {
+			wireName.Local = property.XML.Name
+		}
+		wireName.Space = property.XML.Namespace
+		if property.XML.Attribute {
+			target = properties.attributes
+		}
+	}
+	if _, exists := target[wireName]; !exists {
+		target[wireName] = responseXMLProperty{name: name, schema: property}
+	}
+}
+
+// Project serialized element and attribute names onto their Contract properties.
 func (element responseXMLElement) value(schema *base.Schema) any {
 	object := make(map[string]any)
+	properties := declaredResponseXMLProperties(schema)
 	for _, child := range element.Children {
 		name := child.XMLName.Local
-		var property *base.Schema
-		if schema != nil && schema.Properties != nil {
-			property = schema.Properties.GetOrZero(name).Schema()
+		field, matched := properties.elements[child.XMLName]
+		if !matched {
+			field, matched = properties.elements[xml.Name{Local: name}]
 		}
+		if matched {
+			name = field.name
+		} else if properties.names[name] {
+			// This spelling would project an element onto a property that
+			// declares a different name, namespace or XML node kind.
+			continue
+		}
+		property := field.schema
 		item := property
 		if property != nil && property.Items != nil && property.Items.IsA() && property.Items.A != nil {
 			item = property.Items.A.Schema()
@@ -47,26 +116,13 @@ func (element responseXMLElement) value(schema *base.Schema) any {
 			object[name] = value
 		}
 	}
-	if schema != nil && len(element.Attributes) != 0 {
-		for name, proxy := range schema.Properties.FromOldest() {
-			property := proxy.Schema()
-			if property == nil || property.XML == nil || !property.XML.Attribute {
-				continue
-			}
-			xmlName := property.XML.Name
-			if xmlName == "" {
-				xmlName = name
-			}
-			for _, attribute := range element.Attributes {
-				if attribute.Name.Local == xmlName && attribute.Name.Space == property.XML.Namespace {
-					object[name] = responseXMLScalar(attribute.Value, property)
-					break
-				}
-			}
+	for _, attribute := range element.Attributes {
+		if field, found := properties.attributes[attribute.Name]; found {
+			object[field.name] = responseXMLScalar(attribute.Value, field.schema)
 		}
 	}
 	text := strings.TrimSpace(element.Text)
-	if len(object) != 0 || text == "" && schema != nil && slices.Equal(schema.Type, []string{"object"}) {
+	if len(object) != 0 || text == "" && properties.object {
 		return object
 	}
 	return responseXMLScalar(text, schema)
