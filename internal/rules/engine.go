@@ -1,0 +1,123 @@
+package rules
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+
+	"github.com/czen/specmoor/internal/config"
+	"github.com/czen/specmoor/internal/contract"
+)
+
+// Engine owns the compiled Rules of one candidate Snapshot.
+type Engine struct {
+	rules       []*Rule
+	byOperation map[contract.Operation][]*Rule
+	warnings    []string
+}
+
+// Rule contains the compiled behavior for one configured response.
+type Rule struct {
+	id               string
+	configuredAnchor string
+	operation        *contract.Operation
+	priority         int
+	filename         string
+	index            int
+	mode             config.ValidationMode
+	predicates       []predicate
+	response         compiledResponse
+}
+
+func (r *Rule) ID() string { return r.id }
+
+func (r *Rule) ValidationMode() config.ValidationMode { return r.mode }
+
+// ConfiguredAnchor is the Rule's original ID or normalized method/path anchor.
+func (r *Rule) ConfiguredAnchor() string { return r.configuredAnchor }
+
+// Operation returns the binding, if the Contract contains the configured Operation.
+func (r *Rule) Operation() (contract.Operation, bool) {
+	if r.operation == nil {
+		return contract.Operation{}, false
+	}
+	return *r.operation, true
+}
+
+// Load compiles all Rule files for the given Contract.
+func Load(directory string, c *contract.Contract) (*Engine, error) {
+	definitions, err := config.LoadRules(directory)
+	if err != nil {
+		return nil, err
+	}
+	engine := &Engine{byOperation: make(map[contract.Operation][]*Rule)}
+	fixtures := fixtureLoader{directory: directory}
+	defer fixtures.close()
+	for _, definition := range definitions {
+		predicates, err := compilePredicates(definition.Predicates)
+		if err != nil {
+			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
+		}
+		response, err := compileResponse(definition.Response, &fixtures)
+		if err != nil {
+			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
+		}
+		anchor := definition.OperationID
+		if anchor == "" {
+			anchor = definition.Method + " " + definition.Path
+		}
+		rule := &Rule{
+			id: definition.ID, configuredAnchor: anchor, priority: definition.Priority, filename: definition.Filename,
+			index: definition.Index, mode: definition.ValidationMode, predicates: predicates, response: response,
+		}
+		engine.rules = append(engine.rules, rule)
+		op, bound := resolveOperation(c, definition)
+		if !bound {
+			continue
+		}
+		rule.operation = &op
+		for _, earlier := range engine.byOperation[op] {
+			if rule.priority == earlier.priority && slices.EqualFunc(rule.predicates, earlier.predicates, samePredicate) {
+				engine.warnings = append(engine.warnings, fmt.Sprintf(
+					"Rules %q and %q have identical matchers at priority %d for Operation %q", earlier.id, rule.id, rule.priority, op.Anchor()))
+				break
+			}
+		}
+		engine.byOperation[op] = append(engine.byOperation[op], rule)
+	}
+	for _, bound := range engine.byOperation {
+		slices.SortFunc(bound, compareRules)
+	}
+	return engine, nil
+}
+
+func resolveOperation(c *contract.Contract, definition config.Rule) (contract.Operation, bool) {
+	if definition.OperationID != "" {
+		return c.OperationByID(definition.OperationID)
+	}
+	return c.OperationByMethodPath(definition.Method, definition.Path)
+}
+
+func compareRules(a, b *Rule) int {
+	return cmp.Or(cmp.Compare(b.priority, a.priority), cmp.Compare(len(b.predicates), len(a.predicates)),
+		cmp.Compare(a.filename, b.filename), cmp.Compare(a.index, b.index))
+}
+
+// Rules returns the compiled Rules in file and declaration order, including Orphaned Rules.
+func (e *Engine) Rules() []*Rule { return slices.Clone(e.rules) }
+
+// Warnings returns advisory diagnostics for duplicate matchers.
+func (e *Engine) Warnings() []string { return slices.Clone(e.warnings) }
+
+// Match finds the first matching Rule for the selected Operation, if any.
+func (e *Engine) Match(match contract.RequestMatch, request *Request) *Rule {
+	if match.Operation == nil {
+		return nil
+	}
+	for _, rule := range e.byOperation[*match.Operation] {
+		if rule.matches(match.PathParameters, request) {
+			return rule
+		}
+	}
+	return nil
+}

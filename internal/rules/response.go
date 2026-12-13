@@ -1,0 +1,101 @@
+package rules
+
+import (
+	"bytes"
+	"errors"
+	"mime"
+	"net/http"
+	"strings"
+	"text/template"
+
+	"github.com/czen/specmoor/internal/config"
+)
+
+// ResponseSource identifies the configured source of a matched Rule response.
+type ResponseSource string
+
+const (
+	InlineResponse   ResponseSource = "inline"
+	FixtureResponse  ResponseSource = "fixture"
+	TemplateResponse ResponseSource = "template"
+	EmptyResponse    ResponseSource = "empty"
+)
+
+// ErrTemplateRender omits template source and request values from the error.
+var ErrTemplateRender = errors.New("the Rule response template failed to render")
+
+type compiledResponse struct {
+	status   int
+	headers  http.Header
+	source   ResponseSource
+	inline   *config.InlineBody
+	fixture  []byte
+	template *template.Template
+}
+
+func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compiledResponse, error) {
+	response := compiledResponse{status: source.Status, headers: make(http.Header, len(source.Headers))}
+	for name, value := range source.Headers {
+		response.headers.Set(name, value)
+	}
+	switch {
+	case source.Body != nil:
+		response.source, response.inline = InlineResponse, source.Body
+	case source.Fixture != "":
+		data, err := fixtures.pin(source.Fixture)
+		if err != nil {
+			return compiledResponse{}, err
+		}
+		response.source, response.fixture = FixtureResponse, data
+	case source.Template != nil:
+		parsed, err := compileTemplate(*source.Template)
+		if err != nil {
+			return compiledResponse{}, errors.New("invalid response template")
+		}
+		response.source, response.template = TemplateResponse, parsed
+	default:
+		response.source = EmptyResponse
+	}
+	return response, nil
+}
+
+func (r *Rule) Status() int            { return r.response.status }
+func (r *Rule) HasBody() bool          { return r.Source() != EmptyResponse }
+func (r *Rule) Source() ResponseSource { return r.response.source }
+func (r *Rule) MediaType() string      { return r.response.headers.Get("Content-Type") }
+
+// Render prepares independent headers and bytes for the negotiated media type.
+func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, error) {
+	response := r.response
+	headers := response.headers.Clone()
+	if !r.HasBody() || r.operation != nil && !r.operation.ResponseAllowsBody(response.status) {
+		headers.Del("Content-Type")
+		return headers, nil, nil
+	}
+	if mediaType == "" {
+		headers.Del("Content-Type")
+	} else {
+		headers.Set("Content-Type", mediaType)
+	}
+	switch response.source {
+	case InlineResponse:
+		parsed, _, _ := mime.ParseMediaType(mediaType)
+		if parsed == "application/json" || strings.HasSuffix(parsed, "+json") {
+			return headers, bytes.Clone(response.inline.JSON), nil
+		}
+		if response.inline.Text == nil {
+			return nil, nil, errors.New("an inline response other than a string requires a JSON media type")
+		}
+		return headers, []byte(*response.inline.Text), nil
+	case FixtureResponse:
+		return headers, bytes.Clone(response.fixture), nil
+	case TemplateResponse:
+		var output bytes.Buffer
+		if err := response.template.Execute(&output, struct{ Request *Request }{request}); err != nil {
+			return nil, nil, ErrTemplateRender
+		}
+		return headers, output.Bytes(), nil
+	default:
+		return headers, nil, nil
+	}
+}

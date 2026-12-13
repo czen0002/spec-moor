@@ -66,6 +66,12 @@ func requestProblem(status int, op *contract.Operation, violations []Violation) 
 	return newProblem(status, slug, detail, op, violations)
 }
 
+// TemplateRenderProblem reports a request-time template error without source or data.
+func TemplateRenderProblem(op *contract.Operation) *Problem {
+	return newProblem(http.StatusInternalServerError, "template-render-failed",
+		"The Rule response template could not be rendered.", op, nil)
+}
+
 func newProblem(status int, slug, detail string, op *contract.Operation, violations []Violation) *Problem {
 	problem := &Problem{
 		Type: "https://specmoor.dev/problems/" + slug, Title: http.StatusText(status),

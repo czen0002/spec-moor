@@ -9,16 +9,18 @@ import (
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/rules"
 	"github.com/czen/specmoor/internal/validation"
 )
 
-// Service is the loaded configuration, Contract and resolved Operation overrides.
+// Service is the loaded configuration, Contract, compiled Rules and Operation overrides.
 type Service struct {
 	Config         config.Service
 	Contract       *contract.Contract
 	OperationModes map[string]config.ValidationMode
 	Warnings       []string
 	validator      validation.Validator
+	ruleEngine     *rules.Engine
 	release        func()
 }
 
@@ -53,6 +55,12 @@ func LoadService(startDir, configDir string) (*Service, error) {
 		aliases[anchor] = key
 		service.OperationModes[anchor] = cfg.Operations[key].ValidationMode
 	}
+	service.ruleEngine, err = rules.Load(cfg.Directory, c)
+	if err != nil {
+		service.Close()
+		return nil, err
+	}
+	service.Warnings = append(service.Warnings, service.ruleEngine.Warnings()...)
 	return service, nil
 }
 
