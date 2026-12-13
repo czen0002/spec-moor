@@ -35,6 +35,14 @@ paths:
               content:
                 text/plain; charset=utf-8:
                   schema: {type: integer, minimum: 10}
+            X-Metadata:
+              content:
+                application/json:
+                  schema:
+                    type: object
+                    properties:
+                      amount: {$ref: './schemas.json#/Trace'}
+                      secret: {$ref: './schemas.json#/Private'}
             X-Context:
               schema:
                 anyOf:
@@ -88,6 +96,21 @@ paths:
               schema: {type: string, minLength: 3}
             application/vnd.specmoor.report+json:
               schema: {type: string, minLength: 3}
+        '201':
+          description: Asset metadata without a schema
+          content:
+            application/json: {}
+            application/vnd.specmoor.report+json: {}
+        '202':
+          description: XML asset metadata
+          content:
+            application/xml:
+              schema:
+                type: object
+                required: [title]
+                properties:
+                  title: {type: string}
+            text/xml: {}
   /records:
     get:
       operationId: readRecord
@@ -153,12 +176,43 @@ paths:
         '200': {description: Empty}
 `
 
+const conditionalResponseContract = responseContract + `  /conditional-records:
+    get:
+      operationId: readConditionalRecord
+      responses:
+        '200':
+          description: Conditional response properties
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [variant, trace, secret, token]
+                properties:
+                  variant: {enum: [a, b]}
+                  trace: {type: string}
+                if:
+                  properties:
+                    variant: {const: a}
+                then:
+                  properties:
+                    secret: {$ref: './schemas.json#/Private'}
+                    token: {type: string, minLength: 2}
+                else:
+                  properties:
+                    secret: {type: string, minLength: 2}
+                    token: {$ref: './schemas.json#/Private'}
+`
+
 func responseService(t *testing.T, version, config string) *application.Service {
 	t.Helper()
 	root := t.TempDir()
 	writeService(t, filepath.Join(root, ".specmoor"), "version: 1\ncontract: ../contract.yaml\n"+config)
+	definition := responseContract
+	if version == "3.1.0" {
+		definition = conditionalResponseContract
+	}
 	for name, data := range map[string]string{
-		"contract.yaml": strings.Replace(responseContract, "VERSION", version, 1),
+		"contract.yaml": strings.Replace(definition, "VERSION", version, 1),
 		"responses.yaml": `Member:
   description: Success
   headers:
@@ -481,6 +535,49 @@ func TestResponsePortPreservesWriteOnlyHeaderOrigin(t *testing.T) {
 	}
 }
 
+func TestResponsePortPreservesDecodedHeaderPropertyTypeOrigin(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readMember")
+	headers := http.Header{"X-Trace": {"12"}, "X-Metadata": {`{"amount":"twelve"}`}}
+	findings, err := service.ValidateResponse(&op, 204, headers, nil)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings = %+v, error = %v, want one header violation", findings, err)
+	}
+	got := findings[0]
+	if got.Kind != validation.ParameterViolation || got.ParameterName != "X-Metadata" || got.ParameterLocation != "header" ||
+		got.SpecFile != "schemas.json" || got.SpecLine <= 0 || got.SpecColumn <= 0 {
+		t.Fatalf("finding = %+v, want header property type violation at its external declaration", got)
+	}
+}
+
+func TestResponsePortRetainsSchemaAndWriteOnlyFindingsForDecodedHeader(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readMember")
+	headers := http.Header{"X-Trace": {"12"}, "X-Metadata": {`{"amount":12}`}}
+	findings, err := service.ValidateResponse(&op, 204, headers, nil)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("valid header rejected: %+v, %v", findings, err)
+	}
+
+	headers.Set("X-Metadata", `{"amount":1,"secret":"hidden"}`)
+	findings, err = service.ValidateResponse(&op, 204, headers, nil)
+	if err != nil || len(findings) != 2 {
+		t.Fatalf("findings = %+v, error = %v, want both schema and write-only header violations", findings, err)
+	}
+	var schema, writeOnly bool
+	for _, got := range findings {
+		if got.Kind != validation.ParameterViolation || got.ParameterName != "X-Metadata" || got.ParameterLocation != "header" ||
+			got.SpecFile != "schemas.json" || got.SpecLine <= 0 || got.SpecColumn <= 0 {
+			t.Fatalf("finding = %+v, want a violation at its external declaration", got)
+		}
+		schema = schema || got.Reason == "The response header does not satisfy the Contract."
+		writeOnly = writeOnly || got.Reason == "The response contains a write-only property."
+	}
+	if !schema || !writeOnly {
+		t.Fatalf("findings = %+v, want both schema and write-only header violations", findings)
+	}
+}
+
 func TestResponsePortValidatesReferencesWithSiblingKeywords(t *testing.T) {
 	service := responseService(t, "3.1.0", "")
 	op, _ := service.Contract.ResolveOperation("readReferenced")
@@ -551,6 +648,102 @@ func TestResponsePortScopesWriteOnlyRequirementsAcrossOneOf(t *testing.T) {
 					}
 					t.Fatalf("findings = %+v, want %q in %s", findings, tc.reason, tc.file)
 				})
+			}
+		})
+	}
+}
+
+func TestResponsePortScopesWriteOnlyRequirementsAcrossConditionalBranches(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readConditionalRecord")
+	headers := http.Header{"Content-Type": {"application/json"}}
+	for _, tc := range []struct {
+		name, body, reason, pointer string
+	}{
+		{name: "then property omitted", body: `{"variant":"a","trace":"ok","token":"public"}`},
+		{name: "else property omitted", body: `{"variant":"b","trace":"ok","secret":"public"}`},
+		{name: "ordinary property omitted", body: `{"variant":"b","trace":"ok"}`, reason: "A required property is missing."},
+		{name: "unrelated property omitted", body: `{"variant":"a","token":"public"}`, reason: "A required property is missing."},
+		{name: "ordinary property violates its schema", body: `{"variant":"a","trace":"ok","token":"x"}`, reason: "The value does not satisfy the Contract.", pointer: "/token"},
+		{name: "write-only property present", body: `{"variant":"a","trace":"ok","token":"public","secret":"hidden"}`, reason: "The response contains a write-only property.", pointer: "/secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := service.ValidateResponse(&op, 200, headers, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason == "" {
+				if len(findings) != 0 {
+					t.Fatalf("valid response rejected: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 {
+				t.Fatalf("findings = %+v, want one body violation at %q", findings, tc.pointer)
+			}
+			got := findings[0]
+			if got.Kind != validation.BodyViolation || got.Reason != tc.reason || got.Pointer == nil || *got.Pointer != tc.pointer {
+				t.Fatalf("finding = %+v, want %q at %q", got, tc.reason, tc.pointer)
+			}
+		})
+	}
+}
+
+func TestResponsePortValidatesJSONSyntaxWithoutSchema(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readAsset")
+	for _, tc := range []struct {
+		name, media, body string
+		invalid           bool
+	}{
+		{name: "valid scalar", media: "application/json", body: `true`},
+		{name: "malformed scalar", media: "application/json", body: `tru`, invalid: true},
+		{name: "multiple values", media: "application/json", body: `true null`, invalid: true},
+		{name: "malformed vendor JSON", media: "application/vnd.specmoor.report+json", body: `{`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := http.Header{"Content-Type": {tc.media}}
+			findings, err := service.ValidateResponse(&op, 201, headers, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.invalid && len(findings) != 0 {
+				t.Fatalf("valid JSON rejected: %+v", findings)
+			}
+			if tc.invalid && (len(findings) != 1 || findings[0].Kind != validation.BodyViolation || findings[0].SpecFile != "contract.yaml") {
+				t.Fatalf("findings = %+v, want a located body violation", findings)
+			}
+		})
+	}
+}
+
+func TestResponsePortRequiresOneXMLDocument(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readAsset")
+	const document = `<root><title>Title</title></root>`
+	for _, tc := range []struct {
+		name, media, body string
+		invalid           bool
+	}{
+		{name: "one document", media: "application/xml", body: document},
+		{name: "document with declaration and trailing comment", media: "application/xml", body: "\ufeff" + `<?xml version="1.0"?>` + document + "\n<!-- done -->"},
+		{name: "second root", media: "application/xml", body: document + `<second/>`, invalid: true},
+		{name: "trailing text", media: "application/xml", body: document + `more`, invalid: true},
+		{name: "leading text", media: "application/xml", body: `more` + document, invalid: true},
+		{name: "valid document without schema", media: "text/xml", body: `<root/>`},
+		{name: "malformed document without schema", media: "text/xml", body: `<root>`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := http.Header{"Content-Type": {tc.media}}
+			findings, err := service.ValidateResponse(&op, 202, headers, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.invalid && len(findings) != 0 {
+				t.Fatalf("valid XML rejected: %+v", findings)
+			}
+			if tc.invalid && (len(findings) != 1 || findings[0].Kind != validation.BodyViolation || findings[0].SpecFile != "contract.yaml") {
+				t.Fatalf("findings = %+v, want a located body violation", findings)
 			}
 		})
 	}

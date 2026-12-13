@@ -50,16 +50,24 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 		seen[schema] = true
 		writeOnly := make(map[string]bool)
 		alternatives := make(map[string][]*jsonschema.Schema)
+		branchOmissions := func(branch, condition *jsonschema.Schema) {
+			responseConjunction(branch, func(part *jsonschema.Schema) {
+				responseWriteOnlyNames(part, func(name string) {
+					alternatives[name] = append(alternatives[name], condition)
+				})
+			})
+		}
 		responseConjunction(schema, func(member *jsonschema.Schema) {
 			responseWriteOnlyNames(member, func(name string) { writeOnly[name] = true })
 			for _, group := range [][]*jsonschema.Schema{member.OneOf, member.AnyOf} {
 				for _, branch := range group {
-					responseConjunction(branch, func(part *jsonschema.Schema) {
-						responseWriteOnlyNames(part, func(name string) {
-							alternatives[name] = append(alternatives[name], branch)
-						})
-					})
+					branchOmissions(branch, branch)
 				}
+			}
+			// The condition selects the branch even when its other constraints fail.
+			if member.If != nil {
+				branchOmissions(member.Then, member.If)
+				branchOmissions(member.Else, &jsonschema.Schema{Location: member.Location, Not: member.If})
 			}
 		})
 		if len(writeOnly) != 0 || len(alternatives) != 0 {

@@ -42,7 +42,7 @@ func compileResponseHeader(name string, header *v3.Header, compile func(*base.Sc
 	return entry
 }
 
-func (v *requestValidator) checkResponseHeader(header responseHeader, values []string) (validation.Violation, error) {
+func (v *requestValidator) checkResponseHeader(header responseHeader, values []string) ([]validation.Violation, error) {
 	item := responseViolation(validation.ParameterViolation, "The response header does not satisfy the Contract.")
 	item.ParameterName, item.ParameterLocation = header.name, "header"
 	location := header.model.GoLow().GetRootNode()
@@ -51,12 +51,12 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 		if header.model.Required {
 			item.Reason = "A required response header is missing."
 			v.locations.set(&item, header.model.GoLow().Required.KeyNode)
-			return item, nil
+			return []validation.Violation{item}, nil
 		}
-		return validation.Violation{}, nil
+		return nil, nil
 	}
 	if header.schema.declared && header.schema.compiled == nil {
-		return validation.Violation{}, errors.New("the response header schema could not be compiled")
+		return nil, errors.New("the response header schema could not be compiled")
 	}
 	if schemaLocation := schemaNode(header.schema.model); v.locations.origins[schemaLocation] != item.SpecFile {
 		v.locations.set(&item, schemaLocation)
@@ -65,7 +65,7 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 	var writeOnly validation.Violation
 	raw := strings.Join(values, ",")
 	setSchemaLocation := func(value any, err error) {
-		node := v.locations.parameterSchemaFailure(header.schema.model, requestBodyInstance{value: value, decoded: true}, err, true, "")
+		node := v.locations.parameterSchemaFailure(header.schema.model, requestBodyInstance{value: value, decoded: true}, err, header.media == nil, "")
 		v.locations.set(&item, node)
 	}
 	direction := func(value any) bool {
@@ -83,29 +83,30 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 	if header.media != nil {
 		value, err := v.decodeResponseContent(header.media, header.schema.model, header.mediaType, nil, []byte(raw))
 		if err != nil {
-			return item, nil
+			return []validation.Violation{item}, nil
 		}
 		if header.schema.compiled == nil {
-			return validation.Violation{}, nil
+			return nil, nil
 		}
+		var findings []validation.Violation
 		value, err = header.schema.validateValue(value, header.mediaType)
 		if err != nil {
 			setSchemaLocation(value, err)
-			return item, nil
+			findings = append(findings, item)
 		}
 		if !direction(value) {
-			return writeOnly, nil
+			findings = append(findings, writeOnly)
 		}
-		return validation.Violation{}, nil
+		return findings, nil
 	}
 	checks := parameterChecks{direction: direction, collectionFailure: setSchemaLocation}
 	if header.schema.compiled == nil || header.acceptsWireValue(raw, checks) {
-		return validation.Violation{}, nil
+		return nil, nil
 	}
 	if writeOnly.Kind != "" {
-		return writeOnly, nil
+		return []validation.Violation{writeOnly}, nil
 	}
-	return item, nil
+	return []validation.Violation{item}, nil
 }
 
 func (h responseHeader) acceptsWireValue(raw string, checks parameterChecks) bool {

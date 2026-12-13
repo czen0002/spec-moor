@@ -3,6 +3,7 @@ package libopenapi
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"io"
 	"maps"
@@ -111,13 +112,11 @@ func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, 
 	}
 	var findings []validation.Violation
 	for _, header := range response.headers {
-		item, err := v.checkResponseHeader(header, canonical[header.key])
+		headerFindings, err := v.checkResponseHeader(header, canonical[header.key])
 		if err != nil {
 			return nil, err
 		}
-		if item.Kind != "" {
-			findings = append(findings, item)
-		}
+		findings = append(findings, headerFindings...)
 	}
 	bodyFindings, err := v.checkResponseBody(&operation, status, declaration.MediaTypes, response, canonical, body)
 	return append(findings, bodyFindings...), err
@@ -153,6 +152,12 @@ func (v *requestValidator) checkResponseBody(op *contract.Operation, status int,
 
 func (v *requestValidator) checkResponseMedia(media *v3.MediaType, schema responseSchema, contentType string, headers http.Header, body []byte) ([]validation.Violation, error) {
 	if !schema.declared {
+		mediaType, _ := content.NormalizeMediaType(contentType)
+		invalidJSON := isResponseJSON(mediaType) && (!utf8.Valid(body) || !json.Valid(body))
+		invalidXML := isResponseXML(mediaType) && !validResponseXML(body)
+		if invalidJSON || invalidXML {
+			return []validation.Violation{v.responseBodyViolation("The response body could not be decoded.", media.GoLow().GetRootNode())}, nil
+		}
 		return nil, nil
 	}
 	if schema.compiled == nil {
@@ -217,7 +222,7 @@ func (schema responseSchema) validateValue(value any, contentType string) (any, 
 
 func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *base.Schema, contentType string, headers http.Header, body []byte) (any, error) {
 	decoder, mediaType, parameters := v.responseDecoders.Decoder(contentType)
-	if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") {
+	if isResponseJSON(mediaType) {
 		if !utf8.Valid(body) {
 			return nil, errors.New("invalid UTF-8 in JSON response")
 		}
@@ -233,6 +238,9 @@ func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *ba
 		}
 		return value, nil
 	}
+	if isResponseXML(mediaType) && !validResponseXML(body) {
+		return nil, errors.New("invalid XML response")
+	}
 	if decoder == nil {
 		// An opaque representation carries the Rule or Fixture bytes directly.
 		// Validate them as a string against the declared schema.
@@ -242,6 +250,50 @@ func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *ba
 		Body: bytes.NewReader(body), Header: headers, MediaType: mediaType, Parameters: parameters,
 		Schema: schema, Encoding: media.Encoding, Direction: content.Response,
 	})
+}
+
+func isResponseJSON(mediaType string) bool {
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+}
+
+func isResponseXML(mediaType string) bool {
+	return mediaType == "application/xml" || mediaType == "text/xml"
+}
+
+// The schema-aware XML decoder stops at the end of the first element. Check
+// the document envelope without building a second tree.
+func validResponseXML(body []byte) bool {
+	body = bytes.TrimPrefix(body, []byte("\ufeff"))
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	var haveRoot bool
+	for {
+		start := decoder.InputOffset()
+		token, err := decoder.Token()
+		if err != nil {
+			return haveRoot && errors.Is(err, io.EOF)
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if haveRoot || decoder.Skip() != nil {
+				return false
+			}
+			haveRoot = true
+		case xml.CharData:
+			// Inspect the original bytes so a character reference or CDATA
+			// outside the root cannot masquerade as document whitespace.
+			if len(bytes.Trim(body[start:decoder.InputOffset()], " \t\r\n")) != 0 {
+				return false
+			}
+		case xml.Directive:
+			if haveRoot {
+				return false
+			}
+		case xml.ProcInst:
+			if strings.EqualFold(token.Target, "xml") && (start != 0 || token.Target != "xml") {
+				return false
+			}
+		}
+	}
 }
 
 func (v *requestValidator) responseBodyViolation(reason string, location *yaml.Node) validation.Violation {
