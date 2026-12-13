@@ -61,7 +61,7 @@ func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
 			MinItems: model.MinItems, Items: model.Items,
 		}
 		if view.Const == nil && len(view.Enum) != 0 &&
-			(slices.Equal(view.Type, []string{"boolean"}) || len(view.Type) == 0 && !slices.ContainsFunc(view.Enum, func(node *yaml.Node) bool {
+			(slices.Contains(view.Type, "boolean") || len(view.Type) == 0 && !slices.ContainsFunc(view.Enum, func(node *yaml.Node) bool {
 				return !plainScalarLiteral(node)
 			})) {
 			if len(view.Enum) == 1 {

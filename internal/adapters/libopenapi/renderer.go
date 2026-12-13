@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
+	"slices"
 
 	"github.com/czen/specmoor/internal/generator"
 	"github.com/czen/specmoor/internal/validation"
@@ -31,8 +32,10 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
 	view := v.renderSchemas[schema.model]
-	if mediaType == "text/plain" && view != nil && (len(view.AllOf) != 0 || len(view.OneOf) != 0 || len(view.AnyOf) != 0) {
-		if branches := plainScalarBranches(view, make(map[*base.Schema]bool)); len(branches) != 0 {
+	plain := mediaType == "text/plain"
+	if view != nil && (len(view.AllOf) != 0 || len(view.OneOf) != 0 || len(view.AnyOf) != 0) &&
+		(plain || slices.ContainsFunc(v.generationConjunction(nil, []*base.Schema{schema.model}), declaresScalarType)) {
+		if branches := scalarRenderBranches(view, plain, make(map[*base.Schema]bool)); len(branches) != 0 {
 			view = branches[uint64(seed)%uint64(len(branches))]
 		}
 	}
@@ -59,7 +62,7 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	if err != nil {
 		return nil, errGeneration
 	}
-	if mediaType == "text/plain" {
+	if plain {
 		return plainResponse(body)
 	}
 	return body, nil
@@ -68,57 +71,68 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 // Collect scalar rendering choices in declaration order. Different attempt
 // seeds can select different alternatives; repair and validation still use the
 // original schema.
-func plainScalarBranches(schema *base.Schema, seen map[*base.Schema]bool) []*base.Schema {
+func scalarRenderBranches(schema *base.Schema, plain bool, seen map[*base.Schema]bool) []*base.Schema {
 	if schema == nil || seen[schema] {
 		return nil
 	}
 	seen[schema] = true
 	if schema.Const != nil {
-		if plainScalarLiteral(schema.Const) {
+		if plainScalarLiteral(schema.Const) || !plain && schema.Const.ShortTag() == "!!null" {
 			return []*base.Schema{schema}
 		}
 		return nil
 	}
-	var scalar []*base.Schema
-	if len(schema.Type) != 0 {
-		for _, kind := range schema.Type {
-			switch kind {
-			case "string", "integer", "number", "boolean":
-				scalar = []*base.Schema{schema}
-			}
-		}
-		if scalar == nil || len(schema.Enum) != 0 {
-			return scalar
-		}
+	scalar := slices.ContainsFunc(schema.Type, plainScalarType) || !plain && slices.Contains(schema.Type, "null")
+	if len(schema.Type) != 0 && !scalar {
+		return nil
 	}
-	var conjuncts []*base.Schema
+	if scalar && len(schema.Enum) != 0 {
+		return []*base.Schema{schema}
+	}
+	var choices, genericConjuncts []*base.Schema
 	for _, member := range schema.AllOf {
 		if member == nil {
 			continue
 		}
-		branches := plainScalarBranches(member.Schema(), seen)
-		if len(branches) == 1 && (branches[0].Const != nil || len(branches[0].Enum) != 0) {
-			return branches
+		branches := scalarRenderBranches(member.Schema(), plain, seen)
+		if slices.ContainsFunc(branches, func(branch *base.Schema) bool {
+			return branch.Const != nil || len(branch.Enum) != 0
+		}) {
+			choices = append(choices, branches...)
+		} else {
+			genericConjuncts = append(genericConjuncts, branches...)
 		}
-		if len(branches) != 0 {
-			conjuncts = branches
-		}
 	}
-	if scalar != nil {
-		return scalar
-	}
-	if conjuncts != nil {
-		return conjuncts
-	}
-	var alternatives []*base.Schema
 	for _, members := range [][]*base.SchemaProxy{schema.OneOf, schema.AnyOf} {
 		for _, member := range members {
 			if member != nil {
-				alternatives = append(alternatives, plainScalarBranches(member.Schema(), seen)...)
+				choices = append(choices, scalarRenderBranches(member.Schema(), plain, seen)...)
 			}
 		}
 	}
-	return alternatives
+	if len(choices) != 0 {
+		return choices
+	}
+	if len(genericConjuncts) != 0 {
+		return genericConjuncts
+	}
+	if scalar {
+		return []*base.Schema{schema}
+	}
+	return nil
+}
+
+func declaresScalarType(schema *base.Schema) bool {
+	return slices.ContainsFunc(schema.Type, plainScalarType) &&
+		!slices.Contains(schema.Type, "object") && !slices.Contains(schema.Type, "array")
+}
+
+func plainScalarType(kind string) bool {
+	switch kind {
+	case "string", "integer", "number", "boolean":
+		return true
+	}
+	return false
 }
 
 func plainScalarLiteral(node *yaml.Node) bool {

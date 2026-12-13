@@ -143,6 +143,62 @@ paths:
 	}
 }
 
+func TestServiceSynthesizesScalarFallbacksFromComposedSchemas(t *testing.T) {
+	for _, test := range []struct {
+		name, schema, jsonBody, plainBody string
+	}{
+		{"string", `{type: string, anyOf: [{type: object}, {type: string, const: OK}]}`, `"OK"`, "OK"},
+		{"boolean", `{type: boolean, anyOf: [{type: object}, {const: false}]}`, "false", "false"},
+		{"scalar conjunction", `{allOf: [{anyOf: [{type: object}, {const: OK}, {const: GO}]}, {type: string}]}`, `"OK"`, "OK"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkScalarServiceFallback(t, test.schema, test.jsonBody, test.plainBody)
+		})
+	}
+}
+
+func TestServiceSynthesizesNullableBooleanEnumFallbacks(t *testing.T) {
+	for _, types := range []string{"[boolean, 'null']", "['null', boolean]"} {
+		t.Run(types, func(t *testing.T) {
+			checkScalarServiceFallback(t, "{type: "+types+", enum: [false]}", "false", "false")
+		})
+	}
+}
+
+func checkScalarServiceFallback(t *testing.T, schema, jsonBody, plainBody string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeGenerationFile(t, dir, "contract.yaml", fmt.Sprintf(`openapi: 3.1.0
+info: {title: Fallback, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema: %s
+            text/plain:
+              schema: %s
+`, schema, schema))
+	writeGenerationFile(t, dir, "service.yaml", "version: 1\ncontract: contract.yaml\ngeneration: {seed: 42, maxRetries: 0}\n")
+	service := loadGenerationService(t, dir)
+	defer service.Close()
+	for _, test := range []struct{ media, body string }{{"application/json", jsonBody}, {"text/plain", plainBody}} {
+		t.Run(test.media, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/sample", nil)
+			request.Header.Set("Accept", test.media)
+			result := service.EvaluateResponse(request, nil, "", generator.Preference{})
+			if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK ||
+				result.FallbackSource != generator.GeneratedResponse || string(result.Body) != test.body {
+				t.Fatalf("response = %+v, body = %q, want %q", result, result.Body, test.body)
+			}
+		})
+	}
+}
+
 func writeGenerationFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
