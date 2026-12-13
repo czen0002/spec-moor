@@ -31,9 +31,9 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
 	view := v.renderSchemas[schema.model]
-	if mediaType == "text/plain" && view != nil && (len(view.OneOf) != 0 || len(view.AnyOf) != 0) {
-		if scalar := plainScalarBranch(view, make(map[*base.Schema]bool)); scalar != nil {
-			view = scalar
+	if mediaType == "text/plain" && view != nil && (len(view.AllOf) != 0 || len(view.OneOf) != 0 || len(view.AnyOf) != 0) {
+		if branches := plainScalarBranches(view, make(map[*base.Schema]bool)); len(branches) != 0 {
+			view = branches[uint64(seed)%uint64(len(branches))]
 		}
 	}
 	value, err := r.RenderSchemaWithError(view)
@@ -65,40 +65,71 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	return body, nil
 }
 
-// Select a scalar schema for rendering. Repair still follows the applicable
-// constraints in the original schema, and validation checks the whole response.
-func plainScalarBranch(schema *base.Schema, seen map[*base.Schema]bool) *base.Schema {
+// Collect scalar rendering choices in declaration order. Different attempt
+// seeds can select different alternatives; repair and validation still use the
+// original schema.
+func plainScalarBranches(schema *base.Schema, seen map[*base.Schema]bool) []*base.Schema {
 	if schema == nil || seen[schema] {
 		return nil
 	}
 	seen[schema] = true
 	if schema.Const != nil {
-		switch schema.Const.ShortTag() {
-		case "!!str", "!!int", "!!float", "!!bool":
-			return schema
-		default:
-			return nil
+		if plainScalarLiteral(schema.Const) {
+			return []*base.Schema{schema}
 		}
+		return nil
 	}
+	var scalar []*base.Schema
 	if len(schema.Type) != 0 {
 		for _, kind := range schema.Type {
 			switch kind {
 			case "string", "integer", "number", "boolean":
-				return schema
+				scalar = []*base.Schema{schema}
 			}
 		}
-		return nil
+		if scalar == nil || len(schema.Enum) != 0 {
+			return scalar
+		}
 	}
+	var conjuncts []*base.Schema
+	for _, member := range schema.AllOf {
+		if member == nil {
+			continue
+		}
+		branches := plainScalarBranches(member.Schema(), seen)
+		if len(branches) == 1 && (branches[0].Const != nil || len(branches[0].Enum) != 0) {
+			return branches
+		}
+		if len(branches) != 0 {
+			conjuncts = branches
+		}
+	}
+	if scalar != nil {
+		return scalar
+	}
+	if conjuncts != nil {
+		return conjuncts
+	}
+	var alternatives []*base.Schema
 	for _, members := range [][]*base.SchemaProxy{schema.OneOf, schema.AnyOf} {
 		for _, member := range members {
 			if member != nil {
-				if branch := plainScalarBranch(member.Schema(), seen); branch != nil {
-					return branch
-				}
+				alternatives = append(alternatives, plainScalarBranches(member.Schema(), seen)...)
 			}
 		}
 	}
-	return nil
+	return alternatives
+}
+
+func plainScalarLiteral(node *yaml.Node) bool {
+	if node == nil {
+		return false
+	}
+	switch node.ShortTag() {
+	case "!!str", "!!int", "!!float", "!!bool":
+		return true
+	}
+	return false
 }
 
 func plainResponse(body []byte) ([]byte, error) {

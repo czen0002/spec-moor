@@ -71,16 +71,22 @@ paths:
 func TestCompiledRendererSynthesizesPlainScalarAlternatives(t *testing.T) {
 	for _, tc := range []struct {
 		name, schema, body, problem string
+		maxRetries                  int
 	}{
-		{"oneOf object first", "{oneOf: [{type: object}, {type: string, const: OK}]}", "OK", ""},
-		{"oneOf scalar first", "{oneOf: [{type: string, const: OK}, {type: object}]}", "OK", ""},
-		{"anyOf array first", "{anyOf: [{type: array, items: {type: integer}}, {type: string, const: OK}]}", "OK", ""},
-		{"anyOf scalar first", "{anyOf: [{type: string, const: OK}, {type: array, items: {type: integer}}]}", "OK", ""},
-		{"nested alternatives", "{oneOf: [{type: object}, {anyOf: [{type: array}, {const: false}]}]}", "false", ""},
-		{"outer scalar constraints", "{type: string, enum: [OK], anyOf: [{type: object}, {type: number}, {type: string}]}", "OK", ""},
-		{"objects only", "{oneOf: [{type: object}, {type: object, required: [name]}]}", "", "unsupported-response-media-type"},
-		{"arrays only", "{anyOf: [{type: array, items: {type: integer}}, {type: array, items: {type: string}}]}", "", "unsupported-response-media-type"},
-		{"overlapping scalar branches", "{oneOf: [{type: object}, {const: OK}, {type: string}]}", "", "response-generation-failed"},
+		{"oneOf object first", "{oneOf: [{type: object}, {type: string, const: OK}]}", "OK", "", 0},
+		{"oneOf scalar first", "{oneOf: [{type: string, const: OK}, {type: object}]}", "OK", "", 0},
+		{"anyOf array first", "{anyOf: [{type: array, items: {type: integer}}, {type: string, const: OK}]}", "OK", "", 0},
+		{"anyOf scalar first", "{anyOf: [{type: string, const: OK}, {type: array, items: {type: integer}}]}", "OK", "", 0},
+		{"nested alternatives", "{oneOf: [{type: object}, {anyOf: [{type: array}, {const: false}]}]}", "false", "", 0},
+		{"enum-only scalar alternative", "{anyOf: [{type: object}, {enum: [false]}]}", "false", "", 0},
+		{"alternative wraps allOf", "{anyOf: [{type: object}, {allOf: [{type: string, const: OK}]}]}", "OK", "", 0},
+		{"allOf wraps alternative", "{allOf: [{anyOf: [{type: object}, {type: string, const: OK}]}]}", "OK", "", 0},
+		{"nested conjunction retains its literal", "{anyOf: [{type: object}, {allOf: [{const: OK}, {type: string, minLength: 2}]}]}", "OK", "", 0},
+		{"nested conjunction enforces other constraints", "{anyOf: [{type: object}, {allOf: [{const: OK}, {type: string, minLength: 3}]}]}", "", "response-generation-failed", 0},
+		{"outer scalar constraints", "{type: string, enum: [OK], anyOf: [{type: object}, {type: number}, {type: string}]}", "OK", "", 0},
+		{"objects only", "{oneOf: [{type: object}, {type: object, required: [name]}]}", "", "unsupported-response-media-type", 0},
+		{"arrays only", "{anyOf: [{type: array, items: {type: integer}}, {type: array, items: {type: string}}]}", "", "unsupported-response-media-type", 0},
+		{"overlapping scalar branches", "{oneOf: [{type: object}, {const: OK}, {type: string}]}", "", "response-generation-failed", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -109,6 +115,14 @@ paths:
 				}
 			} else if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK || string(result.Body) != tc.body {
 				t.Fatalf("response = %+v, body = %q, want %q", result, result.Body, tc.body)
+			}
+			if tc.maxRetries > 0 {
+				retrying := generator.New(config.Generation{Seed: 42, MaxRetries: tc.maxRetries}, adapter, adapter)
+				result = retrying.Respond(&op, nil, config.Disabled, generator.Preference{})
+				if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK ||
+					len(result.Body) == 0 || string(result.Body) == "OK" {
+					t.Fatalf("response after retries = %+v, body = %q, want a string distinct from OK", result, result.Body)
+				}
 			}
 		})
 	}
@@ -160,6 +174,12 @@ paths:
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("Contract Violations = %+v, error = %v", findings, err)
 	}
+}
+
+func TestCompiledRendererPreservesEnumOnlyScalarLiterals(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0",
+		`{type: object, required: [amount, names], properties: {amount: {enum: [9007199254740993]}, names: {type: array, items: {enum: [OK]}}}}`,
+		`{"amount":9007199254740993,"names":["OK"]}`)
 }
 
 func TestCompiledRendererRepairsExactNumericRegions(t *testing.T) {

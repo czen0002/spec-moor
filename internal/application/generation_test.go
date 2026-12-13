@@ -99,6 +99,50 @@ rules:
 	}
 }
 
+func TestServiceSynthesizesBooleanEnumFallback(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			writeGenerationFile(t, dir, "contract.yaml", "openapi: "+version+`
+info: {title: Fallback, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, flags]
+                properties:
+                  enabled: {type: boolean, enum: [false]}
+                  flags: {type: array, items: {type: boolean, enum: [false]}}
+            text/plain:
+              schema: {type: boolean, enum: [false]}
+`)
+			writeGenerationFile(t, dir, "service.yaml", "version: 1\ncontract: contract.yaml\ngeneration: {seed: 42, maxRetries: 0}\n")
+			service := loadGenerationService(t, dir)
+			defer service.Close()
+			for media, body := range map[string]string{
+				"application/json": `{"enabled":false,"flags":[false]}`,
+				"text/plain":       "false",
+			} {
+				t.Run(media, func(t *testing.T) {
+					request := httptest.NewRequest(http.MethodGet, "/sample", nil)
+					request.Header.Set("Accept", media)
+					result := service.EvaluateResponse(request, nil, "", generator.Preference{})
+					if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK ||
+						result.FallbackSource != generator.GeneratedResponse || string(result.Body) != body {
+						t.Fatalf("response = %+v, body = %q, want %q", result, result.Body, body)
+					}
+				})
+			}
+		})
+	}
+}
+
 func writeGenerationFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {

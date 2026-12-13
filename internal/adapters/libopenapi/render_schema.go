@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	"github.com/pb33f/libopenapi/orderedmap"
 )
@@ -58,6 +59,19 @@ func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
 			Type: model.Type, Format: model.Format, Pattern: model.Pattern, Enum: model.Enum, Const: model.Const,
 			MinLength: model.MinLength, MaxLength: model.MaxLength, Minimum: model.Minimum, Maximum: model.Maximum,
 			MinItems: model.MinItems, Items: model.Items,
+		}
+		if view.Const == nil && len(view.Enum) != 0 &&
+			(slices.Equal(view.Type, []string{"boolean"}) || len(view.Type) == 0 && !slices.ContainsFunc(view.Enum, func(node *yaml.Node) bool {
+				return !plainScalarLiteral(node)
+			})) {
+			if len(view.Enum) == 1 {
+				// The vendor's const path preserves exact numeric literals.
+				view.Const = view.Enum[0]
+			} else {
+				// The vendor's string path samples enum values using the seed
+				// and returns their native YAML types.
+				view.Type = []string{"string"}
+			}
 		}
 		views[key] = &view
 		if model.Properties != nil {
