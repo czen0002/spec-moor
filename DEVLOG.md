@@ -1,5 +1,16 @@
 # Development log
 
+## 1.2.0 (2026-12-13)
+
+Completed Milestone 1 ticket 03, Validate an inbound request against its Operation (`72963a5`).
+
+- Match literal path segments before templates and decode each segment once. Return 404 for unmatched paths and 405 with sorted `Allow` methods for unsupported methods.
+- Validate parameters, request bodies and credential presence before Rule matching. Apply the Operation override first, then the explicit CLI mode, then the Service default.
+- Enforce inbound `readOnly` properties in OpenAPI 3.0 and 3.1 while accepting undeclared headers and schema-permitted extra fields.
+- Report 400, 401 and 415 outcomes with safe Problem Details. Include JSON pointers, parameter locations and external Contract coordinates when available. Omit raw payloads and credentials.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The zero-CGO Windows amd64 cross-build also passed.
+
 ## 1.1.0 (2026-12-11)
 
 Completed Milestone 1 ticket 02, Load and index a read-only Contract (`ba9af76`).
