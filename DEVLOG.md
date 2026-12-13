@@ -1,5 +1,18 @@
 # Development log
 
+## 1.3.0 (2026-12-13)
+
+Completed Milestone 1 ticket 04, Select and validate a response representation (`834a857`).
+
+- Select the wire status separately from its exact, ranged or default Contract declaration. Honor Rule status and applicable status preferences.
+- Negotiate `Accept` against the selected response using media specificity, quality weights and exclusions. Bodyless responses skip negotiation and omit `Content-Type`.
+- Apply inbound and outbound validation modes independently. Strict mode reports an unacceptable representation as 406 and an outbound Contract Violation as 500.
+- Validate status, headers and bytes through one Operation-scoped port for live and offline callers. Enforce outbound `writeOnly` properties and preserve external Contract locations in safe diagnostics.
+
+When alternative schemas declare conflicting mappings for the same XML wire name, the decoder uses the first declaration.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The zero-CGO Windows amd64 cross-build also passed.
+
 ## 1.2.0 (2026-12-13)
 
 Completed Milestone 1 ticket 03, Validate an inbound request against its Operation (`72963a5`).
