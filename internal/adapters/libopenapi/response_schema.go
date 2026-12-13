@@ -35,9 +35,10 @@ func compileResponseSchema(model *base.Schema, opts *options.ValidationOptions, 
 }
 
 // The validator prunes required names declared beside writeOnly properties.
-// A conjunction can declare each in different members. Prepare replacements
-// before updating the response's private compiled graph so a reference used
-// elsewhere retains its own requirements.
+// A conjunction can declare each in different members, and an alternative
+// can declare writeOnly for only its matching instances. Prepare replacements
+// before updating the response's private compiled graph so shared references
+// retain their own requirements.
 func allowOmittedWriteOnly(root *jsonschema.Schema) {
 	seen := make(map[*jsonschema.Schema]bool)
 	replacements := make(map[*jsonschema.Schema]*jsonschema.Schema)
@@ -48,17 +49,21 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 		}
 		seen[schema] = true
 		writeOnly := make(map[string]bool)
+		alternatives := make(map[string][]*jsonschema.Schema)
 		responseConjunction(schema, func(member *jsonschema.Schema) {
-			for name, property := range member.Properties {
-				responseConjunction(property, func(part *jsonschema.Schema) {
-					if part.WriteOnly {
-						writeOnly[name] = true
-					}
-				})
+			responseWriteOnlyNames(member, func(name string) { writeOnly[name] = true })
+			for _, group := range [][]*jsonschema.Schema{member.OneOf, member.AnyOf} {
+				for _, branch := range group {
+					responseConjunction(branch, func(part *jsonschema.Schema) {
+						responseWriteOnlyNames(part, func(name string) {
+							alternatives[name] = append(alternatives[name], branch)
+						})
+					})
+				}
 			}
 		})
-		if len(writeOnly) != 0 {
-			if replacement := responseWithOmissions(schema, writeOnly, make(map[*jsonschema.Schema]*jsonschema.Schema)); replacement != schema {
+		if len(writeOnly) != 0 || len(alternatives) != 0 {
+			if replacement := responseWithOmissions(schema, writeOnly, alternatives, make(map[*jsonschema.Schema]*jsonschema.Schema)); replacement != schema {
 				replacements[schema] = replacement
 			}
 		}
@@ -105,6 +110,16 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 	}
 }
 
+func responseWriteOnlyNames(schema *jsonschema.Schema, visit func(string)) {
+	for name, property := range schema.Properties {
+		responseConjunction(property, func(part *jsonschema.Schema) {
+			if part.WriteOnly {
+				visit(name)
+			}
+		})
+	}
+}
+
 func responseConjunction(root *jsonschema.Schema, visit func(*jsonschema.Schema)) {
 	seen := make(map[*jsonschema.Schema]bool)
 	var walk func(*jsonschema.Schema)
@@ -122,7 +137,7 @@ func responseConjunction(root *jsonschema.Schema, visit func(*jsonschema.Schema)
 	walk(root)
 }
 
-func responseWithOmissions(schema *jsonschema.Schema, names map[string]bool, seen map[*jsonschema.Schema]*jsonschema.Schema) *jsonschema.Schema {
+func responseWithOmissions(schema *jsonschema.Schema, names map[string]bool, alternatives map[string][]*jsonschema.Schema, seen map[*jsonschema.Schema]*jsonschema.Schema) *jsonschema.Schema {
 	if schema == nil {
 		return nil
 	}
@@ -131,25 +146,49 @@ func responseWithOmissions(schema *jsonschema.Schema, names map[string]bool, see
 	}
 	seen[schema] = schema
 	result := *schema
-	result.Ref = responseWithOmissions(schema.Ref, names, seen)
-	omit := func(name string) bool { return names[name] }
-	if slices.ContainsFunc(schema.Required, omit) {
-		result.Required = slices.DeleteFunc(slices.Clone(schema.Required), omit)
-	}
-	copiedMembers := false
+	result.Ref = responseWithOmissions(schema.Ref, names, alternatives, seen)
+	var members []*jsonschema.Schema
 	for i, member := range schema.AllOf {
-		replacement := responseWithOmissions(member, names, seen)
+		replacement := responseWithOmissions(member, names, alternatives, seen)
 		if replacement == member {
 			continue
 		}
-		if !copiedMembers {
-			result.AllOf = slices.Clone(schema.AllOf)
-			copiedMembers = true
+		if members == nil {
+			members = slices.Clone(schema.AllOf)
 		}
-		result.AllOf[i] = replacement
+		members[i] = replacement
 	}
-	if result.Ref != schema.Ref || len(result.Required) != len(schema.Required) || copiedMembers {
+	for _, name := range schema.Required {
+		if branches := alternatives[name]; !names[name] && len(branches) != 0 {
+			if members == nil {
+				members = slices.Clone(schema.AllOf)
+			}
+			members = append(members, responseRequiredUnless(schema.Location, name, branches))
+		}
+	}
+	omit := func(name string) bool { return names[name] || len(alternatives[name]) != 0 }
+	if slices.ContainsFunc(schema.Required, omit) {
+		result.Required = slices.DeleteFunc(slices.Clone(schema.Required), omit)
+	}
+	if members != nil {
+		result.AllOf = members
+	}
+	if result.Ref != schema.Ref || len(result.Required) != len(schema.Required) || members != nil {
 		seen[schema] = &result
 	}
 	return seen[schema]
+}
+
+func responseRequiredUnless(location, name string, branches []*jsonschema.Schema) *jsonschema.Schema {
+	// The negative condition tests branch membership without contributing any
+	// evaluated properties. Keep the authored schema location for required.
+	matches := &jsonschema.Schema{Location: location}
+	for _, branch := range branches {
+		matches.AnyOf = append(matches.AnyOf, &jsonschema.Schema{Location: location, Ref: branch})
+	}
+	return &jsonschema.Schema{
+		Location: location,
+		If:       &jsonschema.Schema{Location: location, Not: matches},
+		Then:     &jsonschema.Schema{Location: location, Required: []string{name}},
+	}
 }

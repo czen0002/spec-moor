@@ -58,6 +58,11 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 	if header.schema.declared && header.schema.compiled == nil {
 		return validation.Violation{}, errors.New("the response header schema could not be compiled")
 	}
+	if schemaLocation := schemaNode(header.schema.model); v.locations.origins[schemaLocation] != item.SpecFile {
+		v.locations.set(&item, schemaLocation)
+	}
+	base := item
+	var writeOnly validation.Violation
 	raw := strings.Join(values, ",")
 	setSchemaLocation := func(value any, err error) {
 		node := v.locations.parameterSchemaFailure(header.schema.model, requestBodyInstance{value: value, decoded: true}, err, true, "")
@@ -68,12 +73,12 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 		if len(findings) == 0 {
 			return true
 		}
-		item.Reason = writeOnlyReason
-		v.locations.set(&item, writeOnlyNode(findings[0].schema))
+		if writeOnly.Kind == "" {
+			writeOnly = base
+			writeOnly.Reason = writeOnlyReason
+			v.locations.set(&writeOnly, writeOnlyNode(findings[0].schema))
+		}
 		return false
-	}
-	if schemaLocation := schemaNode(header.schema.model); v.locations.origins[schemaLocation] != item.SpecFile {
-		v.locations.set(&item, schemaLocation)
 	}
 	if header.media != nil {
 		value, err := v.decodeResponseContent(header.media, header.schema.model, header.mediaType, nil, []byte(raw))
@@ -89,13 +94,16 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 			return item, nil
 		}
 		if !direction(value) {
-			return item, nil
+			return writeOnly, nil
 		}
 		return validation.Violation{}, nil
 	}
 	checks := parameterChecks{direction: direction, collectionFailure: setSchemaLocation}
 	if header.schema.compiled == nil || header.acceptsWireValue(raw, checks) {
 		return validation.Violation{}, nil
+	}
+	if writeOnly.Kind != "" {
+		return writeOnly, nil
 	}
 	return item, nil
 }

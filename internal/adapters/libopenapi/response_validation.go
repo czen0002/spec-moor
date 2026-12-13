@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/validation"
@@ -217,6 +218,9 @@ func (schema responseSchema) validateValue(value any, contentType string) (any, 
 func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *base.Schema, contentType string, headers http.Header, body []byte) (any, error) {
 	decoder, mediaType, parameters := v.responseDecoders.Decoder(contentType)
 	if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") {
+		if !utf8.Valid(body) {
+			return nil, errors.New("invalid UTF-8 in JSON response")
+		}
 		// Preserve the distinction between empty bytes, JSON null and large integers.
 		data := json.NewDecoder(bytes.NewReader(body))
 		data.UseNumber()
