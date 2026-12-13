@@ -79,7 +79,7 @@ type requestValidator struct {
 	responses        map[string]operationResponses
 	responseDecoders *content.Registry
 	responseSchemas  directionalSchemas
-	renderSchemas    map[*base.Schema]*base.Schema
+	renderSchemas    map[renderRoot]*base.Schema
 	renderFormats    map[string]*jsonschema.Format
 	validator        validator.Validator
 	paths            map[string]validationPath

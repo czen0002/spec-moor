@@ -128,6 +128,54 @@ paths:
 	}
 }
 
+func TestCompiledRendererSynthesizesPlainScalarEnums(t *testing.T) {
+	for _, tc := range []struct{ name, schema, body string }{
+		{"nullable boolean", `{type: [boolean, 'null'], enum: [false, null]}`, "false"},
+		{"nullable boolean reversed", `{type: ['null', boolean], enum: [null, false]}`, "false"},
+		{"mixed string", `{type: [object, string], enum: [OK, {name: object}]}`, "OK"},
+		{"mixed string reversed", `{type: [string, object], enum: [{name: object}, OK]}`, "OK"},
+		{"untyped", `{enum: [[], null, OK]}`, "OK"},
+		{"wrapped enum", `{allOf: [{anyOf: [{type: object}, {enum: [false, {name: object}, OK]}]}, {type: string}]}`, "OK"},
+		{"typed number", `{type: integer, enum: [1.5, 7.0, true]}`, "7.0"},
+		{"const takes precedence", `{type: string, const: OK, enum: [GO, OK]}`, "OK"},
+		{"objects only", `{enum: [{name: object}]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '200':
+          description: Sample
+          content:
+            text/plain:
+              schema: `+tc.schema+"\n")
+			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			op, _ := c.ResolveOperation("sample")
+			for _, seed := range []int64{1, 2, 3, 42} {
+				g := generator.New(config.Generation{Seed: seed}, adapter, adapter)
+				result := g.Respond(&op, nil, config.Strict, generator.Preference{})
+				if tc.body == "" {
+					if result.Status != http.StatusNotImplemented || result.Problem == nil ||
+						result.Problem.Type != "https://specmoor.dev/problems/unsupported-response-media-type" {
+						t.Errorf("seed %d response = %+v, want unsupported response media", seed, result)
+					}
+				} else if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK || string(result.Body) != tc.body {
+					t.Errorf("seed %d response = %+v, body = %q, want %q", seed, result, result.Body, tc.body)
+				}
+			}
+		})
+	}
+}
+
 func TestCompiledRendererProjectsNestedResponseFields(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
@@ -180,6 +228,14 @@ func TestCompiledRendererPreservesEnumOnlyScalarLiterals(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0",
 		`{type: object, required: [amount, names], properties: {amount: {enum: [9007199254740993]}, names: {type: array, items: {enum: [OK]}}}}`,
 		`{"amount":9007199254740993,"names":["OK"]}`)
+}
+
+func TestCompiledRendererSynthesizesNestedComposedScalars(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: object, required: [label, flags, overlap], properties: {
+                label: {type: string, anyOf: [{type: object}, {const: OK}]},
+                flags: {type: array, items: {type: boolean, oneOf: [{type: object}, {const: false}]}},
+                overlap: {type: string, pattern: '^GO$', oneOf: [{const: OK}, {type: string}]}}}`,
+		`{"flags":[false],"label":"OK","overlap":"GO"}`)
 }
 
 func TestCompiledRendererRepairsExactNumericRegions(t *testing.T) {

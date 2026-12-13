@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"mime"
 	"slices"
 
 	"github.com/pb33f/go-yaml"
@@ -14,6 +15,13 @@ import (
 type renderSchemaKey struct {
 	model    *base.Schema
 	required string
+	scalars  scalarKinds
+	nested   bool
+}
+
+type renderRoot struct {
+	model *base.Schema
+	plain bool
 }
 
 // buildRenderSchemas creates an immutable view for synthesis. The renderer
@@ -21,35 +29,50 @@ type renderSchemaKey struct {
 // required is empty. Retaining the original schema for repair keeps its full
 // conjunctions and the authored numeric constraints available. Leave
 // dependentSchemas to validation because the renderer assumes object triggers.
-func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
-	roots := make(map[*base.Schema]*base.Schema)
+func (v *requestValidator) buildRenderSchemas() map[renderRoot]*base.Schema {
+	roots := make(map[renderRoot]*base.Schema)
 	views := make(map[renderSchemaKey]*base.Schema)
-	var visit func(*base.Schema, []string) *base.Schema
-	proxy := func(original *base.SchemaProxy, required []string) *base.SchemaProxy {
+	var visit func(*base.Schema, []string, scalarKinds, bool) *base.Schema
+	proxy := func(original *base.SchemaProxy, required []string, scalars scalarKinds, nested bool) *base.SchemaProxy {
 		if original == nil {
 			return nil
 		}
-		schema := visit(original.Schema(), required)
+		schema := visit(original.Schema(), required, scalars, nested)
 		if original.IsReference() {
 			return base.CreateSchemaProxyRefWithSchema(original.GetReference(), schema)
 		}
 		return base.CreateSchemaProxy(schema)
 	}
-	members := func(original []*base.SchemaProxy, required []string) []*base.SchemaProxy {
+	members := func(original []*base.SchemaProxy, required []string, scalars scalarKinds) []*base.SchemaProxy {
 		translated := slices.Clone(original)
 		for i, member := range translated {
-			translated[i] = proxy(member, required)
+			translated[i] = proxy(member, required, scalars, false)
 		}
 		return translated
 	}
-	visit = func(original *base.Schema, inherited []string) *base.Schema {
+	visit = func(original *base.Schema, inherited []string, scalars scalarKinds, nested bool) *base.Schema {
 		if original == nil {
 			return nil
 		}
 		model := semanticSchema(v.responseSchemas.semantic, original)
-		required := requiredProperties(inherited, v.generationConjunction(nil, []*base.Schema{model}))
+		parts := v.generationConjunction(nil, []*base.Schema{model})
+		selectNested := nested && hasScalarComposition(model) && slices.ContainsFunc(parts, declaresScalarType)
+		if selectNested {
+			scalars = allPlainScalarKinds | scalarNull
+		}
+		if scalars != 0 {
+			for _, part := range parts {
+				if len(part.Type) != 0 {
+					scalars &= scalarTypeKinds(part.Type)
+				}
+			}
+			if scalars == 0 {
+				return &base.Schema{}
+			}
+		}
+		required := requiredProperties(inherited, parts)
 		encoded, _ := json.Marshal(required)
-		key := renderSchemaKey{model, string(encoded)}
+		key := renderSchemaKey{model, string(encoded), scalars, selectNested}
 		if view, exists := views[key]; exists {
 			return view
 		}
@@ -60,7 +83,24 @@ func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
 			MinLength: model.MinLength, MaxLength: model.MaxLength, Minimum: model.Minimum, Maximum: model.Maximum,
 			MinItems: model.MinItems, Items: model.Items,
 		}
-		if view.Const == nil && len(view.Enum) != 0 &&
+		if scalars != 0 {
+			view.Type = slices.DeleteFunc(slices.Clone(view.Type), func(kind string) bool {
+				return scalarTypeKinds([]string{kind})&scalars == 0
+			})
+		}
+		if scalars != 0 && (view.Const != nil || len(view.Enum) != 0) {
+			if view.Const != nil && scalarLiteralKind(view.Const)&scalars == 0 {
+				return &base.Schema{}
+			}
+			if view.Const == nil {
+				view.Enum = slices.DeleteFunc(slices.Clone(view.Enum), func(node *yaml.Node) bool {
+					return scalarLiteralKind(node)&scalars == 0
+				})
+				if len(view.Enum) == 0 {
+					return &base.Schema{}
+				}
+			}
+		} else if view.Const == nil && len(view.Enum) != 0 &&
 			(slices.Contains(view.Type, "boolean") || len(view.Type) == 0 && !slices.ContainsFunc(view.Enum, func(node *yaml.Node) bool {
 				return !plainScalarLiteral(node)
 			})) {
@@ -78,16 +118,16 @@ func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
 			view.Properties = orderedmap.New[string, *base.SchemaProxy]()
 			for _, name := range required {
 				if property := model.Properties.GetOrZero(name); property != nil {
-					view.Properties.Set(name, proxy(property, nil))
+					view.Properties.Set(name, proxy(property, nil, 0, true))
 					view.Required = append(view.Required, name)
 				}
 			}
 		}
-		view.AllOf = members(model.AllOf, required)
-		view.OneOf, view.AnyOf = members(model.OneOf, nil), members(model.AnyOf, nil)
+		view.AllOf = members(model.AllOf, required, scalars)
+		view.OneOf, view.AnyOf = members(model.OneOf, nil, scalars), members(model.AnyOf, nil, scalars)
 		if model.Items != nil && model.Items.IsA() {
 			items := *model.Items
-			items.A = proxy(items.A, nil)
+			items.A = proxy(items.A, nil, 0, true)
 			view.Items = &items
 		}
 		if model.MinLength == nil && model.MaxLength != nil && *model.MaxLength > 0 && *model.MaxLength < 3 {
@@ -98,16 +138,49 @@ func (v *requestValidator) buildRenderSchemas() map[*base.Schema]*base.Schema {
 		if unsafeRenderRange(model.Minimum, model.Maximum) {
 			view.Minimum, view.Maximum = nil, nil
 		}
+		if selectNested {
+			projectNestedScalar(&view)
+		}
 		return &view
 	}
 	for _, operation := range v.responses {
 		for _, response := range operation.declarations {
-			for _, schema := range response.media {
-				roots[schema.model] = visit(schema.model, nil)
+			for media, schema := range response.media {
+				kind, _, _ := mime.ParseMediaType(media)
+				plain := kind == "text/plain"
+				var scalars scalarKinds
+				if plain {
+					scalars = allPlainScalarKinds
+				}
+				roots[renderRoot{schema.model, plain}] = visit(schema.model, nil, scalars, false)
 			}
 		}
 	}
 	return roots
+}
+
+// The renderer handles scalar types before visiting alternatives. Surface the
+// eligible alternatives directly for a nested scalar so it renders from them.
+func projectNestedScalar(view *base.Schema) {
+	choices := scalarRenderBranches(view, true, make(map[*base.Schema]bool))
+	switch len(choices) {
+	case 0:
+		return
+	case 1:
+		*view = *choices[0]
+		return
+	}
+	if slices.ContainsFunc(choices, func(choice *base.Schema) bool { return choice.Const == nil }) {
+		// Preserve the original sampler for open-ended alternatives. Trying
+		// a fixed first branch could prevent a valid oneOf result on every seed.
+		return
+	}
+	literals := make([]*yaml.Node, 0, len(choices))
+	for _, choice := range choices {
+		literals = append(literals, choice.Const)
+	}
+	// The renderer's string path uses its per-attempt seed for enum values.
+	*view = base.Schema{Type: []string{"string"}, Enum: literals}
 }
 
 func requiredProperties(inherited []string, parts []*base.Schema) []string {

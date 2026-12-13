@@ -31,10 +31,10 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	}
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
-	view := v.renderSchemas[schema.model]
 	plain := mediaType == "text/plain"
-	if view != nil && (len(view.AllOf) != 0 || len(view.OneOf) != 0 || len(view.AnyOf) != 0) &&
-		(plain || slices.ContainsFunc(v.generationConjunction(nil, []*base.Schema{schema.model}), declaresScalarType)) {
+	view := v.renderSchemas[renderRoot{schema.model, plain}]
+	if view != nil && (plain || hasScalarComposition(view) &&
+		slices.ContainsFunc(v.generationConjunction(nil, []*base.Schema{schema.model}), declaresScalarType)) {
 		if branches := scalarRenderBranches(view, plain, make(map[*base.Schema]bool)); len(branches) != 0 {
 			view = branches[uint64(seed)%uint64(len(branches))]
 		}
@@ -71,18 +71,25 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 // Collect scalar rendering choices in declaration order. Different attempt
 // seeds can select different alternatives; repair and validation still use the
 // original schema.
-func scalarRenderBranches(schema *base.Schema, plain bool, seen map[*base.Schema]bool) []*base.Schema {
+func scalarRenderBranches(schema *base.Schema, filteredLiterals bool, seen map[*base.Schema]bool) []*base.Schema {
 	if schema == nil || seen[schema] {
 		return nil
 	}
 	seen[schema] = true
 	if schema.Const != nil {
-		if plainScalarLiteral(schema.Const) || !plain && schema.Const.ShortTag() == "!!null" {
+		if plainScalarLiteral(schema.Const) || schema.Const.ShortTag() == "!!null" {
 			return []*base.Schema{schema}
 		}
 		return nil
 	}
-	scalar := slices.ContainsFunc(schema.Type, plainScalarType) || !plain && slices.Contains(schema.Type, "null")
+	if filteredLiterals && len(schema.Enum) != 0 {
+		choices := make([]*base.Schema, 0, len(schema.Enum))
+		for _, literal := range schema.Enum {
+			choices = append(choices, &base.Schema{Const: literal})
+		}
+		return choices
+	}
+	scalar := slices.ContainsFunc(schema.Type, plainScalarType) || slices.Contains(schema.Type, "null")
 	if len(schema.Type) != 0 && !scalar {
 		return nil
 	}
@@ -94,7 +101,7 @@ func scalarRenderBranches(schema *base.Schema, plain bool, seen map[*base.Schema
 		if member == nil {
 			continue
 		}
-		branches := scalarRenderBranches(member.Schema(), plain, seen)
+		branches := scalarRenderBranches(member.Schema(), filteredLiterals, seen)
 		if slices.ContainsFunc(branches, func(branch *base.Schema) bool {
 			return branch.Const != nil || len(branch.Enum) != 0
 		}) {
@@ -106,7 +113,7 @@ func scalarRenderBranches(schema *base.Schema, plain bool, seen map[*base.Schema
 	for _, members := range [][]*base.SchemaProxy{schema.OneOf, schema.AnyOf} {
 		for _, member := range members {
 			if member != nil {
-				choices = append(choices, scalarRenderBranches(member.Schema(), plain, seen)...)
+				choices = append(choices, scalarRenderBranches(member.Schema(), filteredLiterals, seen)...)
 			}
 		}
 	}
@@ -120,6 +127,10 @@ func scalarRenderBranches(schema *base.Schema, plain bool, seen map[*base.Schema
 		return []*base.Schema{schema}
 	}
 	return nil
+}
+
+func hasScalarComposition(schema *base.Schema) bool {
+	return len(schema.AllOf) != 0 || len(schema.OneOf) != 0 || len(schema.AnyOf) != 0
 }
 
 func declaresScalarType(schema *base.Schema) bool {
@@ -144,6 +155,58 @@ func plainScalarLiteral(node *yaml.Node) bool {
 		return true
 	}
 	return false
+}
+
+type scalarKinds uint8
+
+const (
+	scalarString scalarKinds = 1 << iota
+	scalarBoolean
+	scalarInteger
+	scalarFractional
+	scalarNull
+	allPlainScalarKinds = scalarString | scalarBoolean | scalarInteger | scalarFractional
+)
+
+func scalarTypeKinds(types []string) scalarKinds {
+	var kinds scalarKinds
+	for _, kind := range types {
+		switch kind {
+		case "string":
+			kinds |= scalarString
+		case "boolean":
+			kinds |= scalarBoolean
+		case "integer":
+			kinds |= scalarInteger
+		case "number":
+			kinds |= scalarInteger | scalarFractional
+		case "null":
+			kinds |= scalarNull
+		}
+	}
+	return kinds
+}
+
+func scalarLiteralKind(node *yaml.Node) scalarKinds {
+	if node == nil {
+		return 0
+	}
+	switch node.ShortTag() {
+	case "!!str":
+		return scalarString
+	case "!!bool":
+		return scalarBoolean
+	case "!!null":
+		return scalarNull
+	case "!!int", "!!float":
+		if n := authoredNumber(node); n != nil {
+			if n.IsInt() {
+				return scalarInteger
+			}
+			return scalarFractional
+		}
+	}
+	return 0
 }
 
 func plainResponse(body []byte) ([]byte, error) {
