@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 
@@ -80,9 +81,21 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 		applied.Code = preferred.Code
 	}
 	if target.MediaType != "" && !g.config.IgnoreExamples {
-		body, name := g.content.Examples(target).selectBody(preferred.Example)
-		if body != nil {
-			applied.Example = name
+		examples := g.content.Examples(target)
+		if body := examples.Named[preferred.Example]; preferred.Example != "" && body != nil {
+			body = bytes.Clone(body)
+			// Eligibility is independent of the enforcement mode for ordinary examples.
+			findings, err := g.validator.ValidateResponse(target.Operation, target.Status, headers, body)
+			if err != nil || len(findings) == 0 {
+				result.Source, result.OutboundMode, result.Err = ExampleResponse, mode, err
+				if err != nil {
+					return result
+				}
+				applied.Example = preferred.Example
+				return result.serve(target, headers, body, applied)
+			}
+		}
+		if body := examples.defaultBody(); body != nil {
 			return g.example(result, target, headers, body, mode, applied)
 		}
 	}
@@ -98,7 +111,7 @@ func (g Generator) example(result Result, target Target, headers http.Header, bo
 	case outbound.Problem != nil:
 		result.Status, result.Problem, result.Headers = outbound.Problem.Status, outbound.Problem, outbound.ProblemHeaders
 	default:
-		result.Status, result.Headers, result.Body, result.AppliedPreference = target.Status, headers, body, applied
+		return result.serve(target, headers, body, applied)
 	}
 	return result
 }
@@ -119,12 +132,16 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 		}
 		finalViolations, result.Err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
 		if result.Err == nil && len(finalViolations) == 0 {
-			result.Status, result.Headers, result.Body, result.AppliedPreference = target.Status, headers, candidate, applied
-			return result
+			return result.serve(target, headers, candidate, applied)
 		}
 	}
 	result.Violations = append(result.Violations, finalViolations...)
 	return result.reject(validation.GenerationFailureProblem(target.Operation, finalViolations))
+}
+
+func (r Result) serve(target Target, headers http.Header, body []byte, applied Preference) Result {
+	r.Status, r.Headers, r.Body, r.AppliedPreference = target.Status, headers, body, applied
+	return r
 }
 
 func (r Result) reject(problem *validation.Problem) Result {

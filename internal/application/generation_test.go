@@ -83,7 +83,7 @@ rules:
 					t.Fatalf("strict invalid example = %+v", invalid)
 				}
 			case config.Warning, config.Disabled:
-				if invalid.Status != 200 || string(invalid.Body) != "false" || invalid.AppliedPreference.Example != "invalid" ||
+				if invalid.Status != 200 || string(invalid.Body) != "false" || invalid.AppliedPreference != (generator.Preference{}) ||
 					(len(invalid.Violations) > 0) != (mode == config.Warning) {
 					t.Fatalf("invalid example = %+v", invalid)
 				}

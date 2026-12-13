@@ -87,16 +87,23 @@ func compileValidationResponses(paths *v3.Paths, version float32) map[string]ope
 	return result
 }
 
-func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]validation.Violation, error) {
+func (v *requestValidator) operationResponses(op *contract.Operation) (operationResponses, error) {
 	if op == nil || v.contract == nil {
-		return nil, errors.New("response validation requires a compiled Operation")
+		return operationResponses{}, errors.New("response validation requires a compiled Operation")
 	}
 	operation, found := v.contract.OperationByMethodPath(op.Method(), op.Path())
 	if !found || operation != *op {
-		return nil, errors.New("the Operation does not belong to this compiled Contract")
+		return operationResponses{}, errors.New("the Operation does not belong to this compiled Contract")
 	}
-	responses := v.responses[operation.Method()+" "+operation.Path()]
-	declaration := operation.ResponseDeclaration(status)
+	return v.responses[operation.Method()+" "+operation.Path()], nil
+}
+
+func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]validation.Violation, error) {
+	responses, err := v.operationResponses(op)
+	if err != nil {
+		return nil, err
+	}
+	declaration := op.ResponseDeclaration(status)
 	response, found := responses.declarations[declaration.Key]
 	if !found {
 		item := responseViolation(validation.StatusViolation, "The response status is undeclared for the Operation.")
@@ -117,7 +124,7 @@ func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, 
 		}
 		findings = append(findings, headerFindings...)
 	}
-	bodyFindings, err := v.checkResponseBody(&operation, status, declaration.MediaTypes, response, canonical, body)
+	bodyFindings, err := v.checkResponseBody(op, status, declaration.MediaTypes, response, canonical, body)
 	return append(findings, bodyFindings...), err
 }
 

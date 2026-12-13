@@ -30,7 +30,13 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	}
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
-	value, err := r.RenderSchemaWithError(v.renderSchemas[schema.model])
+	view := v.renderSchemas[schema.model]
+	if mediaType == "text/plain" && view != nil && (len(view.OneOf) != 0 || len(view.AnyOf) != 0) {
+		if scalar := plainScalarBranch(view, make(map[*base.Schema]bool)); scalar != nil {
+			view = scalar
+		}
+	}
+	value, err := r.RenderSchemaWithError(view)
 	if err != nil {
 		return nil, errGeneration
 	}
@@ -57,6 +63,42 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 		return plainResponse(body)
 	}
 	return body, nil
+}
+
+// Select a scalar schema for rendering. Repair still follows the applicable
+// constraints in the original schema, and validation checks the whole response.
+func plainScalarBranch(schema *base.Schema, seen map[*base.Schema]bool) *base.Schema {
+	if schema == nil || seen[schema] {
+		return nil
+	}
+	seen[schema] = true
+	if schema.Const != nil {
+		switch schema.Const.ShortTag() {
+		case "!!str", "!!int", "!!float", "!!bool":
+			return schema
+		default:
+			return nil
+		}
+	}
+	if len(schema.Type) != 0 {
+		for _, kind := range schema.Type {
+			switch kind {
+			case "string", "integer", "number", "boolean":
+				return schema
+			}
+		}
+		return nil
+	}
+	for _, members := range [][]*base.SchemaProxy{schema.OneOf, schema.AnyOf} {
+		for _, member := range members {
+			if member != nil {
+				if branch := plainScalarBranch(member.Schema(), seen); branch != nil {
+					return branch
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func plainResponse(body []byte) ([]byte, error) {
@@ -122,17 +164,13 @@ func exampleBytes(node *yaml.Node, mediaType string) []byte {
 }
 
 func (v *requestValidator) generationMedia(target generator.Target) (*v3.MediaType, responseSchema) {
-	op := target.Operation
-	if op == nil || v.contract == nil {
+	responses, err := v.operationResponses(target.Operation)
+	if err != nil {
 		return nil, responseSchema{}
 	}
-	operation, found := v.contract.OperationByMethodPath(op.Method(), op.Path())
-	if !found || operation != *op {
-		return nil, responseSchema{}
-	}
-	declaration := operation.ResponseDeclaration(target.Status)
+	declaration := target.Operation.ResponseDeclaration(target.Status)
 	media := validation.FindResponseMediaType(declaration.MediaTypes, target.MediaType)
-	response := v.responses[operation.Method()+" "+operation.Path()].declarations[declaration.Key]
+	response := responses.declarations[declaration.Key]
 	if response.model == nil || media == "" {
 		return nil, responseSchema{}
 	}

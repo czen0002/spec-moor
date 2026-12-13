@@ -1,6 +1,7 @@
 package libopenapi_test
 
 import (
+	"net/http"
 	"path/filepath"
 	"testing"
 
@@ -32,20 +33,21 @@ func TestFallbackGenerationRegressionAcrossTwentySeeds(t *testing.T) {
 					if !ok {
 						t.Fatalf("missing Operation %s", anchor)
 					}
-					first, final := 0, 0
-					for seed := int64(1); seed <= trials; seed++ {
-						settings := config.Generation{Seed: seed, IgnoreExamples: true}
+					respond := func(seed int64, retries int) (generator.Result, bool) {
+						settings := config.Generation{Seed: seed, IgnoreExamples: true, MaxRetries: retries}
 						g := generator.New(settings, adapter, adapter)
 						result := g.Respond(&op, nil, config.Strict, generator.Preference{})
-						if result.Problem == nil && result.Err == nil && result.Status == 200 && result.Source == generator.GeneratedResponse {
+						return result, result.Problem == nil && result.Err == nil &&
+							result.Status == http.StatusOK && result.Source == generator.GeneratedResponse
+					}
+					first, final := 0, 0
+					for seed := int64(1); seed <= trials; seed++ {
+						if _, ok := respond(seed, 0); ok {
 							first++
 							final++
 							continue
 						}
-						settings.MaxRetries = 3
-						g = generator.New(settings, adapter, adapter)
-						result = g.Respond(&op, nil, config.Strict, generator.Preference{})
-						if result.Problem == nil && result.Err == nil && result.Status == 200 && result.Source == generator.GeneratedResponse {
+						if result, ok := respond(seed, 3); ok {
 							final++
 						} else {
 							t.Logf("base seed %d exhausted its budget: %v, %v", seed, result.Problem, result.Err)

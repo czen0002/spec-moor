@@ -68,6 +68,52 @@ paths:
 	}
 }
 
+func TestCompiledRendererSynthesizesPlainScalarAlternatives(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema, body, problem string
+	}{
+		{"oneOf object first", "{oneOf: [{type: object}, {type: string, const: OK}]}", "OK", ""},
+		{"oneOf scalar first", "{oneOf: [{type: string, const: OK}, {type: object}]}", "OK", ""},
+		{"anyOf array first", "{anyOf: [{type: array, items: {type: integer}}, {type: string, const: OK}]}", "OK", ""},
+		{"anyOf scalar first", "{anyOf: [{type: string, const: OK}, {type: array, items: {type: integer}}]}", "OK", ""},
+		{"nested alternatives", "{oneOf: [{type: object}, {anyOf: [{type: array}, {const: false}]}]}", "false", ""},
+		{"outer scalar constraints", "{type: string, enum: [OK], anyOf: [{type: object}, {type: number}, {type: string}]}", "OK", ""},
+		{"objects only", "{oneOf: [{type: object}, {type: object, required: [name]}]}", "", "unsupported-response-media-type"},
+		{"arrays only", "{anyOf: [{type: array, items: {type: integer}}, {type: array, items: {type: string}}]}", "", "unsupported-response-media-type"},
+		{"overlapping scalar branches", "{oneOf: [{type: object}, {const: OK}, {type: string}]}", "", "response-generation-failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            text/plain:
+              schema: `+tc.schema+"\n")
+			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			op, _ := c.ResolveOperation("GET /sample")
+			g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
+			result := g.Respond(&op, nil, config.Disabled, generator.Preference{})
+			if tc.problem != "" {
+				if result.Problem == nil || result.Problem.Type != "https://specmoor.dev/problems/"+tc.problem {
+					t.Fatalf("problem = %+v, want %s", result.Problem, tc.problem)
+				}
+			} else if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK || string(result.Body) != tc.body {
+				t.Fatalf("response = %+v, body = %q, want %q", result, result.Body, tc.body)
+			}
+		})
+	}
+}
+
 func TestCompiledRendererProjectsNestedResponseFields(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0

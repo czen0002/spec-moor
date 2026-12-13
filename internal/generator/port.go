@@ -17,7 +17,7 @@ type SchemaRenderer interface {
 	Render(Target, int64) ([]byte, error)
 }
 
-// Examples contains eligible, wire-encoded examples for a representation.
+// Examples contains wire-encoded examples for a representation.
 type Examples struct {
 	Singular []byte
 	Named    map[string][]byte
