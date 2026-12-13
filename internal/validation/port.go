@@ -1,0 +1,19 @@
+package validation
+
+import (
+	"net/http"
+
+	"github.com/czen/specmoor/internal/contract"
+)
+
+// ResponseValidator checks status, headers and body for an already selected
+// Operation. It detects Contract Violations without applying an enforcement mode.
+type ResponseValidator interface {
+	ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]Violation, error)
+}
+
+// Validator checks both directions against the Operations of one Contract.
+type Validator interface {
+	RequestValidator
+	ResponseValidator
+}

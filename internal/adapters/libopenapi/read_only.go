@@ -12,15 +12,26 @@ import (
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
+type schemaDirection string
+
+const (
+	requestDirection  schemaDirection = "readOnly"
+	responseDirection schemaDirection = "writeOnly"
+)
+
 // Rendering a branch mutates the pinned parser's schema state. Compile all
 // reachable branch matchers before the validator can serve requests.
-func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.Schema]func(any) bool {
+func compileBranchMatchers(paths *v3.Paths, version float32, direction schemaDirection) map[*base.Schema]func(any) bool {
 	matchers := make(map[*base.Schema]func(any) bool)
 	if paths == nil {
 		return matchers
 	}
 	opts := options.NewValidationOptions(options.WithFormatAssertions())
 	defer opts.Release()
+	purpose := schema_validation.SchemaValidationPurposeRequestBody
+	if direction == responseDirection {
+		purpose = schema_validation.SchemaValidationPurposeResponseBody
+	}
 	seen := make(map[*base.Schema]bool)
 	compile := func(schema *base.Schema) {
 		if _, exists := matchers[schema]; schema == nil || exists {
@@ -28,7 +39,7 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 		}
 		matchers[schema] = nil
 		compiled, err := schema_validation.CompileSchemaForValidation(
-			schema, schema_validation.SchemaValidationPurposeRequestBody, opts, version)
+			schema, purpose, opts, version)
 		if err == nil && compiled != nil && compiled.CompiledSchema != nil {
 			compiledSchema := compiled.CompiledSchema
 			matchers[schema] = func(data any) bool { return compiledSchema.Validate(data) == nil }
@@ -85,9 +96,28 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 			}
 		}
 	}
+	visitContent := func(media *v3.MediaType) {
+		visit(media.Schema.Schema())
+	}
 	for _, path := range paths.PathItems.FromOldest() {
-		visitParameters(path.Parameters)
+		if direction == requestDirection {
+			visitParameters(path.Parameters)
+		}
 		for _, op := range path.GetOperations().FromOldest() {
+			if direction == responseDirection {
+				for _, response := range responseEntries(op.Responses) {
+					for _, media := range response.Content.FromOldest() {
+						visitContent(media)
+					}
+					for _, header := range response.Headers.FromOldest() {
+						visit(header.Schema.Schema())
+						if media := header.Content.First(); media != nil {
+							visitContent(media.Value())
+						}
+					}
+				}
+				continue
+			}
 			visitParameters(op.Parameters)
 			if op.RequestBody == nil {
 				continue
@@ -100,13 +130,13 @@ func compileReadOnlyBranchMatchers(paths *v3.Paths, version float32) map[*base.S
 	return matchers
 }
 
-type readOnlyLocation struct {
+type directionalLocation struct {
 	pointer  string
 	private  bool
 	property bool
 }
 
-func (l readOnlyLocation) child(name string, private, property bool) readOnlyLocation {
+func (l directionalLocation) child(name string, private, property bool) directionalLocation {
 	l.private = l.private || private
 	l.property = property
 	if !l.private {
@@ -115,15 +145,16 @@ func (l readOnlyLocation) child(name string, private, property bool) readOnlyLoc
 	return l
 }
 
-type readOnlyFinding struct {
+type directionalFinding struct {
 	pointer string
 	schema  *base.Schema
 }
 
-type readOnlyCollector struct {
-	validator *requestValidator
-	findings  []readOnlyFinding
-	seen      map[readOnlyFinding]bool
+type directionalCollector struct {
+	matchers  map[*base.Schema]func(any) bool
+	direction schemaDirection
+	findings  []directionalFinding
+	seen      map[directionalFinding]bool
 }
 
 const readOnlyReason = "The request contains a read-only property."
@@ -164,9 +195,13 @@ func (v *requestValidator) parameterDirection(parameter *v3.Parameter, schema *b
 	}
 }
 
-func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any) []readOnlyFinding {
-	collector := readOnlyCollector{validator: v, seen: make(map[readOnlyFinding]bool)}
-	collector.walk(schema, data, readOnlyLocation{}, make(map[*base.Schema]bool))
+func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any) []directionalFinding {
+	return findDirectionalProperties(v.branchMatchers, requestDirection, schema, data)
+}
+
+func findDirectionalProperties(matchers map[*base.Schema]func(any) bool, direction schemaDirection, schema *base.Schema, data any) []directionalFinding {
+	collector := directionalCollector{matchers: matchers, direction: direction, seen: make(map[directionalFinding]bool)}
+	collector.walk(schema, data, directionalLocation{}, make(map[*base.Schema]bool))
 	return collector.findings
 }
 
@@ -174,15 +209,19 @@ func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any)
 // names do not depend on the pinned strict validator's display-path syntax.
 // Return the property names or array indexes evaluated by this schema so an
 // enclosing applicator can apply unevaluated constraints to the remainder.
-func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnlyLocation, visited map[*base.Schema]bool) map[string]bool {
+func (c *directionalCollector) walk(schema *base.Schema, data any, location directionalLocation, visited map[*base.Schema]bool) map[string]bool {
 	if schema == nil || visited[schema] {
 		return nil
 	}
 	visited[schema] = true
 	defer delete(visited, schema)
 
-	if location.property && schema.ReadOnly != nil && *schema.ReadOnly {
-		finding := readOnlyFinding{location.pointer, schema}
+	annotation := schema.ReadOnly
+	if c.direction == responseDirection {
+		annotation = schema.WriteOnly
+	}
+	if location.property && annotation != nil && *annotation {
+		finding := directionalFinding{location.pointer, schema}
 		if !c.seen[finding] {
 			c.seen[finding] = true
 			c.findings = append(c.findings, finding)
@@ -197,14 +236,14 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 		walkBranch(branch.Schema())
 	}
 	for _, branch := range schema.AnyOf {
-		if candidate := branch.Schema(); c.validator.matchesBranch(candidate, data) {
+		if candidate := branch.Schema(); c.matchesBranch(candidate, data) {
 			walkBranch(candidate)
 		}
 	}
 	var selected *base.Schema
 	for _, branch := range schema.OneOf {
 		candidate := branch.Schema()
-		if !c.validator.matchesBranch(candidate, data) {
+		if !c.matchesBranch(candidate, data) {
 			continue
 		}
 		if selected != nil {
@@ -218,7 +257,7 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 	}
 	if condition := schema.If.Schema(); condition != nil {
 		branch := schema.Else
-		if c.validator.matchesBranch(condition, data) {
+		if c.matchesBranch(condition, data) {
 			walkBranch(condition)
 			branch = schema.Then
 		}
@@ -239,7 +278,7 @@ func (c *readOnlyCollector) walk(schema *base.Schema, data any, location readOnl
 	return evaluated
 }
 
-func (c *readOnlyCollector) walkArray(schema *base.Schema, array []any, location readOnlyLocation, evaluated map[string]bool) {
+func (c *directionalCollector) walkArray(schema *base.Schema, array []any, location directionalLocation, evaluated map[string]bool) {
 	contains := schema.Contains.Schema()
 	for i, item := range array {
 		index := strconv.Itoa(i)
@@ -252,7 +291,7 @@ func (c *readOnlyCollector) walkArray(schema *base.Schema, array []any, location
 			evaluated[index] = true
 			c.walk(schema.Items.A.Schema(), item, child, make(map[*base.Schema]bool))
 		}
-		if c.validator.matchesBranch(contains, item) {
+		if c.matchesBranch(contains, item) {
 			evaluated[index] = true
 			c.walk(contains, item, child, make(map[*base.Schema]bool))
 		}
@@ -263,7 +302,7 @@ func (c *readOnlyCollector) walkArray(schema *base.Schema, array []any, location
 	}
 }
 
-func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]any, location readOnlyLocation, evaluated map[string]bool) {
+func (c *directionalCollector) walkObject(schema *base.Schema, object map[string]any, location directionalLocation, evaluated map[string]bool) {
 	for name, proxy := range schema.Properties.FromOldest() {
 		if value, present := object[name]; present {
 			evaluated[name] = true
@@ -310,7 +349,7 @@ func (c *readOnlyCollector) walkObject(schema *base.Schema, object map[string]an
 	}
 }
 
-func (v *requestValidator) matchesBranch(schema *base.Schema, data any) bool {
-	match := v.branchMatchers[schema]
+func (c *directionalCollector) matchesBranch(schema *base.Schema, data any) bool {
+	match := c.matchers[schema]
 	return match != nil && match(data)
 }

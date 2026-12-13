@@ -6,7 +6,7 @@ import (
 	"github.com/czen/specmoor/internal/contract"
 )
 
-// ViolationKind identifies which part of the request violated the Contract.
+// ViolationKind identifies which part of the exchange violated the Contract.
 type ViolationKind string
 
 const (
@@ -14,14 +14,17 @@ const (
 	ParameterViolation  ViolationKind = "parameter"
 	CredentialViolation ViolationKind = "credential"
 	MediaTypeViolation  ViolationKind = "media-type"
+	AcceptViolation     ViolationKind = "accept"
+	StatusViolation     ViolationKind = "status"
 
-	InboundDirection = "inbound"
+	InboundDirection  = "inbound"
+	OutboundDirection = "outbound"
 
 	ProblemMediaType = "application/problem+json"
 )
 
 // Violation contains only Contract-derived locations and safe reasons. A
-// present empty Pointer identifies the whole request body.
+// present empty Pointer identifies the whole body.
 type Violation struct {
 	Kind              ViolationKind `json:"kind"`
 	Direction         string        `json:"direction"`
@@ -34,7 +37,7 @@ type Violation struct {
 	SpecColumn        int           `json:"specColumn,omitempty"`
 }
 
-// Problem is a safe RFC 9457 response to an inbound rejection.
+// Problem is a safe RFC 9457 response to a rejection.
 type Problem struct {
 	Type            string      `json:"type"`
 	Title           string      `json:"title"`
@@ -55,9 +58,15 @@ func requestProblem(status int, op *contract.Operation, violations []Violation) 
 		slug, detail = "operation-not-found", "The Contract defines no Operation for this path."
 	case http.StatusMethodNotAllowed:
 		slug, detail = "method-not-allowed", "The Contract does not allow this method for the matched path."
+	case http.StatusNotAcceptable:
+		slug, detail = "not-acceptable", "The selected response offers no acceptable media type."
 	case http.StatusUnsupportedMediaType:
 		slug, detail = "unsupported-media-type", "The request media type is unsupported by the Operation."
 	}
+	return newProblem(status, slug, detail, op, violations)
+}
+
+func newProblem(status int, slug, detail string, op *contract.Operation, violations []Violation) *Problem {
 	problem := &Problem{
 		Type: "https://specmoor.dev/problems/" + slug, Title: http.StatusText(status),
 		Status: status, Detail: detail, Violations: violations,

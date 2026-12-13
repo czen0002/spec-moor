@@ -117,6 +117,7 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 			for method, op := range item.GetOperations().FromOldest() {
 				definitions = append(definitions, contract.OperationDefinition{
 					ID: op.OperationId, Method: method, Path: path, Security: operationSecurity(&model.Model, op),
+					Responses: responseDeclarations(op.Responses),
 				})
 			}
 		}

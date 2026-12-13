@@ -21,7 +21,7 @@ import (
 )
 
 // Compile loads a Contract and retains its private validator and parser state.
-func (l Loader) Compile(path string) (*contract.Contract, validation.RequestValidator, func(), error) {
+func (l Loader) Compile(path string) (*contract.Contract, validation.Validator, func(), error) {
 	var adapter *requestValidator
 	var release func()
 	c, err := l.load(path, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
@@ -41,11 +41,14 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 		modelView.Paths = nil
 		version := helpers.VersionToFloat(model.Version)
 		adapter = &requestValidator{
-			validator:      v,
-			paths:          compileValidationPaths(model.Paths, version),
-			locations:      newSourceLocations(sources),
-			branchMatchers: compileReadOnlyBranchMatchers(model.Paths, version),
-			pathParameters: compilePathParameters(model.Paths, version),
+			validator:              v,
+			paths:                  compileValidationPaths(model.Paths, version),
+			locations:              newSourceLocations(sources),
+			branchMatchers:         compileBranchMatchers(model.Paths, version, requestDirection),
+			pathParameters:         compilePathParameters(model.Paths, version),
+			responses:              compileValidationResponses(model.Paths, version),
+			responseDecoders:       content.NewRegistry(content.StandardDecoderRegistrations(), nil),
+			responseBranchMatchers: compileBranchMatchers(model.Paths, version, responseDirection),
 		}
 		release = sync.OnceFunc(func() {
 			v.Release()
@@ -56,15 +59,20 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.RequestVali
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	adapter.contract = c
 	return c, adapter, release, nil
 }
 
 type requestValidator struct {
-	validator      validator.Validator
-	paths          map[string]validationPath
-	locations      sourceLocations
-	branchMatchers map[*base.Schema]func(any) bool
-	pathParameters map[*v3.Parameter]compiledPathParameter
+	contract               *contract.Contract
+	responses              map[string]operationResponses
+	responseDecoders       *content.Registry
+	responseBranchMatchers map[*base.Schema]func(any) bool
+	validator              validator.Validator
+	paths                  map[string]validationPath
+	locations              sourceLocations
+	branchMatchers         map[*base.Schema]func(any) bool
+	pathParameters         map[*v3.Parameter]compiledPathParameter
 }
 
 type validationPath struct {

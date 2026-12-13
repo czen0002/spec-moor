@@ -38,7 +38,7 @@ func Inbound(c *contract.Contract, validator RequestValidator, request *http.Req
 		return result
 	}
 
-	result.Mode = effectiveMode(operationModes[op.Anchor()], cliMode, service.Mode)
+	result.Mode = EffectiveMode(operationModes[op.Anchor()], cliMode, service.Mode)
 	if result.Mode == config.Disabled {
 		return result
 	}
@@ -67,14 +67,4 @@ func Inbound(c *contract.Contract, validator RequestValidator, request *http.Req
 		result.Problem = requestProblem(status, op, result.Violations)
 	}
 	return result
-}
-
-func effectiveMode(operation, cli, service config.ValidationMode) config.ValidationMode {
-	if operation != "" {
-		return operation
-	}
-	if cli != "" {
-		return cli
-	}
-	return service
 }

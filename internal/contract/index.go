@@ -29,6 +29,13 @@ func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths 
 			security := cloneSecurity(definition.Security)
 			op.security = &security
 		}
+		if len(definition.Responses) != 0 {
+			responses := make(map[string]ResponseDeclaration, len(definition.Responses))
+			for _, declaration := range definition.Responses {
+				responses[responseKey(declaration.Key)] = cloneResponseDeclaration(declaration)
+			}
+			op.responses = &responses
+		}
 		c.byMethodPath[key] = op
 		paths[definition.Path] = append(paths[definition.Path], definition.Method)
 	}

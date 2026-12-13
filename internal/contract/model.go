@@ -12,15 +12,17 @@ type Contract struct {
 
 // OperationDefinition is the information used to index a Contract Operation.
 type OperationDefinition struct {
-	ID       string
-	Method   string
-	Path     string
-	Security [][]SecurityScheme
+	ID        string
+	Method    string
+	Path      string
+	Security  [][]SecurityScheme
+	Responses []ResponseDeclaration
 }
 
 type Operation struct {
 	id, method, path string
 	security         *[][]SecurityScheme
+	responses        *map[string]ResponseDeclaration
 }
 
 func (o Operation) ID() string     { return o.id }
@@ -59,4 +61,9 @@ func cloneSecurity(security [][]SecurityScheme) [][]SecurityScheme {
 		alternatives[i] = slices.Clone(alternatives[i])
 	}
 	return alternatives
+}
+
+func cloneResponseDeclaration(declaration ResponseDeclaration) ResponseDeclaration {
+	declaration.MediaTypes = slices.Clone(declaration.MediaTypes)
+	return declaration
 }

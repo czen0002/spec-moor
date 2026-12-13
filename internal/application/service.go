@@ -18,7 +18,7 @@ type Service struct {
 	Contract       *contract.Contract
 	OperationModes map[string]config.ValidationMode
 	Warnings       []string
-	validator      validation.RequestValidator
+	validator      validation.Validator
 	release        func()
 }
 
@@ -60,6 +60,28 @@ func LoadService(startDir, configDir string) (*Service, error) {
 // empty CLI mode indicates that the CLI supplied no explicit override.
 func (s *Service) ValidateRequest(request *http.Request, cliMode config.ValidationMode) validation.InboundResult {
 	return validation.Inbound(s.Contract, s.validator, request, s.OperationModes, cliMode, s.Config.Validation)
+}
+
+// NegotiateResponse applies the same inbound mode as request validation.
+func (s *Service) NegotiateResponse(op *contract.Operation, selection contract.ResponseSelection, accept []string, cliMode config.ValidationMode, rule *validation.RuleRepresentation) validation.RepresentationResult {
+	mode := validation.EffectiveMode(s.OperationModes[op.Anchor()], cliMode, s.Config.Validation.Mode)
+	return validation.NegotiateResponse(op, selection, accept, mode, rule)
+}
+
+// CheckResponse applies outbound enforcement for a Rule or example response.
+// An empty Rule or CLI mode leaves the corresponding override unspecified.
+func (s *Service) CheckResponse(op *contract.Operation, status int, headers http.Header, body []byte, cliMode, ruleMode config.ValidationMode) validation.OutboundResult {
+	var operationMode config.ValidationMode
+	if op != nil {
+		operationMode = s.OperationModes[op.Anchor()]
+	}
+	mode := validation.EffectiveMode(ruleMode, operationMode, cliMode, s.Config.Validation.Mode)
+	return validation.Outbound(s.validator, op, status, headers, body, mode)
+}
+
+// ValidateResponse is the shared wire response validation port for the loaded Contract.
+func (s *Service) ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]validation.Violation, error) {
+	return s.validator.ValidateResponse(op, status, headers, body)
 }
 
 // Close releases the compiled Contract after its users have drained.

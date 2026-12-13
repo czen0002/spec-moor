@@ -62,19 +62,7 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 	// The pin attaches the original error tree to every entry of the flattened report.
 	for _, entry := range failure.SchemaValidationErrors {
 		if native := entry.OriginalJsonSchemaError; native != nil {
-			var findings []validation.Violation
-			for _, unit := range helpers.FlattenSchemaOutputErrors(native.DetailedOutput()) {
-				if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
-					continue
-				}
-				keyword := unit.Error.Kind.KeywordPath()
-				item := newViolation(validation.BodyViolation, safeKeywordReason(keyword))
-				safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
-				item.Pointer = bodyPointer(safePath)
-
-				v.locations.set(&item, v.locations.schemaFailure(schema, child, native.SchemaURL, unit))
-				findings = append(findings, item)
-			}
+			findings := v.schemaBodyViolations(schema, native, data, validation.InboundDirection)
 			if len(findings) > 0 {
 				return findings
 			}
@@ -85,6 +73,27 @@ func (v *requestValidator) bodyViolations(schema *base.Schema, failure *native.V
 	item.Pointer = bodyPointer(nil)
 	v.locations.set(&item, schemaNode(schema))
 	return []validation.Violation{item}
+}
+
+func (v *requestValidator) schemaBodyViolations(schema *base.Schema, err error, data requestBodyInstance, direction string) []validation.Violation {
+	var native *jsonschema.ValidationError
+	if !errors.As(err, &native) {
+		return nil
+	}
+	var findings []validation.Violation
+	for _, unit := range helpers.FlattenSchemaOutputErrors(native.DetailedOutput()) {
+		if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
+			continue
+		}
+		item := validation.Violation{
+			Kind: validation.BodyViolation, Direction: direction, Reason: safeKeywordReason(unit.Error.Kind.KeywordPath()),
+		}
+		safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
+		item.Pointer = bodyPointer(safePath)
+		v.locations.set(&item, v.locations.schemaFailure(schema, child, native.SchemaURL, unit))
+		findings = append(findings, item)
+	}
+	return findings
 }
 
 func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, schema *base.Schema, value any, err error) validation.Violation {
