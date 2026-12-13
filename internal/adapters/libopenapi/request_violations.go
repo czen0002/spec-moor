@@ -107,8 +107,9 @@ func (v *requestValidator) contentParameterViolation(parameter *v3.Parameter, sc
 }
 
 type parameterChecks struct {
-	direction         func(any) bool
-	collectionFailure func(any, error)
+	direction           func(any) bool
+	collectionCandidate func(any) bool
+	collectionFailure   func(any, error)
 }
 
 func (v *requestValidator) parameterChecks(parameter *v3.Parameter, schema *base.Schema, finding, collectionFinding *validation.Violation) parameterChecks {

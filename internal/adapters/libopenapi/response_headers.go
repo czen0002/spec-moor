@@ -99,14 +99,28 @@ func (v *requestValidator) checkResponseHeader(header responseHeader, values []s
 		}
 		return findings, nil
 	}
-	checks := parameterChecks{direction: direction, collectionFailure: setSchemaLocation}
+	var schemaAccepted bool
+	checks := parameterChecks{
+		collectionCandidate: func(value any) bool {
+			schemaAccepted = true
+			return direction(value)
+		},
+		collectionFailure: func(value any, err error) {
+			setSchemaLocation(value, err)
+			direction(value)
+		},
+	}
 	if header.schema.compiled == nil || header.acceptsWireValue(raw, checks) {
 		return nil, nil
 	}
-	if writeOnly.Kind != "" {
-		return []validation.Violation{writeOnly}, nil
+	var findings []validation.Violation
+	if !schemaAccepted {
+		findings = append(findings, item)
 	}
-	return []validation.Violation{item}, nil
+	if writeOnly.Kind != "" {
+		findings = append(findings, writeOnly)
+	}
+	return findings, nil
 }
 
 func (h responseHeader) acceptsWireValue(raw string, checks parameterChecks) bool {

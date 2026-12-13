@@ -3,7 +3,6 @@ package libopenapi
 import (
 	"bytes"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"io"
 	"maps"
@@ -154,7 +153,7 @@ func (v *requestValidator) checkResponseMedia(media *v3.MediaType, schema respon
 	if !schema.declared {
 		mediaType, _ := content.NormalizeMediaType(contentType)
 		invalidJSON := isResponseJSON(mediaType) && (!utf8.Valid(body) || !json.Valid(body))
-		invalidXML := isResponseXML(mediaType) && !validResponseXML(body)
+		invalidXML := isResponseXML(mediaType) && !readResponseXML(body, nil)
 		if invalidJSON || invalidXML {
 			return []validation.Violation{v.responseBodyViolation("The response body could not be decoded.", media.GoLow().GetRootNode())}, nil
 		}
@@ -238,8 +237,12 @@ func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *ba
 		}
 		return value, nil
 	}
-	if isResponseXML(mediaType) && !validResponseXML(body) {
-		return nil, errors.New("invalid XML response")
+	if isResponseXML(mediaType) {
+		var root responseXMLElement
+		if !readResponseXML(body, &root) {
+			return nil, errors.New("invalid XML response")
+		}
+		return root.value(schema), nil
 	}
 	if decoder == nil {
 		// An opaque representation carries the Rule or Fixture bytes directly.
@@ -258,42 +261,6 @@ func isResponseJSON(mediaType string) bool {
 
 func isResponseXML(mediaType string) bool {
 	return mediaType == "application/xml" || mediaType == "text/xml"
-}
-
-// The schema-aware XML decoder stops at the end of the first element. Check
-// the document envelope without building a second tree.
-func validResponseXML(body []byte) bool {
-	body = bytes.TrimPrefix(body, []byte("\ufeff"))
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	var haveRoot bool
-	for {
-		start := decoder.InputOffset()
-		token, err := decoder.Token()
-		if err != nil {
-			return haveRoot && errors.Is(err, io.EOF)
-		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			if haveRoot || decoder.Skip() != nil {
-				return false
-			}
-			haveRoot = true
-		case xml.CharData:
-			// Inspect the original bytes so a character reference or CDATA
-			// outside the root cannot masquerade as document whitespace.
-			if len(bytes.Trim(body[start:decoder.InputOffset()], " \t\r\n")) != 0 {
-				return false
-			}
-		case xml.Directive:
-			if haveRoot {
-				return false
-			}
-		case xml.ProcInst:
-			if strings.EqualFold(token.Target, "xml") && (start != 0 || token.Target != "xml") {
-				return false
-			}
-		}
-	}
 }
 
 func (v *requestValidator) responseBodyViolation(reason string, location *yaml.Node) validation.Violation {

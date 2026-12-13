@@ -1,6 +1,7 @@
 package libopenapi
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/pb33f/jsonschema/v6"
@@ -68,6 +69,10 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 			if member.If != nil {
 				branchOmissions(member.Then, member.If)
 				branchOmissions(member.Else, &jsonschema.Schema{Location: member.Location, Not: member.If})
+			}
+			for _, trigger := range slices.Sorted(maps.Keys(member.DependentSchemas)) {
+				condition := &jsonschema.Schema{Location: member.Location, Required: []string{trigger}}
+				branchOmissions(member.DependentSchemas[trigger], condition)
 			}
 		})
 		if len(writeOnly) != 0 || len(alternatives) != 0 {

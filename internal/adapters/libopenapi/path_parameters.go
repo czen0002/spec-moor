@@ -446,7 +446,7 @@ func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind str
 			checks.collectionFailure(instance, err)
 		}
 		validated = true
-		return err == nil
+		return err == nil && (checks.collectionCandidate == nil || checks.collectionCandidate(instance))
 	}
 	tryLiterals := func(literals []any) bool {
 		for _, literal := range literals {
@@ -461,14 +461,13 @@ func (p compiledParameterSchema) acceptsCollection(ctx context.Context, kind str
 	}
 	if p.literals != nil {
 		if tryLiterals(p.literals) {
-			return checks.direction(instance)
+			return checks.direction == nil || checks.direction(instance)
 		}
 	} else {
-		// Use the first schema-valid decoding, as before directional enforcement.
 		for shape := range pathCollectionShapes(ctx, p.collection, kind) {
 			literals := pathCollectionLiterals(shape...)
 			if literals != nil && tryLiterals(literals) || literals == nil && acceptsPathChoices(ctx, kind, tokens, shape, values, valid) {
-				return checks.direction(instance)
+				return checks.direction == nil || checks.direction(instance)
 			}
 		}
 	}
