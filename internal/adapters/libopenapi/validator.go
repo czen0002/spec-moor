@@ -16,7 +16,6 @@ import (
 	options "github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/content"
 	"github.com/pb33f/libopenapi-validator/helpers"
-	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
@@ -41,14 +40,14 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.Validator, 
 		modelView.Paths = nil
 		version := helpers.VersionToFloat(model.Version)
 		adapter = &requestValidator{
-			validator:              v,
-			paths:                  compileValidationPaths(model.Paths, version),
-			locations:              newSourceLocations(sources),
-			branchMatchers:         compileBranchMatchers(model.Paths, version, requestDirection),
-			pathParameters:         compilePathParameters(model.Paths, version),
-			responses:              compileValidationResponses(model.Paths, version),
-			responseDecoders:       content.NewRegistry(content.StandardDecoderRegistrations(), nil),
-			responseBranchMatchers: compileBranchMatchers(model.Paths, version, responseDirection),
+			validator:        v,
+			paths:            compileValidationPaths(model.Paths, version),
+			locations:        newSourceLocations(sources),
+			requestSchemas:   compileDirectionalSchemas(model.Paths, version, requestDirection),
+			pathParameters:   compilePathParameters(model.Paths, version),
+			responses:        compileValidationResponses(model.Paths, version),
+			responseDecoders: content.NewRegistry(content.StandardDecoderRegistrations(), nil),
+			responseSchemas:  compileDirectionalSchemas(model.Paths, version, responseDirection),
 		}
 		release = sync.OnceFunc(func() {
 			v.Release()
@@ -64,15 +63,15 @@ func (l Loader) Compile(path string) (*contract.Contract, validation.Validator, 
 }
 
 type requestValidator struct {
-	contract               *contract.Contract
-	responses              map[string]operationResponses
-	responseDecoders       *content.Registry
-	responseBranchMatchers map[*base.Schema]func(any) bool
-	validator              validator.Validator
-	paths                  map[string]validationPath
-	locations              sourceLocations
-	branchMatchers         map[*base.Schema]func(any) bool
-	pathParameters         map[*v3.Parameter]compiledPathParameter
+	contract         *contract.Contract
+	responses        map[string]operationResponses
+	responseDecoders *content.Registry
+	responseSchemas  directionalSchemas
+	validator        validator.Validator
+	paths            map[string]validationPath
+	locations        sourceLocations
+	requestSchemas   directionalSchemas
+	pathParameters   map[*v3.Parameter]compiledPathParameter
 }
 
 type validationPath struct {

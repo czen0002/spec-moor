@@ -80,6 +80,10 @@ func (v *requestValidator) schemaBodyViolations(schema *base.Schema, err error, 
 	if !errors.As(err, &native) {
 		return nil
 	}
+	var views map[*base.Schema]*base.Schema
+	if direction == validation.OutboundDirection {
+		views = v.responseSchemas.semantic
+	}
 	var findings []validation.Violation
 	for _, unit := range helpers.FlattenSchemaOutputErrors(native.DetailedOutput()) {
 		if len(unit.Errors) > 0 || unit.KeywordLocation == "" {
@@ -88,7 +92,7 @@ func (v *requestValidator) schemaBodyViolations(schema *base.Schema, err error, 
 		item := validation.Violation{
 			Kind: validation.BodyViolation, Direction: direction, Reason: safeKeywordReason(unit.Error.Kind.KeywordPath()),
 		}
-		safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
+		safePath, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data, views)
 		item.Pointer = bodyPointer(safePath)
 		v.locations.set(&item, v.locations.schemaFailure(schema, child, native.SchemaURL, unit))
 		findings = append(findings, item)
@@ -141,7 +145,7 @@ func (l sourceLocations) parameterSchemaFailure(schema *base.Schema, data reques
 		if skipType && slices.Equal(unit.Error.Kind.KeywordPath(), []string{"type"}) {
 			continue
 		}
-		_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data)
+		_, child := safeInstanceLocation(schema, pointerSegments(unit.InstanceLocation), data, nil)
 		node := l.schemaFailure(schema, child, failure.SchemaURL, unit)
 		if file := l.origins[node]; file != "" {
 			if file != declarationFile {
@@ -243,7 +247,7 @@ func bodyPointer(segments []string) *string {
 
 // Preserve declared properties and array indexes. Dynamic object names can
 // contain credentials, so stop at the last location the Contract can name.
-func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyInstance) ([]string, *base.Schema) {
+func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyInstance, views map[*base.Schema]*base.Schema) ([]string, *base.Schema) {
 	candidates := []*base.Schema{schema}
 	for i, segment := range path {
 		array, isArray := data.value.([]any)
@@ -258,7 +262,7 @@ func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyIn
 		var children []*base.Schema
 		visited := make(map[*base.Schema]bool)
 		for _, candidate := range candidates {
-			children = appendInstanceChildren(children, candidate, segment, arrayIndex, visited)
+			children = appendInstanceChildren(children, candidate, segment, arrayIndex, visited, views)
 		}
 		if len(children) == 0 {
 			return path[:i], schema
@@ -276,7 +280,8 @@ func safeInstanceLocation(schema *base.Schema, path []string, data requestBodyIn
 	return path, schema
 }
 
-func appendInstanceChildren(children []*base.Schema, schema *base.Schema, segment string, arrayIndex int, visited map[*base.Schema]bool) []*base.Schema {
+func appendInstanceChildren(children []*base.Schema, schema *base.Schema, segment string, arrayIndex int, visited map[*base.Schema]bool, views map[*base.Schema]*base.Schema) []*base.Schema {
+	schema = semanticSchema(views, schema)
 	if schema == nil || visited[schema] {
 		return children
 	}
@@ -302,11 +307,11 @@ func appendInstanceChildren(children []*base.Schema, schema *base.Schema, segmen
 
 	for _, alternatives := range [][]*base.SchemaProxy{schema.AllOf, schema.AnyOf, schema.OneOf, {schema.Then, schema.Else}} {
 		for _, alternative := range alternatives {
-			children = appendInstanceChildren(children, alternative.Schema(), segment, arrayIndex, visited)
+			children = appendInstanceChildren(children, alternative.Schema(), segment, arrayIndex, visited, views)
 		}
 	}
 	for _, dependency := range schema.DependentSchemas.FromOldest() {
-		children = appendInstanceChildren(children, dependency.Schema(), segment, arrayIndex, visited)
+		children = appendInstanceChildren(children, dependency.Schema(), segment, arrayIndex, visited, views)
 	}
 	return children
 }

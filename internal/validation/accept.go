@@ -24,6 +24,8 @@ type RepresentationResult struct {
 	Err        error
 }
 
+const unacceptableResponseMedia = "The selected response offers no acceptable media type."
+
 // NegotiateResponse applies inbound Accept policy after the wire status is
 // selected. An empty media type means there is no Content-Type to send.
 func NegotiateResponse(op *contract.Operation, selection contract.ResponseSelection, accept []string, mode config.ValidationMode, rule *RuleRepresentation) RepresentationResult {
@@ -59,7 +61,7 @@ func NegotiateResponse(op *contract.Operation, selection contract.ResponseSelect
 		return RepresentationResult{MediaType: selected}
 	}
 	violations := []Violation{{
-		Kind: AcceptViolation, Direction: InboundDirection, Reason: "The selected response offers no acceptable media type.",
+		Kind: AcceptViolation, Direction: InboundDirection, Reason: unacceptableResponseMedia,
 	}}
 	if mode == config.Warning {
 		return RepresentationResult{MediaType: offers[0].raw, Violations: violations}

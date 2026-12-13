@@ -31,6 +31,10 @@ paths:
           description: Empty
           headers:
             X-Trace: {$ref: './responses.yaml#/Trace'}
+            X-Count:
+              content:
+                text/plain; charset=utf-8:
+                  schema: {type: integer, minimum: 10}
         '2XX':
           description: Success
           content:
@@ -63,6 +67,55 @@ paths:
           content:
             text/plain:
               schema: {type: integer, minimum: 10}
+  /assets:
+    get:
+      operationId: readAsset
+      responses:
+        '200':
+          description: Asset bytes
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+            application/vnd.specmoor.report:
+              schema: {type: string, minLength: 3}
+            application/vnd.specmoor.report+json:
+              schema: {type: string, minLength: 3}
+  /records:
+    get:
+      operationId: readRecord
+      responses:
+        '200':
+          description: Composed properties
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  direct:
+                    type: object
+                    required: [name, secret]
+                    allOf:
+                      - properties:
+                          secret: {$ref: './schemas.json#/Private'}
+                  composed:
+                    type: object
+                    properties:
+                      secret: {$ref: './schemas.json#/Private'}
+                    allOf:
+                      - $ref: './schemas.json#/RecordRequired'
+                  standalone: {$ref: './schemas.json#/RecordRequired'}
+  /referenced:
+    get:
+      operationId: readReferenced
+      responses:
+        '200':
+          description: Referenced schema
+          content:
+            application/json:
+              schema:
+                $ref: './schemas.json#/ReferencedResponse'
+                description: Root reference with a sibling
+                required: [trace]
   /undeclared:
     get:
       operationId: readUndeclared
@@ -99,7 +152,27 @@ Trace:
       "id": {"type": "string", "format": "uuid", "readOnly": true}
     }
   },
-  "Trace": {"type": "integer", "minimum": 10}
+  "Trace": {"type": "integer", "minimum": 10},
+  "Private": {"type": "string", "writeOnly": true},
+  "RecordRequired": {"type": "object", "required": ["name", "secret"]},
+  "ReferencedResponse": {
+    "type": "object",
+    "required": ["id"],
+    "properties": {
+      "id": {"type": "integer"},
+      "secret": {"$ref": "#/Private", "description": "Property reference with a sibling"},
+      "nested": {"$ref": "#/NestedResponse", "description": "Nested reference with a sibling"}
+    }
+  },
+  "NestedResponse": {
+    "type": "object",
+    "required": ["name"],
+    "properties": {
+      "name": {"type": "string"},
+      "secret": {"$ref": "#/Private"},
+      "child": {"$ref": "#/NestedResponse", "description": "Recursive reference"}
+    }
+  }
 }
 `,
 	} {
@@ -253,6 +326,136 @@ func TestResponsePortUsesTheNegotiatedMediaParameters(t *testing.T) {
 			findings, err = service.ValidateResponse(&op, 200, http.Header{"Content-Type": {"application/json;profile=c"}}, []byte("true"))
 			if err != nil || len(findings) != 0 {
 				t.Fatalf("media wildcard fallback rejected: %+v, %v", findings, err)
+			}
+		})
+	}
+}
+
+func TestResponsePortValidatesFixtureBytesForDeclaredMedia(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			service := responseService(t, version, "")
+			op, ok := service.Contract.ResolveOperation("readAsset")
+			if !ok {
+				t.Fatal("missing asset Operation")
+			}
+			for _, tc := range []struct {
+				name, media, body string
+				invalid           bool
+			}{
+				{name: "binary image", media: "image/png", body: "\x89PNG\r\n\x1a\n"},
+				{name: "raw string", media: "application/vnd.specmoor.report", body: "report"},
+				{name: "short raw string", media: "application/vnd.specmoor.report", body: "x", invalid: true},
+				{name: "JSON string", media: "application/vnd.specmoor.report+json", body: `"report"`},
+				{name: "malformed JSON", media: "application/vnd.specmoor.report+json", body: "report", invalid: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					headers := http.Header{"Content-Type": {tc.media}}
+					findings, err := service.ValidateResponse(&op, 200, headers, []byte(tc.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !tc.invalid && len(findings) != 0 {
+						t.Fatalf("valid Fixture bytes rejected: %+v", findings)
+					}
+					if tc.invalid && (len(findings) != 1 || findings[0].Kind != validation.BodyViolation || findings[0].SpecFile != "contract.yaml") {
+						t.Fatalf("findings = %+v, want a located body violation", findings)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestResponsePortValidatesScalarHeaderContentWithMediaParameters(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			service := responseService(t, version, "")
+			op, _ := service.Contract.ResolveOperation("readMember")
+			headers := http.Header{"X-Trace": {"12"}, "X-Count": {"11"}}
+			findings, err := service.ValidateResponse(&op, 204, headers, nil)
+			if err != nil || len(findings) != 0 {
+				t.Fatalf("valid header rejected: %+v, %v", findings, err)
+			}
+			headers.Set("X-Count", "9")
+			findings, err = service.ValidateResponse(&op, 204, headers, nil)
+			if err != nil || len(findings) != 1 || findings[0].ParameterName != "X-Count" || findings[0].Kind != validation.ParameterViolation {
+				t.Fatalf("findings = %+v, error = %v, want an X-Count header violation", findings, err)
+			}
+		})
+	}
+}
+
+func TestResponsePortScopesWriteOnlyRequirementsAcrossAllOf(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			service := responseService(t, version, "")
+			op, _ := service.Contract.ResolveOperation("readRecord")
+			headers := http.Header{"Content-Type": {"application/json"}}
+			for _, tc := range []struct {
+				name, body, pointer, reason, file string
+			}{
+				{name: "omission in both directions", body: `{"direct":{"name":"one"},"composed":{"name":"two"},"standalone":{"name":"three","secret":"visible"}}`},
+				{name: "unrelated requirement kept", body: `{"composed":{}}`, pointer: "/composed", reason: "A required property is missing.", file: "schemas.json"},
+				{name: "shared requirement kept outside conjunction", body: `{"standalone":{"name":"three"}}`, pointer: "/standalone", reason: "A required property is missing.", file: "schemas.json"},
+				{name: "write-only under allOf", body: `{"direct":{"name":"one","secret":"hidden"}}`, pointer: "/direct/secret", reason: "The response contains a write-only property.", file: "schemas.json"},
+				{name: "write-only beside allOf", body: `{"composed":{"name":"two","secret":"hidden"}}`, pointer: "/composed/secret", reason: "The response contains a write-only property.", file: "schemas.json"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					findings, err := service.ValidateResponse(&op, 200, headers, []byte(tc.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.reason == "" {
+						if len(findings) != 0 {
+							t.Fatalf("valid response rejected: %+v", findings)
+						}
+						return
+					}
+					if len(findings) != 1 {
+						t.Fatalf("findings = %+v, want one body violation at %s", findings, tc.pointer)
+					}
+					got := findings[0]
+					if got.Kind != validation.BodyViolation || got.Pointer == nil || *got.Pointer != tc.pointer || got.Reason != tc.reason || got.SpecFile != tc.file {
+						t.Fatalf("finding = %+v, want %q at %s in %s", got, tc.reason, tc.pointer, tc.file)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestResponsePortValidatesReferencesWithSiblingKeywords(t *testing.T) {
+	service := responseService(t, "3.1.0", "")
+	op, _ := service.Contract.ResolveOperation("readReferenced")
+	headers := http.Header{"Content-Type": {"application/json"}}
+	for _, tc := range []struct {
+		name, body, pointer, reason, file string
+	}{
+		{name: "valid response", body: `{"id":1,"trace":"one","nested":{"name":"one","child":{"name":"two"}}}`},
+		{name: "root sibling constraints", body: `{"id":1}`, reason: "A required property is missing.", file: "contract.yaml"},
+		{name: "root reference constraints", body: `{"trace":"one"}`, reason: "A required property is missing.", file: "schemas.json"},
+		{name: "nested reference constraints", body: `{"id":1,"trace":"one","nested":{}}`, pointer: "/nested", reason: "A required property is missing.", file: "schemas.json"},
+		{name: "annotated property reference", body: `{"id":1,"trace":"one","secret":"hidden"}`, pointer: "/secret", reason: "The response contains a write-only property.", file: "schemas.json"},
+		{name: "annotated nested reference", body: `{"id":1,"trace":"one","nested":{"name":"one","child":{"name":"two","secret":"hidden"}}}`, pointer: "/nested/child/secret", reason: "The response contains a write-only property.", file: "schemas.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := service.ValidateResponse(&op, 200, headers, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason == "" {
+				if len(findings) != 0 {
+					t.Fatalf("valid response rejected: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 {
+				t.Fatalf("findings = %+v, want one body violation at %s", findings, tc.pointer)
+			}
+			got := findings[0]
+			if got.Kind != validation.BodyViolation || got.Pointer == nil || *got.Pointer != tc.pointer || got.Reason != tc.reason || got.SpecFile != tc.file {
+				t.Fatalf("finding = %+v, want %q at %s in %s", got, tc.reason, tc.pointer, tc.file)
 			}
 		})
 	}

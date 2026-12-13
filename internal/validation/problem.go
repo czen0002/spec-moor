@@ -59,7 +59,7 @@ func requestProblem(status int, op *contract.Operation, violations []Violation) 
 	case http.StatusMethodNotAllowed:
 		slug, detail = "method-not-allowed", "The Contract does not allow this method for the matched path."
 	case http.StatusNotAcceptable:
-		slug, detail = "not-acceptable", "The selected response offers no acceptable media type."
+		slug, detail = "not-acceptable", unacceptableResponseMedia
 	case http.StatusUnsupportedMediaType:
 		slug, detail = "unsupported-media-type", "The request media type is unsupported by the Operation."
 	}

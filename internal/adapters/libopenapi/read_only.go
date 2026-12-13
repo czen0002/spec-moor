@@ -19,30 +19,47 @@ const (
 	responseDirection schemaDirection = "writeOnly"
 )
 
+type directionalSchemas struct {
+	matchers map[*base.Schema]func(any) bool
+	semantic map[*base.Schema]*base.Schema
+}
+
+func semanticSchema(views map[*base.Schema]*base.Schema, schema *base.Schema) *base.Schema {
+	if view := views[schema]; view != nil {
+		return view
+	}
+	return schema
+}
+
 // Rendering a branch mutates the pinned parser's schema state. Compile all
-// reachable branch matchers before the validator can serve requests.
-func compileBranchMatchers(paths *v3.Paths, version float32, direction schemaDirection) map[*base.Schema]func(any) bool {
-	matchers := make(map[*base.Schema]func(any) bool)
+// reachable branch matchers and semantic views before serving.
+func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schemaDirection) directionalSchemas {
+	built := directionalSchemas{
+		matchers: make(map[*base.Schema]func(any) bool),
+		semantic: make(map[*base.Schema]*base.Schema),
+	}
 	if paths == nil {
-		return matchers
+		return built
 	}
 	opts := options.NewValidationOptions(options.WithFormatAssertions())
 	defer opts.Release()
-	purpose := schema_validation.SchemaValidationPurposeRequestBody
-	if direction == responseDirection {
-		purpose = schema_validation.SchemaValidationPurposeResponseBody
-	}
 	seen := make(map[*base.Schema]bool)
 	compile := func(schema *base.Schema) {
-		if _, exists := matchers[schema]; schema == nil || exists {
+		if _, exists := built.matchers[schema]; schema == nil || exists {
 			return
 		}
-		matchers[schema] = nil
+		built.matchers[schema] = nil
+		if direction == responseDirection {
+			if compiled := compileResponseSchema(schema, opts, version); compiled != nil {
+				built.matchers[schema] = func(data any) bool { return compiled.Validate(data) == nil }
+			}
+			return
+		}
 		compiled, err := schema_validation.CompileSchemaForValidation(
-			schema, purpose, opts, version)
+			schema, schema_validation.SchemaValidationPurposeRequestBody, opts, version)
 		if err == nil && compiled != nil && compiled.CompiledSchema != nil {
 			compiledSchema := compiled.CompiledSchema
-			matchers[schema] = func(data any) bool { return compiledSchema.Validate(data) == nil }
+			built.matchers[schema] = func(data any) bool { return compiledSchema.Validate(data) == nil }
 		}
 	}
 	var visit func(*base.Schema)
@@ -51,6 +68,12 @@ func compileBranchMatchers(paths *v3.Paths, version float32, direction schemaDir
 			return
 		}
 		seen[schema] = true
+		if direction == responseDirection && schema.ParentProxy.IsTransformedRefWithSiblings() {
+			if view, err := schema.ParentProxy.BuildTransformedRefSemanticSchema(schema); err == nil && view != nil {
+				built.semantic[schema] = view
+				schema = view
+			}
+		}
 		for _, proxy := range []*base.SchemaProxy{schema.If, schema.Contains} {
 			candidate := proxy.Schema()
 			compile(candidate)
@@ -127,7 +150,7 @@ func compileBranchMatchers(paths *v3.Paths, version float32, direction schemaDir
 			}
 		}
 	}
-	return matchers
+	return built
 }
 
 type directionalLocation struct {
@@ -151,7 +174,7 @@ type directionalFinding struct {
 }
 
 type directionalCollector struct {
-	matchers  map[*base.Schema]func(any) bool
+	directionalSchemas
 	direction schemaDirection
 	findings  []directionalFinding
 	seen      map[directionalFinding]bool
@@ -196,11 +219,11 @@ func (v *requestValidator) parameterDirection(parameter *v3.Parameter, schema *b
 }
 
 func (v *requestValidator) findReadOnlyProperties(schema *base.Schema, data any) []directionalFinding {
-	return findDirectionalProperties(v.branchMatchers, requestDirection, schema, data)
+	return findDirectionalProperties(v.requestSchemas, requestDirection, schema, data)
 }
 
-func findDirectionalProperties(matchers map[*base.Schema]func(any) bool, direction schemaDirection, schema *base.Schema, data any) []directionalFinding {
-	collector := directionalCollector{matchers: matchers, direction: direction, seen: make(map[directionalFinding]bool)}
+func findDirectionalProperties(schemas directionalSchemas, direction schemaDirection, schema *base.Schema, data any) []directionalFinding {
+	collector := directionalCollector{directionalSchemas: schemas, direction: direction, seen: make(map[directionalFinding]bool)}
 	collector.walk(schema, data, directionalLocation{}, make(map[*base.Schema]bool))
 	return collector.findings
 }
@@ -210,6 +233,7 @@ func findDirectionalProperties(matchers map[*base.Schema]func(any) bool, directi
 // Return the property names or array indexes evaluated by this schema so an
 // enclosing applicator can apply unevaluated constraints to the remainder.
 func (c *directionalCollector) walk(schema *base.Schema, data any, location directionalLocation, visited map[*base.Schema]bool) map[string]bool {
+	schema = semanticSchema(c.semantic, schema)
 	if schema == nil || visited[schema] {
 		return nil
 	}

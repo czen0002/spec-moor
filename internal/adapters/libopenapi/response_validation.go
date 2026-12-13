@@ -18,7 +18,6 @@ import (
 	options "github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/content"
 	"github.com/pb33f/libopenapi-validator/helpers"
-	"github.com/pb33f/libopenapi-validator/schema_validation"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
@@ -58,11 +57,7 @@ func compileValidationResponses(paths *v3.Paths, version float32) map[string]ope
 		if found, ok := schemas[model]; ok {
 			return found
 		}
-		schema := responseSchema{model: model, declared: true}
-		compiled, err := schema_validation.CompileSchemaForValidation(model, schema_validation.SchemaValidationPurposeResponseBody, opts, version)
-		if err == nil && compiled != nil {
-			schema.compiled = compiled.CompiledSchema
-		}
+		schema := responseSchema{model: model, declared: true, compiled: compileResponseSchema(model, opts, version)}
 		schemas[model] = schema
 		return schema
 	}
@@ -168,8 +163,7 @@ func (v *requestValidator) checkResponseMedia(media *v3.MediaType, schema respon
 		return []validation.Violation{v.responseBodyViolation("The response body could not be decoded.", location)}, nil
 	}
 	var findings []validation.Violation
-	mediaType, _, _ := mime.ParseMediaType(contentType)
-	value, err = schema.validateValue(value, mediaType)
+	value, err = schema.validateValue(value, contentType)
 	if err != nil {
 		findings = v.schemaBodyViolations(schema.model, err, requestBodyInstance{value: value, decoded: true}, validation.OutboundDirection)
 		if len(findings) == 0 {
@@ -187,9 +181,13 @@ func (v *requestValidator) checkResponseMedia(media *v3.MediaType, schema respon
 
 // text/plain also carries scalar numbers and booleans. Keep the literal
 // string when it already satisfies the schema.
-func (schema responseSchema) validateValue(value any, mediaType string) (any, error) {
+func (schema responseSchema) validateValue(value any, contentType string) (any, error) {
 	err := schema.compiled.Validate(value)
-	if err == nil || mediaType != "text/plain" {
+	if err == nil {
+		return value, nil
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if mediaType != "text/plain" {
 		return value, err
 	}
 	raw, ok := value.(string)
@@ -232,7 +230,9 @@ func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *ba
 		return value, nil
 	}
 	if decoder == nil {
-		return nil, errors.New("unsupported response media")
+		// An opaque representation carries the Rule or Fixture bytes directly.
+		// Validate them as a string against the declared schema.
+		return string(body), nil
 	}
 	return decoder.Decode(&content.DecodeInput{
 		Body: bytes.NewReader(body), Header: headers, MediaType: mediaType, Parameters: parameters,
@@ -254,7 +254,7 @@ func responseViolation(kind validation.ViolationKind, reason string) validation.
 const writeOnlyReason = "The response contains a write-only property."
 
 func (v *requestValidator) writeOnlyFindings(schema *base.Schema, value any) []directionalFinding {
-	return findDirectionalProperties(v.responseBranchMatchers, responseDirection, schema, value)
+	return findDirectionalProperties(v.responseSchemas, responseDirection, schema, value)
 }
 
 func writeOnlyNode(schema *base.Schema) *yaml.Node {
