@@ -54,6 +54,14 @@ type RulePredicate struct {
 	Value    string
 }
 
+// DiagnosticLocation identifies a predicate without exposing a body expression.
+func (p RulePredicate) DiagnosticLocation() string {
+	if p.Location == MatchBody {
+		return "match.body"
+	}
+	return fmt.Sprintf("match.%s[%q]", p.Location, p.Key)
+}
+
 type PredicateLocation string
 
 const (
@@ -359,7 +367,7 @@ func (m matchYAML) predicates() ([]RulePredicate, error) {
 
 func (p predicateYAML) predicate(location PredicateLocation, key string) (RulePredicate, error) {
 	result := RulePredicate{Location: location, Key: key}
-	field := fmt.Sprintf("match.%s[%q]", location, key)
+	field := result.DiagnosticLocation()
 	if presentNodes(&p.Exact, &p.Regex, &p.Exists) != 1 {
 		return RulePredicate{}, fmt.Errorf("%s requires exactly one of exact, regex or exists", field)
 	}

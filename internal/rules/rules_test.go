@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -247,14 +248,84 @@ rules:
 	}
 }
 
+func TestRuleMatchesAndRendersServerRequestHost(t *testing.T) {
+	dir := t.TempDir()
+	writeRuleFile(t, dir, "host.yaml", `version: 1
+rules:
+  - id: host
+    operationId: readMember
+    match: {headers: {hOsT: {exact: members.example:8443}}}
+    response:
+      status: 200
+      template: '{"host":{{toJson (.Request.Header "HOST")}},"hosts":{{toJson (.Request.Headers "host")}}}'
+`)
+	c := memberContract(t)
+	engine, err := rules.Load(dir, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "https://members.example:8443/members/1", nil)
+	input := rules.NewRequest(request, nil)
+	rule := engine.Match(c.MatchRequest(request.Method, request.URL.EscapedPath()), input)
+	if rule == nil || rule.ID() != "host" {
+		t.Fatalf("Host request matched %v, want host Rule", rule)
+	}
+	_, body, err := rule.Render(input, "application/json")
+	if err != nil || string(body) != `{"host":"members.example:8443","hosts":["members.example:8443"]}` {
+		t.Fatalf("render = %q, %v", body, err)
+	}
+}
+
+func TestEngineKeepsRulesImmutableAcrossCallers(t *testing.T) {
+	dir := t.TempDir()
+	writeRuleFile(t, dir, "immutable.yaml", `version: 1
+rules:
+  - id: original
+    operationId: readMember
+    response: {status: 200}
+`)
+	c := memberContract(t)
+	for _, source := range []string{"list", "match"} {
+		t.Run(source, func(t *testing.T) {
+			engine, err := rules.Load(dir, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/members/1", nil)
+			input := rules.NewRequest(request, nil)
+			match := c.MatchRequest(request.Method, request.URL.EscapedPath())
+			returned := engine.Rules()[0]
+			if source == "match" {
+				returned = engine.Match(match, input)
+			}
+			if returned == nil {
+				t.Fatal("expected a Rule to be returned")
+			}
+			*returned = rules.Rule{}
+			if rule := engine.Match(match, input); rule == nil || rule.ID() != "original" || rule.Status() != http.StatusOK {
+				t.Fatalf("matched Rule changed after caller replaced its copy: %v", rule)
+			}
+			if rule := engine.Rules()[0]; rule.ID() != "original" || rule.Status() != http.StatusOK {
+				t.Fatalf("listed Rule changed after caller replaced its copy: %v", rule)
+			}
+		})
+	}
+}
+
 func TestRuleFixtureBytesStayPinned(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "fixtures")
-	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "nested", "branch"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(root, "nested", "members.txt")
-	if err := os.Symlink("nested/members.txt", filepath.Join(root, "members.txt")); err != nil {
+	if err := os.Symlink("nested/members.txt", filepath.Join(root, "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/branch", filepath.Join(root, "branch")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "members.txt"), []byte("lexically resolved"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	write := func(data string) {
@@ -268,7 +339,16 @@ func TestRuleFixtureBytesStayPinned(t *testing.T) {
 rules:
   - id: file
     operationId: readMember
-    response: {status: 200, fixture: members.txt}
+    response: {status: 200, fixture: nested/members.txt}
+  - id: relative-alias
+    operationId: readMember
+    response: {status: 200, fixture: ./nested/members.txt}
+  - id: symlink
+    operationId: readMember
+    response: {status: 200, fixture: alias.txt}
+  - id: symlink-parent
+    operationId: readMember
+    response: {status: 200, fixture: branch/../members.txt}
 `)
 	c := memberContract(t)
 	load := func() *rules.Engine {
@@ -282,25 +362,32 @@ rules:
 	active := load()
 	write("edited bytes")
 	candidate := load()
-	request := httptest.NewRequest(http.MethodGet, "/members/1", nil)
-	input := rules.NewRequest(request, nil)
-	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
 	for _, test := range []struct {
 		engine *rules.Engine
 		want   string
 	}{{active, "original bytes"}, {candidate, "edited bytes"}, {active, "original bytes"}} {
-		rule := test.engine.Match(match, input)
-		headers, body, err := rule.Render(input, "text/plain")
-		if err != nil || string(body) != test.want || headers.Get("Content-Type") != "text/plain" {
-			t.Fatalf("render at %p = %q, %v, %v", test.engine, body, headers, err)
+		loaded := test.engine.Rules()
+		if len(loaded) != 4 {
+			t.Fatalf("loaded %d Rules, want 4", len(loaded))
 		}
-		headers.Set("Content-Type", "application/xml")
-		body[0] = '!'
+		for _, rule := range loaded {
+			want := test.want
+			// Windows resolves parent components before following symlinks.
+			if runtime.GOOS == "windows" && rule.ID() == "symlink-parent" {
+				want = "lexically resolved"
+			}
+			headers, body, err := rule.Render(nil, "text/plain")
+			if err != nil || string(body) != want || headers.Get("Content-Type") != "text/plain" {
+				t.Fatalf("render %s = %q, %v, %v, want %q", rule.ID(), body, headers, err, want)
+			}
+			headers.Set("Content-Type", "application/xml")
+			body[0] = '!'
+		}
 	}
 }
 
 func TestRuleFixtureRejectsEscapes(t *testing.T) {
-	for _, test := range []string{"parent", "absolute", "symlink", "root symlink", "nested symlink"} {
+	for _, test := range []string{"parent", "absolute", "symlink", "root symlink", "nested symlink", "directory"} {
 		t.Run(test, func(t *testing.T) {
 			dir := t.TempDir()
 			root := filepath.Join(dir, "fixtures")
@@ -330,6 +417,8 @@ func TestRuleFixtureRejectsEscapes(t *testing.T) {
 					t.Fatal(err)
 				}
 				path = "nested/outside.txt"
+			case "directory":
+				path = "."
 			}
 			writeRuleFile(t, dir, "fixture.yaml", "version: 1\nrules:\n  - id: escape\n    operationId: readMember\n    response: {status: 200, fixture: '"+path+"'}\n")
 			if _, err := rules.Load(dir, memberContract(t)); err == nil || !strings.Contains(err.Error(), "Fixture") {
@@ -344,6 +433,7 @@ func TestRuleLoadRejectsInvalidCompiledSyntax(t *testing.T) {
 		field, want string
 	}{
 		{"match: {query: {q: {regex: '(s3cr3tQ'}}}, response: {status: 200}", "invalid regex"},
+		{`match: {body: [{path: '$.items[?(@.token == "s3cr3tQ")]', regex: '('}]}, response: {status: 200}`, "invalid regex for match.body"},
 		{"match: {body: [{path: '$[s3cr3tQ', exists: true}]}, response: {status: 200}", "invalid JSONPath"},
 		{"response: {status: 200, template: '{{s3cr3tQ}}'}", "invalid response template"},
 	} {

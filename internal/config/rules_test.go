@@ -102,6 +102,17 @@ func TestRuleFileDoesNotExposeMalformedValues(t *testing.T) {
 	}
 }
 
+func TestRuleFileDoesNotExposeBodyPredicateExpressions(t *testing.T) {
+	dir := t.TempDir()
+	writeRuleFile(t, dir, "invalid.yaml", ruleConfiguration("operationId: listMembers",
+		`match: {body: [{path: '$.items[?(@.token == "s3cr3tQ")]', exists: 'true'}]}, response: {status: 200}`))
+	_, err := config.LoadRules(dir)
+	if err == nil || !strings.Contains(err.Error(), "match.body.exists: expected a boolean") ||
+		strings.Contains(err.Error(), "s3cr3tQ") {
+		t.Fatalf("load error = %v, want safe body predicate context", err)
+	}
+}
+
 func ruleConfiguration(anchor, fields string) string {
 	if anchor != "" {
 		anchor += ", "

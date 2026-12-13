@@ -103,20 +103,29 @@ func compareRules(a, b *Rule) int {
 		cmp.Compare(a.filename, b.filename), cmp.Compare(a.index, b.index))
 }
 
-// Rules returns the compiled Rules in file and declaration order, including Orphaned Rules.
-func (e *Engine) Rules() []*Rule { return slices.Clone(e.rules) }
+// Rules returns copies of the compiled Rules in file and declaration order,
+// including Orphaned Rules.
+func (e *Engine) Rules() []*Rule {
+	rules := slices.Clone(e.rules)
+	for i, rule := range rules {
+		detached := *rule
+		rules[i] = &detached
+	}
+	return rules
+}
 
 // Warnings returns advisory diagnostics for duplicate matchers.
 func (e *Engine) Warnings() []string { return slices.Clone(e.warnings) }
 
-// Match finds the first matching Rule for the selected Operation, if any.
+// Match returns a copy of the first matching Rule for the selected Operation, if any.
 func (e *Engine) Match(match contract.RequestMatch, request *Request) *Rule {
 	if match.Operation == nil {
 		return nil
 	}
 	for _, rule := range e.byOperation[*match.Operation] {
 		if rule.matches(match.PathParameters, request) {
-			return rule
+			detached := *rule
+			return &detached
 		}
 	}
 	return nil

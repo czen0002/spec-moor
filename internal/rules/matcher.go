@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -45,14 +44,14 @@ func compilePredicates(definitions []config.RulePredicate) ([]predicate, error) 
 			var err error
 			p.expression, err = jsonpath.Compile(p.Key)
 			if err != nil {
-				return nil, errors.New("invalid JSONPath in match.body")
+				return nil, fmt.Errorf("invalid JSONPath in %s", p.DiagnosticLocation())
 			}
 		}
 		if p.Operator == config.Regex {
 			var err error
 			p.regex, err = regexp.Compile(p.Value)
 			if err != nil {
-				return nil, fmt.Errorf("invalid regex for match.%s[%q]", p.Location, p.Key)
+				return nil, fmt.Errorf("invalid regex for %s", p.DiagnosticLocation())
 			}
 		}
 		predicates = append(predicates, p)
@@ -124,6 +123,9 @@ func NewRequest(request *http.Request, body []byte) *Request {
 	for _, key := range slices.Sorted(maps.Keys(request.Header)) {
 		name := strings.ToLower(key)
 		headers[name] = append(headers[name], request.Header[key]...)
+	}
+	if request.Host != "" {
+		headers["host"] = []string{request.Host}
 	}
 	return &Request{
 		method: request.Method, path: request.URL.Path, headers: headers, query: request.URL.Query(),

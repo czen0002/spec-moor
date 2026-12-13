@@ -3,15 +3,22 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
 
-// fixtureLoader reads each referenced path once while compiling a Snapshot.
+// fixtureLoader pins each referenced file once while compiling a Snapshot.
 type fixtureLoader struct {
 	directory string
 	root      *os.Root
-	data      map[string][]byte
+	byPath    map[string][]byte
+	files     []pinnedFixture
+}
+
+type pinnedFixture struct {
+	info os.FileInfo
+	data []byte
 }
 
 func (f *fixtureLoader) pin(path string) ([]byte, error) {
@@ -24,11 +31,13 @@ func (f *fixtureLoader) pin(path string) ([]byte, error) {
 			return nil, fmt.Errorf("open Fixture root: %w", err)
 		}
 		f.root = root
-		f.data = make(map[string][]byte)
+		f.byPath = make(map[string][]byte)
 	}
-	if data, ok := f.data[path]; ok {
+	if data, ok := f.byPath[path]; ok {
 		return data, nil
 	}
+	// Reject non-regular files before opening them because opening a FIFO
+	// can block. Check the opened file as well before reading its contents.
 	info, err := f.root.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("read Fixture %q: %w", path, err)
@@ -36,11 +45,30 @@ func (f *fixtureLoader) pin(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("Fixture %q must be a regular file", path)
 	}
-	contents, err := f.root.ReadFile(path)
+	file, err := f.root.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read Fixture %q: %w", path, err)
 	}
-	f.data[path] = contents
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read Fixture %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("Fixture %q must be a regular file", path)
+	}
+	for _, pinned := range f.files {
+		if os.SameFile(pinned.info, info) {
+			f.byPath[path] = pinned.data
+			return pinned.data, nil
+		}
+	}
+	contents, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read Fixture %q: %w", path, err)
+	}
+	f.files = append(f.files, pinnedFixture{info: info, data: contents})
+	f.byPath[path] = contents
 	return contents, nil
 }
 
