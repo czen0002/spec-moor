@@ -1,6 +1,7 @@
 package libopenapi
 
 import (
+	"encoding/json"
 	"maps"
 	"math/big"
 	"net/url"
@@ -34,7 +35,7 @@ func compileResponseSchema(model *base.Schema, opts *options.ValidationOptions, 
 		return nil
 	}
 	schema := compiled.CompiledSchema
-	restoreExactResponseBounds(schema, compiled.ResourceNodes)
+	restoreExactResponseNumbers(schema, compiled.ResourceNodes)
 	allowOmittedWriteOnly(schema)
 	return schema
 }
@@ -86,10 +87,10 @@ func allowOmittedWriteOnly(root *jsonschema.Schema) {
 
 // The vendor compiler decodes YAML decimals through float64 before compiling
 // them as rationals. Restore the authored values on the private response graph.
-func restoreExactResponseBounds(root *jsonschema.Schema, resources map[string]*yaml.Node) {
+func restoreExactResponseNumbers(root *jsonschema.Schema, resources map[string]*yaml.Node) {
 	walkResponseSchemas(root, func(schema *jsonschema.Schema) {
 		if schema.Minimum == nil && schema.Maximum == nil && schema.ExclusiveMinimum == nil &&
-			schema.ExclusiveMaximum == nil && schema.MultipleOf == nil {
+			schema.ExclusiveMaximum == nil && schema.MultipleOf == nil && schema.Enum == nil && schema.Const == nil {
 			return
 		}
 		location, err := url.Parse(schema.Location)
@@ -121,7 +122,50 @@ func restoreExactResponseBounds(root *jsonschema.Schema, resources map[string]*y
 		restore(&schema.ExclusiveMaximum, "maximum")
 		restore(&schema.ExclusiveMinimum, "exclusiveMinimum")
 		restore(&schema.ExclusiveMaximum, "exclusiveMaximum")
+		if schema.Enum != nil {
+			choices := followNode(node, []string{"enum"})
+			if choices != nil && choices.Kind == yaml.SequenceNode && len(choices.Content) == len(schema.Enum.Values) {
+				for i, value := range schema.Enum.Values {
+					schema.Enum.Values[i] = restoreExactLiteralNumbers(choices.Content[i], value)
+				}
+			}
+		}
+		if schema.Const != nil {
+			*schema.Const = restoreExactLiteralNumbers(followNode(node, []string{"const"}), *schema.Const)
+		}
 	})
+}
+
+func restoreExactLiteralNumbers(node *yaml.Node, value any) any {
+	for node != nil && node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	if node == nil {
+		return value
+	}
+	switch data := value.(type) {
+	case json.Number, float64:
+		if exact := authoredNumber(node); exact != nil {
+			precision, _ := exact.FloatPrec()
+			return json.Number(exact.FloatString(precision))
+		}
+	case []any:
+		if node.Kind == yaml.SequenceNode && len(node.Content) == len(data) {
+			for i, item := range data {
+				data[i] = restoreExactLiteralNumbers(node.Content[i], item)
+			}
+		}
+	case map[string]any:
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key := node.Content[i].Value
+				if item, ok := data[key]; ok {
+					data[key] = restoreExactLiteralNumbers(node.Content[i+1], item)
+				}
+			}
+		}
+	}
+	return value
 }
 
 func walkResponseSchemas(root *jsonschema.Schema, handle func(*jsonschema.Schema)) {

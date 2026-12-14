@@ -230,6 +230,83 @@ func TestCompiledRendererPreservesEnumOnlyScalarLiterals(t *testing.T) {
 		`{"amount":9007199254740993,"names":["OK"]}`)
 }
 
+func TestCompiledResponseValidatesExactNumericLiterals(t *testing.T) {
+	for _, test := range []struct{ name, media, schema, exact, rounded string }{
+		{"JSON enum", "application/json", `{type: number, enum: [0.10000000000000001, 0.20000000000000001]}`, "0.10000000000000001", "0.1"},
+		{"plain enum", "text/plain", `{enum: [0.10000000000000001]}`, "0.10000000000000001", "0.1"},
+		{"nested const", "application/json", `{properties: {values: {const: [0.10000000000000001]}}}`, `{"values":[0.10000000000000001]}`, `{"values":[0.1]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "contract.yaml", fmt.Sprintf(`openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            %s:
+              schema: %s
+`, test.media, test.schema))
+			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			op, _ := c.ResolveOperation("GET /sample")
+			headers := http.Header{"Content-Type": {test.media}}
+			findings, err := adapter.ValidateResponse(&op, http.StatusOK, headers, []byte(test.exact))
+			if err != nil || len(findings) != 0 {
+				t.Errorf("exact value findings = %+v, error = %v", findings, err)
+			}
+			findings, err = adapter.ValidateResponse(&op, http.StatusOK, headers, []byte(test.rounded))
+			if err != nil || len(findings) != 1 {
+				t.Errorf("rounded value findings = %+v, error = %v", findings, err)
+			}
+		})
+	}
+}
+
+func TestCompiledRendererSamplesExactNestedNumericChoices(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "contract.yaml", `openapi: 3.1.0
+info: {title: Samples, version: '1'}
+paths:
+  /sample:
+    get:
+      responses:
+        '200':
+          description: Sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [amount]
+                properties:
+                  amount: { type: number, enum: [0.10000000000000001, 0.10000000000000002] }
+`)
+	c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	op, _ := c.ResolveOperation("GET /sample")
+	seen := make(map[string]bool)
+	for seed := int64(1); seed <= 16; seed++ {
+		g := generator.New(config.Generation{Seed: seed}, adapter, adapter)
+		result := g.Respond(&op, nil, config.Disabled, generator.Preference{})
+		if result.Err != nil || result.Problem != nil || result.Status != http.StatusOK {
+			t.Fatalf("seed %d response = %+v", seed, result)
+		}
+		seen[string(result.Body)] = true
+	}
+	if !seen[`{"amount":0.10000000000000001}`] || !seen[`{"amount":0.10000000000000002}`] || len(seen) != 2 {
+		t.Errorf("responses = %v, want both exact authored values", seen)
+	}
+}
+
 func TestCompiledRendererSynthesizesNestedComposedScalars(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{type: object, required: [label, flags, overlap], properties: {
                 label: {type: string, anyOf: [{type: object}, {const: OK}]},

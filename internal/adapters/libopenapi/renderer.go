@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"mime"
 	"slices"
 
@@ -32,7 +33,12 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
 	plain := mediaType == "text/plain"
-	view := v.renderSchemas[renderRoot{schema.model, plain}]
+	root := renderRoot{schema.model, plain}
+	prepared := v.renderSchemas[root]
+	view := prepared.schema
+	if prepared.samplesLiterals {
+		view = v.buildRenderView(root, rand.New(rand.NewSource(seed))).schema
+	}
 	if view != nil && (plain || hasScalarComposition(view) &&
 		slices.ContainsFunc(v.generationConjunction(nil, []*base.Schema{schema.model}), declaresScalarType)) {
 		if branches := scalarRenderBranches(view, plain, make(map[*base.Schema]bool)); len(branches) != 0 {
@@ -139,22 +145,11 @@ func declaresScalarType(schema *base.Schema) bool {
 }
 
 func plainScalarType(kind string) bool {
-	switch kind {
-	case "string", "integer", "number", "boolean":
-		return true
-	}
-	return false
+	return scalarTypeKinds([]string{kind})&allPlainScalarKinds != 0
 }
 
 func plainScalarLiteral(node *yaml.Node) bool {
-	if node == nil {
-		return false
-	}
-	switch node.ShortTag() {
-	case "!!str", "!!int", "!!float", "!!bool":
-		return true
-	}
-	return false
+	return scalarLiteralKind(node)&allPlainScalarKinds != 0
 }
 
 type scalarKinds uint8

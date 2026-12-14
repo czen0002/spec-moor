@@ -165,6 +165,21 @@ func TestServiceSynthesizesNullableBooleanEnumFallbacks(t *testing.T) {
 	}
 }
 
+func TestServiceSynthesizesExactNumericFallbacks(t *testing.T) {
+	for _, schema := range []string{
+		"{type: number, enum: [0.10000000000000001]}",
+		"{type: number, const: 0.10000000000000001}",
+	} {
+		t.Run(schema, func(t *testing.T) {
+			checkScalarServiceFallback(t, schema, "0.10000000000000001", "0.10000000000000001")
+		})
+	}
+}
+
+func TestServiceSynthesizesEmptyStrings(t *testing.T) {
+	checkScalarServiceFallback(t, "{type: string, maxLength: 0}", `""`, "")
+}
+
 func checkScalarServiceFallback(t *testing.T, schema, jsonBody, plainBody string) {
 	t.Helper()
 	dir := t.TempDir()

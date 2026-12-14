@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"math/rand"
 	"mime"
 	"slices"
 
@@ -24,14 +25,35 @@ type renderRoot struct {
 	plain bool
 }
 
+type renderView struct {
+	schema          *base.Schema
+	samplesLiterals bool
+}
+
 // buildRenderSchemas creates an immutable view for synthesis. The renderer
 // otherwise consults schema examples and includes optional properties when
 // required is empty. Retaining the original schema for repair keeps its full
 // conjunctions and the authored numeric constraints available. Leave
 // dependentSchemas to validation because the renderer assumes object triggers.
-func (v *requestValidator) buildRenderSchemas() map[renderRoot]*base.Schema {
-	roots := make(map[renderRoot]*base.Schema)
+func (v *requestValidator) buildRenderSchemas() map[renderRoot]renderView {
+	roots := make(map[renderRoot]renderView)
+	for _, operation := range v.responses {
+		for _, response := range operation.declarations {
+			for media, schema := range response.media {
+				kind, _, _ := mime.ParseMediaType(media)
+				root := renderRoot{schema.model, kind == "text/plain"}
+				if _, exists := roots[root]; !exists {
+					roots[root] = v.buildRenderView(root, nil)
+				}
+			}
+		}
+	}
+	return roots
+}
+
+func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) renderView {
 	views := make(map[renderSchemaKey]*base.Schema)
+	var samplesLiterals bool
 	var visit func(*base.Schema, []string, scalarKinds, bool) *base.Schema
 	proxy := func(original *base.SchemaProxy, required []string, scalars scalarKinds, nested bool) *base.SchemaProxy {
 		if original == nil {
@@ -141,22 +163,48 @@ func (v *requestValidator) buildRenderSchemas() map[renderRoot]*base.Schema {
 		if selectNested {
 			projectNestedScalar(&view)
 		}
-		return &view
-	}
-	for _, operation := range v.responses {
-		for _, response := range operation.declarations {
-			for media, schema := range response.media {
-				kind, _, _ := mime.ParseMediaType(media)
-				plain := kind == "text/plain"
-				var scalars scalarKinds
-				if plain {
-					scalars = allPlainScalarKinds
-				}
-				roots[renderRoot{schema.model, plain}] = visit(schema.model, nil, scalars, false)
+		if view.Const == nil && len(view.Enum) != 0 && slices.ContainsFunc(view.Enum, containsNumericLiteral) {
+			// The renderer decodes enum values through float64. Its const path
+			// preserves authored numeric text, including inside containers.
+			switch {
+			case len(view.Enum) == 1:
+				view.Const = view.Enum[0]
+			case choices != nil:
+				view.Const = view.Enum[choices.Intn(len(view.Enum))]
+			default:
+				samplesLiterals = true
 			}
 		}
+		if view.Const == nil && len(view.Enum) == 0 && slices.Contains(view.Type, "string") &&
+			view.MaxLength != nil && *view.MaxLength == 0 {
+			// The renderer interprets a zero maximum as unbounded.
+			view.Const = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str"}
+		}
+		return &view
 	}
-	return roots
+	var scalars scalarKinds
+	if root.plain {
+		scalars = allPlainScalarKinds
+	}
+	schema := visit(root.model, nil, scalars, false)
+	return renderView{schema, samplesLiterals}
+}
+
+func containsNumericLiteral(node *yaml.Node) bool {
+	seen := make(map[*yaml.Node]bool)
+	var visit func(*yaml.Node) bool
+	visit = func(node *yaml.Node) bool {
+		if node == nil || seen[node] {
+			return false
+		}
+		seen[node] = true
+		switch node.ShortTag() {
+		case "!!int", "!!float":
+			return true
+		}
+		return visit(node.Alias) || slices.ContainsFunc(node.Content, visit)
+	}
+	return visit(node)
 }
 
 // The renderer handles scalar types before visiting alternatives. Surface the

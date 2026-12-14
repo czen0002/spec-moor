@@ -18,7 +18,6 @@ import (
 	options "github.com/pb33f/libopenapi-validator/config"
 	"github.com/pb33f/libopenapi-validator/content"
 	"github.com/pb33f/libopenapi-validator/helpers"
-	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 )
 
@@ -79,7 +78,7 @@ type requestValidator struct {
 	responses        map[string]operationResponses
 	responseDecoders *content.Registry
 	responseSchemas  directionalSchemas
-	renderSchemas    map[renderRoot]*base.Schema
+	renderSchemas    map[renderRoot]renderView
 	renderFormats    map[string]*jsonschema.Format
 	validator        validator.Validator
 	paths            map[string]validationPath
