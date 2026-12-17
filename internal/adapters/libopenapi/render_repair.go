@@ -82,19 +82,22 @@ func discriminatedRepairBranch(discriminator *base.Discriminator, tag string, br
 	if discriminator.Mapping != nil {
 		mapped = discriminator.Mapping.GetOrZero(tag)
 	}
+	name := tag
+	if mapped != "" {
+		name = mapped
+	}
 	for _, member := range branches {
 		ref := member.GetReference()
-		if ref == "" {
+		if mapped != "" && ref == mapped {
+			return member.Schema()
+		}
+		location, fragment, present := strings.Cut(ref, "#/components/schemas/")
+		// A mapping by component name identifies a schema in the current document.
+		if !present || (mapped != "" && location != "") {
 			continue
 		}
-		if mapped != "" {
-			if ref == mapped {
-				return member.Schema()
-			}
-		} else if _, fragment, present := strings.Cut(ref, "#/components/schemas/"); present {
-			if name, err := url.PathUnescape(fragment); err == nil && pointerUnescapes.Replace(name) == tag {
-				return member.Schema()
-			}
+		if componentName, err := url.PathUnescape(fragment); err == nil && pointerUnescapes.Replace(componentName) == name {
+			return member.Schema()
 		}
 	}
 	return nil

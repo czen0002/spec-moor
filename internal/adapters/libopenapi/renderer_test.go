@@ -436,11 +436,15 @@ func TestCompiledRendererReportsUnsupportedDependencyWithoutPanicking(t *testing
 func TestCompiledRendererRepairsOnlyDiscriminatedAlternatives(t *testing.T) {
 	for _, test := range []struct {
 		name, composition, discriminator, tag string
+		wantRepair                            bool
 	}{
-		{"explicit oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: '#/components/schemas/Cat'}}", "cat"},
-		{"implicit anyOf", "anyOf", "discriminator: {propertyName: kind}", "Cat"},
-		{"untagged oneOf", "oneOf", "", "cat"},
-		{"untagged anyOf", "anyOf", "", "cat"},
+		{"explicit reference oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: '#/components/schemas/Cat'}}", "cat", true},
+		{"explicit component name oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true},
+		{"explicit component name anyOf", "anyOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true},
+		{"implicit anyOf", "anyOf", "discriminator: {propertyName: kind}", "Cat", true},
+		{"unmatched explicit mapping", "oneOf", "discriminator: {propertyName: kind, mapping: {Cat: Dog}}", "Cat", false},
+		{"untagged oneOf", "oneOf", "", "cat", false},
+		{"untagged anyOf", "anyOf", "", "cat", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -478,9 +482,9 @@ components:
 			op, _ := c.ResolveOperation("sample")
 			g := generator.New(config.Generation{Seed: 42}, adapter, adapter)
 			result := g.Respond(&op, nil, config.Strict, generator.Preference{})
-			if test.discriminator == "" {
+			if !test.wantRepair {
 				if result.Problem == nil || result.Problem.Type != "https://specmoor.dev/problems/response-generation-failed" {
-					t.Fatalf("untagged alternative = %+v, body %s", result, result.Body)
+					t.Fatalf("unselected alternative = %+v, body %s", result, result.Body)
 				}
 			} else if result.Problem != nil || result.Err != nil || string(result.Body) != fmt.Sprintf(`{"count":112,"kind":%q}`, test.tag) {
 				t.Fatalf("discriminated alternative = %+v, body %s", result, result.Body)
