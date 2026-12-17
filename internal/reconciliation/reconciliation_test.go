@@ -134,3 +134,34 @@ rules:
 		t.Fatalf("Reconciliation = %+v, %v", result, err)
 	}
 }
+
+func TestReconcilePreservesTrailingSeparatorsInOrphanedRuleSuggestions(t *testing.T) {
+	candidate := newContract(t,
+		contract.OperationDefinition{ID: "z-shared", Method: "GET", Path: "/new/summary/"},
+		contract.OperationDefinition{ID: "z-near", Method: "GET", Path: "/old/summary"},
+		contract.OperationDefinition{ID: "a-far", Method: "GET", Path: "/widgets/"},
+		contract.OperationDefinition{ID: "repeated-separator", Method: "POST", Path: "/new/summary//"},
+		contract.OperationDefinition{ID: "without-separator", Method: "POST", Path: "/new/summary"},
+	)
+	engine := loadRules(t, candidate, `version: 1
+rules:
+  - id: old-get-path
+    method: get
+    path: /old/summary/
+    response: {status: 204}
+  - id: old-delete-path
+    method: delete
+    path: /old/summary/
+    response: {status: 204}
+`)
+	result, err := reconciliation.Evaluate(candidate, nil, engine, nil, nil, config.Disabled)
+	if err != nil || len(result.OrphanedRules) != 2 {
+		t.Fatalf("Reconciliation = %+v, %v", result, err)
+	}
+	for i, want := range [][]string{{"z-shared", "z-near", "a-far"}, {"z-shared"}} {
+		orphan := result.OrphanedRules[i]
+		if !slices.Equal(orphan.SuggestedOperationAnchors, want) {
+			t.Errorf("suggestions for %s = %v, want %v", orphan.OperationAnchor, orphan.SuggestedOperationAnchors, want)
+		}
+	}
+}

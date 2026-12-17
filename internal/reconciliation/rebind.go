@@ -65,17 +65,18 @@ func suggestions(candidate, baseline *contract.Contract, anchor string) []string
 }
 
 func pathSegments(path string) []string {
-	path = strings.Trim(path, "/")
-	if path == "" {
-		return nil
-	}
-	return strings.Split(path, "/")
+	return strings.Split(strings.TrimPrefix(path, "/"), "/")
 }
 
 func commonSuffix(a, b []string) int {
 	count := 0
+	hasNonEmptySegment := false
 	for count < min(len(a), len(b)) && a[len(a)-1-count] == b[len(b)-1-count] {
+		hasNonEmptySegment = hasNonEmptySegment || a[len(a)-1-count] != ""
 		count++
+	}
+	if !hasNonEmptySegment {
+		return 0
 	}
 	return count
 }
