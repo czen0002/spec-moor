@@ -4,6 +4,7 @@ package reconciliation
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
@@ -85,33 +86,36 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 	selection, _ := op.SelectResponse(rule.Status(), 0)
 	representation := validation.NegotiateResponse(op, selection, nil, config.Disabled,
 		&validation.RuleRepresentation{HasBody: rule.HasBody(), MediaType: rule.MediaType()})
+	var headers http.Header
+	var body []byte
+	fixedErr := representation.Err
+	if fixedErr == nil && rule.Source() != rules.TemplateResponse &&
+		(mode != config.Disabled || rule.Source() == rules.InlineResponse) {
+		headers, body, fixedErr = rule.Render(nil, representation.MediaType)
+		if fixedErr != nil && !errors.Is(fixedErr, rules.ErrInlineBodyMediaType) {
+			return nil, fixedErr
+		}
+	}
+
 	issue := Issue{RuleID: rule.ID(), OperationAnchor: rule.ConfiguredAnchor(), Severity: conflict}
-	if representation.Err != nil {
+	var issues []Issue
+	if fixedErr != nil {
 		issue.Code = "invalid-fixed-representation"
-		if errors.Is(representation.Err, validation.ErrAmbiguousRuleMediaType) {
+		if errors.Is(fixedErr, validation.ErrAmbiguousRuleMediaType) {
 			issue.Code = "ambiguous-fixed-representation"
 		}
-		issue.Reason = representation.Err.Error()
-		return []Issue{issue}, nil
-	}
-	if mode == config.Disabled && rule.Source() != rules.InlineResponse {
-		return nil, nil
+		issue.Reason = fixedErr.Error()
+		issues = append(issues, issue)
 	}
 
 	var findings []validation.Violation
 	var err error
-	if rule.Source() == rules.TemplateResponse {
-		headers := rule.ResponseHeaders(representation.MediaType)
-		findings, err = validator.ValidateResponseMetadata(op, selection.Status, headers)
-	} else {
-		headers, body, renderErr := rule.Render(nil, representation.MediaType)
-		if errors.Is(renderErr, rules.ErrInlineBodyMediaType) {
-			issue.Code, issue.Reason = "invalid-fixed-representation", renderErr.Error()
-			return []Issue{issue}, nil
-		}
-		if renderErr != nil || mode == config.Disabled {
-			return nil, renderErr
-		}
+	switch {
+	case mode == config.Disabled:
+		return issues, nil
+	case fixedErr != nil || rule.Source() == rules.TemplateResponse:
+		findings, err = validator.ValidateResponseMetadata(op, selection.Status, rule.ResponseHeaders(representation.MediaType))
+	default:
 		findings, err = validator.ValidateResponse(op, selection.Status, headers, body)
 	}
 	if err != nil {
@@ -120,8 +124,11 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 	if mode == config.Warning {
 		issue.Severity = "advisory"
 	}
-	issues := make([]Issue, 0, len(findings))
 	for _, finding := range findings {
+		// A missing Content-Type caused by the fixed representation failure is already reported.
+		if fixedErr != nil && representation.MediaType == "" && finding.Kind == validation.MediaTypeViolation {
+			continue
+		}
 		issue.Code, issue.Reason, issue.Pointer = string(finding.Kind), finding.Reason, finding.Pointer
 		issue.ParameterName = finding.ParameterName
 		issue.SpecFile, issue.SpecLine, issue.SpecColumn = finding.SpecFile, finding.SpecLine, finding.SpecColumn

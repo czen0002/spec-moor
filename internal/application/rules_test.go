@@ -195,6 +195,11 @@ rules:
 func loadRuleService(t *testing.T, rules string) *application.Service {
 	t.Helper()
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", ruleContract, rules)
+	return loadPreparedRuleService(t, root)
+}
+
+func loadPreparedRuleService(t *testing.T, root string) *application.Service {
+	t.Helper()
 	service, err := application.LoadService(root, "")
 	if err != nil {
 		t.Fatal(err)

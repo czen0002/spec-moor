@@ -5,10 +5,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/czen/specmoor/internal/application"
 	"github.com/czen/specmoor/internal/config"
 )
 
@@ -70,11 +70,7 @@ rules:
       status: 418
       template: '{{.Request.Query "payload"}}'
 `)
-	service, err := application.LoadService(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
+	service := loadPreparedRuleService(t, root)
 	report, err := service.Reconcile(nil, "")
 	if err != nil || report.ConflictCount != 3 || len(report.Violations) != 3 {
 		t.Fatalf("Reconciliation = %+v, %v", report, err)
@@ -95,7 +91,13 @@ rules:
 }
 
 func TestReconcileUsesOneConflictCountInEveryServiceMode(t *testing.T) {
-	contract := strings.Replace(ruleContract, "        '204':", `            text/plain:
+	contract := strings.Replace(ruleContract, "description: Member\n", `description: Member
+          headers:
+            X-Trace:
+              required: true
+              schema: {type: string}
+`, 1)
+	contract = strings.Replace(contract, "        '204':", `            text/plain:
               schema: {type: string}
         '202':
           description: Queued
@@ -111,9 +113,9 @@ func TestReconcileUsesOneConflictCountInEveryServiceMode(t *testing.T) {
 		mode                  string
 		conflicts, advisories int
 	}{
-		{"strict", 6, 1},
-		{"warning", 5, 2},
-		{"disabled", 5, 1},
+		{"strict", 12, 1},
+		{"warning", 7, 6},
+		{"disabled", 7, 1},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\nvalidation: {mode: "+tc.mode+"}\n", contract, `version: 1
@@ -124,12 +126,16 @@ rules:
     response: {status: 200}
   - id: ambiguous
     operationId: createMember
-    validationMode: disabled
     response: {status: 200, body: 'untyped'}
   - id: unrenderable
     operationId: createMember
-    validationMode: disabled
     response: {status: 200, headers: {Content-Type: text/plain}, body: {name: Ada}}
+  - id: unrenderable-undeclared-status
+    operationId: createMember
+    response: {status: 418, body: {name: Ada}}
+  - id: unrenderable-undeclared-media
+    operationId: createMember
+    response: {status: 202, headers: {Content-Type: text/plain, X-Trace: keep}, body: {name: Ada}}
   - id: strict
     operationId: createMember
     validationMode: strict
@@ -146,11 +152,7 @@ rules:
     operationId: createMember
     response: {status: 419}
 `)
-			service, err := application.LoadService(root, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(service.Close)
+			service := loadPreparedRuleService(t, root)
 			report, err := service.Reconcile(nil, "")
 			if err != nil || report.Passed() || report.ConflictCount != tc.conflicts ||
 				len(report.OrphanedRules) != 1 || report.OrphanedRules[0].RuleID != "orphaned" ||
@@ -166,12 +168,21 @@ rules:
 				}
 			}
 			if advisories != tc.advisories || len(byRule["skipped"]) != 0 || len(byRule["strict"]) != 2 ||
-				len(byRule["ambiguous"]) != 1 || byRule["ambiguous"][0] != "ambiguous-fixed-representation" ||
-				len(byRule["unrenderable"]) != 1 || byRule["unrenderable"][0] != "invalid-fixed-representation" {
+				!slices.Equal(byRule["ambiguous"], fixedIssueCodes(tc.mode, "ambiguous-fixed-representation", "parameter")) ||
+				!slices.Equal(byRule["unrenderable"], fixedIssueCodes(tc.mode, "invalid-fixed-representation", "parameter")) ||
+				!slices.Equal(byRule["unrenderable-undeclared-status"], fixedIssueCodes(tc.mode, "invalid-fixed-representation", "status")) ||
+				!slices.Equal(byRule["unrenderable-undeclared-media"], fixedIssueCodes(tc.mode, "invalid-fixed-representation", "media-type")) {
 				t.Fatalf("issues = %+v", report.Violations)
 			}
 		})
 	}
+}
+
+func fixedIssueCodes(mode, representation, metadata string) []string {
+	if mode == "disabled" {
+		return []string{representation}
+	}
+	return []string{representation, metadata}
 }
 
 func TestReconcileChecksStaticRulesWithExactRangeAndDefaultResponses(t *testing.T) {
@@ -246,11 +257,7 @@ rules:
 	if err := os.WriteFile(filepath.Join(fixtures, "empty.json"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	service, err := application.LoadService(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
+	service := loadPreparedRuleService(t, root)
 	if err := os.WriteFile(activeFixture, []byte(`{"state":"archived"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +312,7 @@ rules:
     operationId: other
     response: {status: 418}
 `)
-	service, err := application.LoadService(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
+	service := loadPreparedRuleService(t, root)
 	report, err := service.Reconcile(nil, config.Strict)
 	if err != nil || report.ConflictCount != 1 || len(report.Violations) != 2 ||
 		report.Violations[0].RuleID != "operation-mode" || report.Violations[0].Severity != "advisory" ||

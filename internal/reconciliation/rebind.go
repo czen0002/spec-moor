@@ -8,6 +8,12 @@ import (
 	"github.com/czen/specmoor/internal/contract"
 )
 
+const (
+	sameMethodAndFinalSegment = iota
+	sameMethod
+	sharedPathSuffix
+)
+
 type rebindCandidate struct {
 	anchor       string
 	rank         int
@@ -36,12 +42,12 @@ func suggestions(candidate, baseline *contract.Contract, anchor string) []string
 		match := rebindCandidate{anchor: op.Anchor()}
 		switch {
 		case op.Method() == method && suffix > 0:
-			match.rank = 0
+			match.rank = sameMethodAndFinalSegment
 		case op.Method() == method:
-			match.rank = 1
+			match.rank = sameMethod
 			match.pathDistance = normalizedPathDistance(path, op.Path())
 		case suffix > 0:
-			match.rank = 2
+			match.rank = sharedPathSuffix
 			match.suffixLength = suffix
 		default:
 			continue
