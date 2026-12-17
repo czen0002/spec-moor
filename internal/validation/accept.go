@@ -26,6 +26,9 @@ type RepresentationResult struct {
 
 const unacceptableResponseMedia = "The selected response offers no acceptable media type."
 
+// ErrAmbiguousRuleMediaType identifies a fixed response that needs an explicit Content-Type.
+var ErrAmbiguousRuleMediaType = errors.New("the Rule must specify its response media type")
+
 // NegotiateResponse applies inbound Accept policy after the wire status is
 // selected. An empty media type means there is no Content-Type to send.
 func NegotiateResponse(op *contract.Operation, selection contract.ResponseSelection, accept []string, mode config.ValidationMode, rule *RuleRepresentation) RepresentationResult {
@@ -41,7 +44,7 @@ func NegotiateResponse(op *contract.Operation, selection contract.ResponseSelect
 			}
 			mediaTypes = []string{rule.MediaType}
 		case len(mediaTypes) > 1:
-			return RepresentationResult{Err: errors.New("the Rule must specify its response media type")}
+			return RepresentationResult{Err: ErrAmbiguousRuleMediaType}
 		}
 	}
 	offers := make([]concreteMedia, 0, len(mediaTypes))

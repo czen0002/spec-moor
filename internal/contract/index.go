@@ -2,6 +2,7 @@ package contract
 
 import (
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -62,6 +63,9 @@ func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths 
 	slices.SortStableFunc(c.paths, compareOperationPaths)
 	return c, nil
 }
+
+// Operations iterates over every Operation in unspecified order.
+func (c *Contract) Operations() iter.Seq[Operation] { return maps.Values(c.byMethodPath) }
 
 func (c *Contract) OperationByID(id string) (Operation, bool) {
 	op, ok := c.byID[id]

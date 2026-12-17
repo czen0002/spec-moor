@@ -24,6 +24,9 @@ const (
 // ErrTemplateRender omits template source and request values from the error.
 var ErrTemplateRender = errors.New("the Rule response template failed to render")
 
+// ErrInlineBodyMediaType indicates that the selected wire type cannot carry a structured inline body.
+var ErrInlineBodyMediaType = errors.New("an inline response other than a string requires a JSON media type")
+
 type compiledResponse struct {
 	status   int
 	headers  http.Header
@@ -64,18 +67,27 @@ func (r *Rule) HasBody() bool          { return r.Source() != EmptyResponse }
 func (r *Rule) Source() ResponseSource { return r.response.source }
 func (r *Rule) MediaType() string      { return r.response.headers.Get("Content-Type") }
 
-// Render prepares independent headers and bytes for the negotiated media type.
-func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, error) {
-	response := r.response
-	headers := response.headers.Clone()
-	if !r.HasBody() || r.operation != nil && !r.operation.ResponseAllowsBody(response.status) {
-		headers.Del("Content-Type")
-		return headers, nil, nil
-	}
-	if mediaType == "" {
+func (r *Rule) allowsBody() bool {
+	return r.HasBody() && (r.operation == nil || r.operation.ResponseAllowsBody(r.Status()))
+}
+
+// ResponseHeaders returns the wire headers for the negotiated representation.
+func (r *Rule) ResponseHeaders(mediaType string) http.Header {
+	headers := r.response.headers.Clone()
+	if mediaType == "" || !r.allowsBody() {
 		headers.Del("Content-Type")
 	} else {
 		headers.Set("Content-Type", mediaType)
+	}
+	return headers
+}
+
+// Render prepares independent headers and bytes for the negotiated media type.
+func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, error) {
+	response := r.response
+	headers := r.ResponseHeaders(mediaType)
+	if !r.allowsBody() {
+		return headers, nil, nil
 	}
 	switch response.source {
 	case InlineResponse:
@@ -84,7 +96,7 @@ func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, 
 			return headers, bytes.Clone(response.inline.JSON), nil
 		}
 		if response.inline.Text == nil {
-			return nil, nil, errors.New("an inline response other than a string requires a JSON media type")
+			return nil, nil, ErrInlineBodyMediaType
 		}
 		return headers, []byte(*response.inline.Text), nil
 	case FixtureResponse:

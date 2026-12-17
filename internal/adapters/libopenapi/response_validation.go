@@ -99,6 +99,15 @@ func (v *requestValidator) operationResponses(op *contract.Operation) (operation
 }
 
 func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]validation.Violation, error) {
+	return v.validateResponse(op, status, headers, &body)
+}
+
+func (v *requestValidator) ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header) ([]validation.Violation, error) {
+	return v.validateResponse(op, status, headers, nil)
+}
+
+// A nil body pointer means the payload is unavailable during Reconciliation.
+func (v *requestValidator) validateResponse(op *contract.Operation, status int, headers http.Header, body *[]byte) ([]validation.Violation, error) {
 	responses, err := v.operationResponses(op)
 	if err != nil {
 		return nil, err
@@ -124,16 +133,16 @@ func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, 
 		}
 		findings = append(findings, headerFindings...)
 	}
-	bodyFindings, err := v.checkResponseBody(op, status, declaration.MediaTypes, response, canonical, body)
+	bodyFindings, err := v.checkResponseContent(op, status, declaration.MediaTypes, response, canonical, body)
 	return append(findings, bodyFindings...), err
 }
 
-func (v *requestValidator) checkResponseBody(op *contract.Operation, status int, declarations []string, response compiledResponse, headers http.Header, body []byte) ([]validation.Violation, error) {
+func (v *requestValidator) checkResponseContent(op *contract.Operation, status int, declarations []string, response compiledResponse, headers http.Header, body *[]byte) ([]validation.Violation, error) {
 	contentType := headers.Values("Content-Type")
 	location := response.model.GoLow().GetRootNode()
 	if !op.ResponseAllowsBody(status) || len(response.media) == 0 {
 		var findings []validation.Violation
-		if len(body) != 0 {
+		if body != nil && len(*body) != 0 {
 			findings = append(findings, v.responseBodyViolation("The response must omit its body.", location))
 		}
 		if len(contentType) != 0 {
@@ -147,7 +156,10 @@ func (v *requestValidator) checkResponseBody(op *contract.Operation, status int,
 	if len(contentType) == 1 {
 		key := validation.FindResponseMediaType(declarations, contentType[0])
 		if key != "" {
-			return v.checkResponseMedia(response.model.Content.GetOrZero(key), response.media[key], contentType[0], headers, body)
+			if body == nil {
+				return nil, nil
+			}
+			return v.checkResponseMedia(response.model.Content.GetOrZero(key), response.media[key], contentType[0], headers, *body)
 		}
 	}
 	item := responseViolation(validation.MediaTypeViolation, "The response media type is unsupported for the selected status.")

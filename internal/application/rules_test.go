@@ -194,10 +194,21 @@ rules:
 
 func loadRuleService(t *testing.T, rules string) *application.Service {
 	t.Helper()
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", ruleContract, rules)
+	service, err := application.LoadService(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+	return service
+}
+
+func writeRuleService(t *testing.T, settings, contract, rules string) string {
+	t.Helper()
 	root := t.TempDir()
 	directory := filepath.Join(root, ".specmoor")
-	writeService(t, directory, "version: 1\ncontract: ../contract.yaml\n")
-	if err := os.WriteFile(filepath.Join(root, "contract.yaml"), []byte(ruleContract), 0o644); err != nil {
+	writeService(t, directory, settings)
+	if err := os.WriteFile(filepath.Join(root, "contract.yaml"), []byte(contract), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(directory, "rules"), 0o755); err != nil {
@@ -206,10 +217,5 @@ func loadRuleService(t *testing.T, rules string) *application.Service {
 	if err := os.WriteFile(filepath.Join(directory, "rules", "members.yaml"), []byte(rules), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	service, err := application.LoadService(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
-	return service
+	return root
 }

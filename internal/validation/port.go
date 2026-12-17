@@ -12,8 +12,14 @@ type ResponseValidator interface {
 	ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]Violation, error)
 }
 
+// ResponseMetadataValidator can also validate responses whose bytes depend on a request.
+type ResponseMetadataValidator interface {
+	ResponseValidator
+	ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header) ([]Violation, error)
+}
+
 // Validator checks both directions against the Operations of one Contract.
 type Validator interface {
 	RequestValidator
-	ResponseValidator
+	ResponseMetadataValidator
 }
