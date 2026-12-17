@@ -1,0 +1,401 @@
+package oasdiff_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/czen/specmoor/internal/adapters/libopenapi"
+	"github.com/czen/specmoor/internal/adapters/oasdiff"
+	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/specdiff"
+)
+
+func TestCompareSkipsEqualDigests(t *testing.T) {
+	// A parser would reject these bytes. Equal captures do not require parsing.
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	capture := contract.NewSourceBundle(root, map[string][]byte{root: []byte("invalid: [")})
+	var differ specdiff.Differ = oasdiff.Differ{}
+	report, err := differ.Compare(capture, capture)
+	if err != nil || len(report.Changes) != 0 || report.BreakingCount != 0 {
+		t.Fatalf("unchanged captures = %+v, %v", report, err)
+	}
+}
+
+func TestCompareCapturedSharedSchemaChanges(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			baseSchema := filepath.Join(dir, "baseline", "parts", "shared schema.json")
+			revisionSchema := filepath.Join(dir, "candidate", "parts", "shared schema.json")
+			base := captureSharedSchema(t, version, baseSchema, fmt.Sprintf(sharedSchema, `"type": "string"`))
+			revision := captureSharedSchema(t, version, revisionSchema, "\n"+fmt.Sprintf(sharedSchema, `"type": "integer"`))
+			if base.Digest() == revision.Digest() {
+				t.Fatal("changed captures have the same digest")
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			report := compare(t, base, revision)
+			var anchors []string
+			for _, change := range report.Changes {
+				if change.Code != "response-property-type-changed" {
+					continue
+				}
+				anchors = append(anchors, change.OperationAnchors...)
+				wantBase := specdiff.SourceLocation{SpecFile: baseSchema, SpecLine: 6, SpecColumn: 9}
+				wantRevision := specdiff.SourceLocation{SpecFile: revisionSchema, SpecLine: 7, SpecColumn: 9}
+				if !change.Breaking || !reflect.DeepEqual(change.BaseLocation, &wantBase) ||
+					!reflect.DeepEqual(change.RevisionLocation, &wantRevision) {
+					t.Errorf("shared schema change has wrong classification or locations: %+v", change)
+				}
+			}
+			if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || report.BreakingCount != 2 {
+				t.Fatalf("affected Operations = %v, breaking count = %d, changes = %+v", anchors, report.BreakingCount, report.Changes)
+			}
+			if again := compare(t, base, revision); !reflect.DeepEqual(report, again) {
+				t.Fatalf("repeated comparison changed the report: %+v vs %+v", report, again)
+			}
+		})
+	}
+}
+
+const sharedSchema = `{
+  "Shared": {
+    "type": "object",
+    "properties": {
+      "value": {
+        %s
+      }
+    }
+  }
+}
+`
+
+const sharedSchemaContract = `openapi: %s
+info: {title: Shared, version: "1"}
+paths:
+  /alpha:
+    get:
+      operationId: readAlpha
+      responses:
+        "200":
+          $ref: responses.yaml#/Shared
+  /beta:
+    get:
+      responses:
+        "200":
+          $ref: responses.yaml#/Shared
+`
+
+func captureSharedSchema(t *testing.T, version, path, schema string) contract.SourceBundle {
+	t.Helper()
+	root := filepath.Join(filepath.Dir(filepath.Dir(path)), "openapi", "contract.yaml")
+	writeFile(t, root, fmt.Sprintf(sharedSchemaContract, version))
+	writeFile(t, filepath.Join(filepath.Dir(root), "responses.yaml"), `Shared:
+  description: OK
+  content:
+    application/json:
+      schema:
+        $ref: ../parts/shared%20schema.json#/Shared
+`)
+	writeFile(t, path, schema)
+	return capture(t, root)
+}
+
+func capture(t *testing.T, path string) contract.SourceBundle {
+	t.Helper()
+	c, err := (libopenapi.Loader{}).Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Sources()
+}
+
+func compare(t *testing.T, base, revision contract.SourceBundle) specdiff.Report {
+	t.Helper()
+	report, err := (oasdiff.Differ{}).Compare(base, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+func writeFile(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompareIsolatedResponseEnumNarrowing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string", "enum": ["active", "archived"]`))
+	identical := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string", "enum": ["active", "archived"]`))
+	if base.Digest() != identical.Digest() {
+		t.Fatal("recapturing the same files changed the digest")
+	}
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "string", "enum": ["active"]`))
+	revision := capture(t, base.Root())
+	if base.Digest() == revision.Digest() {
+		t.Fatal("editing only the referenced schema did not change the digest")
+	}
+
+	report := compare(t, base, revision)
+	var anchors []string
+	for _, change := range report.Changes {
+		if change.Code != "response-property-enum-value-removed" {
+			continue
+		}
+		anchors = append(anchors, change.OperationAnchors...)
+		if change.Breaking || change.BaseLocation == nil || change.BaseLocation.SpecFile != path ||
+			change.BaseLocation.SpecLine != 6 || !strings.Contains(change.Summary, "archived") {
+			t.Errorf("enum change = %+v", change)
+		}
+	}
+	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || report.BreakingCount != 0 {
+		t.Fatalf("affected Operations = %v, breaking count = %d, changes = %+v", anchors, report.BreakingCount, report.Changes)
+	}
+}
+
+func TestCompareReportsStructuralOperationChange(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	writeFile(t, root, operationContract("description: Before"))
+	base := capture(t, root)
+	writeFile(t, root, operationContract("description: After"))
+	revision := capture(t, root)
+
+	report := compare(t, base, revision)
+	if len(report.Changes) != 1 || report.BreakingCount != 0 {
+		t.Fatalf("structural report = %+v", report)
+	}
+	change := report.Changes[0]
+	if change.Code != "operation-description-changed" || !slices.Equal(change.OperationAnchors, []string{"GET /members"}) ||
+		change.BaseLocation == nil || change.RevisionLocation == nil ||
+		change.BaseLocation.SpecFile != root || change.RevisionLocation.SpecFile != root ||
+		change.BaseLocation.SpecLine != 7 || change.RevisionLocation.SpecLine != 7 ||
+		change.BaseLocation.SpecColumn != 7 || change.RevisionLocation.SpecColumn != 7 {
+		t.Fatalf("structural change = %+v", change)
+	}
+}
+
+func operationContract(field string) string {
+	return fmt.Sprintf(`openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    # public Operation
+    get:
+      %s
+      responses:
+        "200": {description: OK}
+`, field)
+}
+
+func TestCompareRetainsRemovedOperations(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	writeFile(t, root, `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    get:
+      operationId: listMembers
+      responses:
+        "200": {description: OK}
+    post:
+      operationId: createMember
+      responses:
+        "200": {description: OK}
+  /legacy:
+    delete:
+      responses:
+        "200": {description: OK}
+`)
+	base := capture(t, root)
+	writeFile(t, root, operationContract("operationId: listMembers"))
+	report := compare(t, base, capture(t, root))
+
+	want := []specdiff.RemovedOperation{
+		{Anchor: "DELETE /legacy", Method: "DELETE", Path: "/legacy"},
+		{Anchor: "createMember", Method: "POST", Path: "/members"},
+	}
+	if !slices.Equal(report.RemovedOperations, want) || report.BreakingCount != 2 {
+		t.Fatalf("removed Operations = %+v, changes = %+v", report.RemovedOperations, report.Changes)
+	}
+	for _, change := range report.Changes {
+		if !change.Breaking {
+			continue
+		}
+		if change.BaseLocation == nil || change.BaseLocation.SpecFile != root || change.RevisionLocation != nil {
+			t.Errorf("removed Operation change = %+v", change)
+		}
+	}
+}
+
+func TestCompareReportsDescriptionAlongsideEnumNarrowing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string", "enum": ["active", "archived"]`))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "string", "enum": ["active"]`))
+	root := fmt.Sprintf(sharedSchemaContract, "3.1.0")
+	writeFile(t, base.Root(), strings.Replace(root, "operationId: readAlpha", "operationId: readAlpha\n      description: Read the current Alpha", 1))
+	report := compare(t, base, capture(t, base.Root()))
+
+	var codes []string
+	for _, change := range report.Changes {
+		if slices.Contains(change.OperationAnchors, "readAlpha") {
+			codes = append(codes, change.Code)
+		}
+	}
+	if !slices.Equal(codes, []string{"operation-description-changed", "response-property-enum-value-removed"}) {
+		t.Fatalf("expected both changes for readAlpha, got %v", codes)
+	}
+}
+
+func TestCompareMigratedContractRevisions(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := filepath.Join("..", "..", "..", "testdata", "contracts", version)
+			base := capture(t, filepath.Join(dir, "v1", "contract.yaml"))
+			revision := capture(t, filepath.Join(dir, "v2", "contract.yaml"))
+			report := compare(t, base, revision)
+
+			wantRemoved := []specdiff.RemovedOperation{
+				{Anchor: "GET /summary", Method: "GET", Path: "/summary"},
+				{Anchor: "listMembers", Method: "GET", Path: "/listing"},
+				{Anchor: "readLegacy", Method: "GET", Path: "/legacy"},
+			}
+			var added []string
+			for _, change := range report.Changes {
+				if change.Code == "endpoint-added" {
+					added = append(added, change.OperationAnchors...)
+				}
+			}
+			if !slices.Equal(added, []string{"GET /overview", "checkHealth", "listMembers"}) ||
+				!slices.Equal(report.RemovedOperations, wantRemoved) || report.BreakingCount != 7 {
+				t.Fatalf("added = %v, removed = %+v, breaking = %d", added, report.RemovedOperations, report.BreakingCount)
+			}
+		})
+	}
+}
+
+func TestCompareSamePathOperationIDAddition(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	writeFile(t, root, operationContract("description: List members"))
+	base := capture(t, root)
+	writeFile(t, root, operationContract("description: List members\n      operationId: listMembers"))
+	report := compare(t, base, capture(t, root))
+
+	if report.BreakingCount != 0 || len(report.RemovedOperations) != 0 || len(report.Changes) != 1 {
+		t.Fatalf("Operation ID addition report = %+v", report)
+	}
+	change := report.Changes[0]
+	if change.Code != "api-operation-id-added" || !slices.Equal(change.OperationAnchors, []string{"listMembers"}) ||
+		change.RevisionLocation == nil || change.RevisionLocation.SpecFile != root {
+		t.Fatalf("Operation ID addition = %+v", change)
+	}
+}
+
+func TestCompareRejectsNonLocalReferences(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	base := contract.NewSourceBundle(root, map[string][]byte{root: []byte(operationContract("description: Before"))})
+	for name, ref := range map[string]string{
+		"HTTPS":       "https://me:private-token@example.invalid/shared.yaml#/Shared",
+		"authority":   "//example.invalid/shared.yaml#/Shared",
+		"file scheme": "file:./shared.yaml#/Shared",
+		"URN":         "urn:shared",
+		"query":       "shared.yaml?token=private-token#/Shared",
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := operationContract("description: After")
+			text = strings.Replace(text, "{description: OK}", fmt.Sprintf("{$ref: %q}", ref), 1)
+			revision := contract.NewSourceBundle(root, map[string][]byte{
+				root: []byte(text),
+				filepath.Join(filepath.Dir(root), "shared.yaml"): []byte("Shared: {description: OK}"),
+			})
+			_, err := (oasdiff.Differ{}).Compare(base, revision)
+			if err == nil || !strings.Contains(err.Error(), "non-local Contract reference") ||
+				strings.Contains(err.Error(), "private-token") {
+				t.Fatalf("non-local reference error = %v", err)
+			}
+		})
+	}
+}
+
+func TestCompareReportsStructuralContractChange(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	text := operationContract("description: List members")
+	writeFile(t, root, strings.Replace(text, `version: "1"`, `version: "1", description: Before`, 1))
+	base := capture(t, root)
+	writeFile(t, root, strings.Replace(text, `version: "1"`, `version: "1", description: After`, 1))
+	report := compare(t, base, capture(t, root))
+
+	if report.BreakingCount != 0 || len(report.Changes) != 1 {
+		t.Fatalf("Contract description change report = %+v", report)
+	}
+	change := report.Changes[0]
+	if change.Code != "contract-description-changed" || len(change.OperationAnchors) != 0 ||
+		change.BaseLocation == nil || change.RevisionLocation == nil ||
+		change.BaseLocation.SpecFile != root || change.RevisionLocation.SpecFile != root ||
+		change.BaseLocation.SpecLine != 2 || change.RevisionLocation.SpecLine != 2 {
+		t.Fatalf("Contract description change = %+v", change)
+	}
+}
+
+func TestCompareReportsAddedDraftOperation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	writeFile(t, root, operationContract("description: List members"))
+	base := capture(t, root)
+	writeFile(t, root, operationContract("description: List members")+`  /draft:
+    post:
+      x-stability-level: draft
+      responses:
+        "200": {description: OK}
+`)
+	report := compare(t, base, capture(t, root))
+	if report.BreakingCount != 0 || len(report.Changes) != 1 {
+		t.Fatalf("draft Operation addition report = %+v", report)
+	}
+	change := report.Changes[0]
+	if !slices.Equal(change.OperationAnchors, []string{"POST /draft"}) ||
+		change.BaseLocation != nil || change.RevisionLocation == nil || change.RevisionLocation.SpecFile != root {
+		t.Fatalf("draft Operation addition = %+v", change)
+	}
+}
+
+func TestCompareUsesRevisionAnchorForOperationAddedToRenamedTemplate(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	text := `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      responses:
+        "200": {description: OK}
+`
+	writeFile(t, root, text)
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(text, "id", "memberID")+`    post:
+      responses:
+        "200": {description: OK}
+`)
+	report := compare(t, base, capture(t, root))
+	for _, change := range report.Changes {
+		if change.Code == "endpoint-added" && slices.Equal(change.OperationAnchors, []string{"POST /members/{memberID}"}) {
+			return
+		}
+	}
+	t.Fatalf("added Operation has no revision anchor: %+v", report.Changes)
+}

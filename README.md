@@ -10,4 +10,4 @@ Phase 0 passed `make check` on macOS 27.2.1 (26B131), `darwin/arm64`, using Go 1
 
 Run `sh scripts/test-verify-nocgo-files.sh` to check how the audit handles failed listings and disallowed packages.
 
-Phase 0 records checksums for the planned dependencies ahead of their first imports. The module declares Cobra v1.9.1. The full module graph selects v1.10.2 because oasdiff v1.42.0 requires it.
+Phase 0 records checksums for the planned dependencies ahead of their first imports. The module declares Cobra v1.10.2 to match the version the module graph already selected through oasdiff v1.42.0.
