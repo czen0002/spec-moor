@@ -113,35 +113,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
 		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		appendSchemaChanges(&report, methods, anchors, checkedOperations[operation], findings)
-		if methods.ResponsesDiff != nil {
-			for _, response := range methods.ResponsesDiff.Modified {
-				if response.DescriptionDiff != nil {
-					report.Changes = append(report.Changes, specdiff.Change{
-						Code: "response-description-changed", Summary: "Response description changed",
-						OperationAnchors: anchors,
-						BaseLocation:     originFieldLocation(response.Base.Origin, "description"),
-						RevisionLocation: originFieldLocation(response.Revision.Origin, "description"),
-					})
-				}
-			}
-		}
-		for _, field := range []struct {
-			name string
-			diff *diff.ValueDiff
-		}{
-			{"description", methods.DescriptionDiff},
-			{"summary", methods.SummaryDiff},
-		} {
-			if field.diff != nil {
-				report.Changes = append(report.Changes, specdiff.Change{
-					Code: "operation-" + field.name + "-changed", Summary: "Operation " + field.name + " changed",
-					OperationAnchors: anchors,
-					BaseLocation:     originFieldLocation(methods.Base.Origin, field.name),
-					RevisionLocation: originFieldLocation(methods.Revision.Origin, field.name),
-				})
-			}
-		}
+		changes := operationChanges{report: &report, anchors: anchors, findings: checkedOperations[operation], raw: findings}
+		changes.appendStructural(methods)
 		if len(report.Changes) == start && len(checkedOperations[operation]) == 0 {
 			report.Changes = append(report.Changes, specdiff.Change{
 				Code: "operation-modified", Summary: "Operation modified", OperationAnchors: anchors,

@@ -51,14 +51,14 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 		return err
 	}
 	references := probe.GetRawReferencesSequenced()
-	var originals, resolved map[*yaml.Node]string
+	var comparisonValues, resolved map[*yaml.Node]string
 	if s.anchors {
-		originals = make(map[*yaml.Node]string, len(references))
+		comparisonValues = make(map[*yaml.Node]string, len(references))
 		resolved = make(map[*yaml.Node]string)
 	}
 	for _, ref := range references {
-		if originals != nil {
-			originals[ref.KeyNode] = ref.KeyNode.Value
+		if comparisonValues != nil {
+			comparisonValues[ref.KeyNode] = ref.KeyNode.Value
 		}
 		if err := s.normalizeReference(path, ref, role, probe, resolved); err != nil {
 			return err
@@ -72,12 +72,12 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 	}
 	if len(resolved) != 0 {
 		for node, value := range resolved {
-			originals[node] = value
+			comparisonValues[node] = value
 		}
 		for _, key := range s.literals[literalStart:] {
-			originals[key.node] = key.name
+			comparisonValues[key.node] = key.name
 		}
-		return file.buildResolvedSource(originals)
+		return file.buildResolvedSource(comparisonValues)
 	}
 	return nil
 }

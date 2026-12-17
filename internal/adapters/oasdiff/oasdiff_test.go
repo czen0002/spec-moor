@@ -581,30 +581,80 @@ paths:
 	}
 }
 
-func TestCompareReportsSharedResponseDescriptionAlongsideTypeChange(t *testing.T) {
+func TestCompareReportsSharedResponseMetadataAlongsideTypeChange(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
 	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
 	responsePath := filepath.Join(filepath.Dir(base.Root()), "responses.yaml")
 	writeFile(t, responsePath, `Shared:
 
   description: Updated response
+  x-description-display: true
   content:
     application/json:
+      example: {value: 1}
       schema:
         $ref: ../parts/shared%20schema.json#/Shared
 `)
 	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer"`))
 	report := compare(t, base, capture(t, base.Root()))
+	for code, locations := range map[string][2]*specdiff.SourceLocation{
+		"response-description-changed": {
+			{SpecFile: responsePath, SpecLine: 2, SpecColumn: 3},
+			{SpecFile: responsePath, SpecLine: 3, SpecColumn: 3},
+		},
+		"response-x-description-display-changed": {nil, {SpecFile: responsePath, SpecLine: 4, SpecColumn: 3}},
+		"media-type-example-changed":             {nil, {SpecFile: responsePath, SpecLine: 7, SpecColumn: 7}},
+	} {
+		var anchors []string
+		for _, change := range report.Changes {
+			if change.Code != code {
+				continue
+			}
+			anchors = append(anchors, change.OperationAnchors...)
+			if change.Breaking || !reflect.DeepEqual(change.BaseLocation, locations[0]) || !reflect.DeepEqual(change.RevisionLocation, locations[1]) {
+				t.Errorf("response metadata change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+		}
+		if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) {
+			t.Errorf("affected Operations for %s = %v, report = %+v", code, anchors, report)
+		}
+	}
+	if len(report.Changes) != 8 || report.BreakingCount != 2 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
+func TestCompareReportsSharedHeaderDescriptionAlongsideTypeChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
+	responses := filepath.Join(filepath.Dir(base.Root()), "responses.yaml")
+	const response = `Shared:
+  description: OK
+  headers:
+    X-Trace:
+      $ref: header.yaml
+  content:
+    application/json:
+      schema:
+        $ref: ../parts/shared%20schema.json#/Shared
+`
+	writeFile(t, responses, response)
+	header := filepath.Join(filepath.Dir(responses), "header.yaml")
+	writeFile(t, header, "description: Before\nschema: {type: string}\n")
+	base = capture(t, base.Root())
+	writeFile(t, header, "\ndescription: After\nschema: {type: string}\n")
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer"`))
+	report := compare(t, base, capture(t, base.Root()))
 	var anchors []string
 	for _, change := range report.Changes {
-		if change.Code != "response-description-changed" {
+		if change.Code != "header-description-changed" {
 			continue
 		}
 		anchors = append(anchors, change.OperationAnchors...)
-		wantBase := &specdiff.SourceLocation{SpecFile: responsePath, SpecLine: 2, SpecColumn: 3}
-		wantRevision := &specdiff.SourceLocation{SpecFile: responsePath, SpecLine: 3, SpecColumn: 3}
+		wantBase := &specdiff.SourceLocation{SpecFile: header, SpecLine: 1, SpecColumn: 1}
+		wantRevision := &specdiff.SourceLocation{SpecFile: header, SpecLine: 2, SpecColumn: 1}
 		if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
-			t.Errorf("response description change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			t.Errorf("header description change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
 		}
 	}
 	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || len(report.Changes) != 4 || report.BreakingCount != 2 {
@@ -614,8 +664,8 @@ func TestCompareReportsSharedResponseDescriptionAlongsideTypeChange(t *testing.T
 
 func TestCompareReportsTypedEnumValueLocations(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
-	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"enum": [1, "1", true, "true"]`))
-	writeFile(t, path, fmt.Sprintf(sharedSchema, `"enum": [1, true]`))
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"enum": [1, "1", {"name":"keep"}, true, "true"]`))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"enum": [1, {"name":"keep"}, true]`))
 
 	report := compare(t, base, capture(t, base.Root()))
 	columns := map[string][]int{}
@@ -631,7 +681,7 @@ func TestCompareReportsTypedEnumValueLocations(t *testing.T) {
 		anchor := change.OperationAnchors[0]
 		columns[anchor] = append(columns[anchor], change.BaseLocation.SpecColumn)
 	}
-	if want := (map[string][]int{"GET /beta": {21, 32}, "readAlpha": {21, 32}}); !reflect.DeepEqual(columns, want) || report.BreakingCount != 0 {
+	if want := (map[string][]int{"GET /beta": {21, 49}, "readAlpha": {21, 49}}); !reflect.DeepEqual(columns, want) || report.BreakingCount != 0 {
 		t.Fatalf("enum locations by Operation = %v, breaking count = %d", columns, report.BreakingCount)
 	}
 }
@@ -651,6 +701,27 @@ func TestCompareReportsSharedSchemaExtensionAlongsideTypeChange(t *testing.T) {
 		wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 28}
 		if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
 			t.Errorf("schema extension change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+		}
+	}
+	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || len(report.Changes) != 4 || report.BreakingCount != 2 {
+		t.Fatalf("affected Operations = %v, report = %+v", anchors, report)
+	}
+}
+
+func TestCompareReportsSharedSchemaDefinitionAddedAlongsideTypeChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer", "$defs": {"choice": {"type": "string"}}`))
+	report := compare(t, base, capture(t, base.Root()))
+	var anchors []string
+	for _, change := range report.Changes {
+		if change.Code != "schema-$defs-added" {
+			continue
+		}
+		anchors = append(anchors, change.OperationAnchors...)
+		wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 38}
+		if change.Breaking || change.BaseLocation != nil || !reflect.DeepEqual(change.RevisionLocation, wantRevision) || !strings.Contains(change.Summary, "choice") {
+			t.Errorf("schema definition change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
 		}
 	}
 	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || len(report.Changes) != 4 || report.BreakingCount != 2 {

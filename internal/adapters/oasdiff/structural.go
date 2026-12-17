@@ -11,96 +11,132 @@ import (
 	"github.com/oasdiff/oasdiff/diff"
 )
 
-func walkSchemaDiffs(value reflect.Value, visit func(*diff.SchemaDiff)) {
+// operationChanges keeps checker findings paired with their report entries until sorting.
+type operationChanges struct {
+	report   *specdiff.Report
+	anchors  []string
+	findings []int
+	raw      checker.Changes
+}
+
+func walkDiff(value reflect.Value, visit func(any)) {
 	switch value.Kind() {
 	case reflect.Pointer:
 		if !value.IsNil() {
-			if schema, ok := value.Interface().(*diff.SchemaDiff); ok {
-				visit(schema)
-			}
-			walkSchemaDiffs(value.Elem(), visit)
+			visit(value.Interface())
+			walkDiff(value.Elem(), visit)
 		}
 	case reflect.Struct:
 		// The serialized diff tree excludes the parsed OpenAPI models and their reference cycles.
 		for i := range value.NumField() {
-			name, _, _ := strings.Cut(value.Type().Field(i).Tag.Get("json"), ",")
-			if name != "" && name != "-" {
-				walkSchemaDiffs(value.Field(i), visit)
+			if name := diffFieldName(value.Type().Field(i)); name != "" && name != "-" {
+				walkDiff(value.Field(i), visit)
 			}
 		}
 	case reflect.Map:
 		iter := value.MapRange()
 		for iter.Next() {
-			walkSchemaDiffs(iter.Value(), visit)
+			walkDiff(iter.Value(), visit)
 		}
 	case reflect.Slice:
 		for i := range value.Len() {
-			walkSchemaDiffs(value.Index(i), visit)
+			walkDiff(value.Index(i), visit)
 		}
 	}
 }
 
-func appendSchemaChanges(report *specdiff.Report, tree any, anchors []string, findings []int, raw checker.Changes) {
-	walkSchemaDiffs(reflect.ValueOf(tree), func(schema *diff.SchemaDiff) {
-		var base, revision *openapi3.Origin
-		if schema.Base != nil {
-			base = schema.Base.Origin
-		}
-		if schema.Revision != nil {
-			revision = schema.Revision.Origin
-		}
-		if enum := schema.EnumDiff; enum != nil {
-			for _, value := range enum.Deleted {
-				reportEnumValue(report, findings, raw, anchors, schema.Base, revision, value, false)
+func diffFieldName(field reflect.StructField) string {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	return name
+}
+
+func (changes operationChanges) appendStructural(method *diff.MethodDiff) {
+	walkDiff(reflect.ValueOf(method), func(node any) {
+		switch d := node.(type) {
+		case *diff.MethodDiff:
+			changes.fields(d, "Operation", d.Base.Origin, d.Revision.Origin)
+			if body := d.RequestBodyDiff; body != nil && !body.Added && !body.Deleted {
+				base, revision := d.Base.RequestBody.Value, d.Revision.RequestBody.Value
+				changes.fields(body, "Request body", base.Origin, revision.Origin)
+				changes.contentFields(body.ContentDiff, base.Content, revision.Content)
 			}
-			for _, value := range enum.Added {
-				reportEnumValue(report, findings, raw, anchors, schema.Revision, base, value, true)
+		case *diff.ResponseDiff:
+			changes.fields(d, "Response", d.Base.Origin, d.Revision.Origin)
+			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
+		case *diff.HeaderDiff:
+			changes.fields(d, "Header", d.Base.Origin, d.Revision.Origin)
+			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
+		case *diff.ParameterDiff:
+			changes.fields(d, "Parameter", d.Base.Origin, d.Revision.Origin)
+			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
+		case *diff.SchemaDiff:
+			var base, revision *openapi3.Origin
+			if d.Base != nil {
+				base = d.Base.Origin
 			}
-		}
-		reportField := func(name string) {
-			before, after := originFieldLocation(base, name), originFieldLocation(revision, name)
-			if before == nil && after == nil {
-				return
+			if d.Revision != nil {
+				revision = d.Revision.Origin
 			}
-			covered := false
-			for _, i := range findings {
-				finding := report.Changes[i]
-				if (before != nil && compareLocations(before, finding.BaseLocation) == 0) ||
-					(after != nil && compareLocations(after, finding.RevisionLocation) == 0) {
-					covered = true
-					break
+			if enum := d.EnumDiff; enum != nil {
+				for _, value := range enum.Deleted {
+					changes.enumValue(d.Base, revision, value, false)
+				}
+				for _, value := range enum.Added {
+					changes.enumValue(d.Revision, base, value, true)
 				}
 			}
-			if !covered {
-				report.Changes = append(report.Changes, specdiff.Change{
-					Code: "schema-" + name + "-changed", Summary: "Schema " + name + " changed",
-					OperationAnchors: anchors, BaseLocation: before, RevisionLocation: after,
-				})
-			}
+			changes.fields(d, "Schema", base, revision)
 		}
-		if extensions := schema.ExtensionsDiff; extensions != nil {
-			for _, name := range extensions.Added {
-				reportField(name)
-			}
-			for _, name := range extensions.Deleted {
-				reportField(name)
-			}
-			for name := range extensions.Modified {
-				reportField(name)
-			}
+	})
+}
+
+func (changes operationChanges) contentFields(content *diff.ContentDiff, base, revision openapi3.Content) {
+	if content == nil {
+		return
+	}
+	for name, media := range content.MediaTypeModified {
+		baseName := name
+		if media.NameDiff != nil && media.NameDiff.NameDiff != nil {
+			baseName = media.NameDiff.NameDiff.From.(string)
 		}
-		fields := reflect.ValueOf(schema).Elem()
-		for i := range fields.NumField() {
-			field := fields.Field(i)
-			if !field.CanInterface() || field.IsZero() {
-				continue
+		changes.fields(media, "Media type", base[baseName].Origin, revision[name].Origin)
+	}
+}
+
+func (changes operationChanges) fields(node any, kind string, base, revision *openapi3.Origin) {
+	codePrefix := strings.ReplaceAll(strings.ToLower(kind), " ", "-") + "-"
+	reportField := func(name string) {
+		changes.add(codePrefix+name+"-changed", kind+" "+name+" changed",
+			originFieldLocation(base, name), originFieldLocation(revision, name))
+	}
+	fields := reflect.ValueOf(node).Elem()
+	for i := range fields.NumField() {
+		name := diffFieldName(fields.Type().Field(i))
+		field := fields.Field(i)
+		if name == "" || name == "-" || field.IsZero() {
+			continue
+		}
+		switch d := field.Interface().(type) {
+		case *diff.ExtensionsDiff:
+			for _, key := range d.Added {
+				reportField(key)
 			}
-			switch field.Interface().(type) {
-			case *diff.ValueDiff, *diff.StringsDiff, *diff.ExternalDocsDiff, *diff.DiscriminatorDiff:
-			default:
-				continue
+			for _, key := range d.Deleted {
+				reportField(key)
 			}
-			name, _, _ := strings.Cut(fields.Type().Field(i).Tag.Get("json"), ",")
+			for key := range d.Modified {
+				reportField(key)
+			}
+		case *diff.SchemasDiff:
+			for _, key := range d.Added {
+				location := schemaMemberLocation(d.Revision[key], revision, name)
+				changes.add(codePrefix+name+"-added", fmt.Sprintf("%s %s member %q added", kind, name, key), nil, location)
+			}
+			for _, key := range d.Deleted {
+				location := schemaMemberLocation(d.Base[key], base, name)
+				changes.add(codePrefix+name+"-removed", fmt.Sprintf("%s %s member %q removed", kind, name, key), location, nil)
+			}
+		case *diff.ValueDiff, *diff.StringsDiff, *diff.ExternalDocsDiff, *diff.DiscriminatorDiff:
 			switch name {
 			case "min":
 				name = "minimum"
@@ -124,13 +160,41 @@ func appendSchemaChanges(report *specdiff.Report, tree any, anchors []string, fi
 				name = "xml"
 			case "discriminatorDiff":
 				name = "discriminator"
+			case "operationID":
+				name = "operationId"
 			}
 			reportField(name)
 		}
+	}
+}
+
+func schemaMemberLocation(ref *openapi3.SchemaRef, parent *openapi3.Origin, field string) *specdiff.SourceLocation {
+	if ref != nil {
+		if location := originLocation(ref.Origin); location != nil {
+			return location
+		}
+	}
+	return originFieldLocation(parent, field)
+}
+
+func (changes operationChanges) add(code, summary string, before, after *specdiff.SourceLocation) {
+	if before == nil && after == nil {
+		return
+	}
+	for _, i := range changes.findings {
+		finding := changes.report.Changes[i]
+		if (before != nil && compareLocations(before, finding.BaseLocation) == 0) ||
+			(after != nil && compareLocations(after, finding.RevisionLocation) == 0) {
+			return
+		}
+	}
+	changes.report.Changes = append(changes.report.Changes, specdiff.Change{
+		Code: code, Summary: summary, OperationAnchors: changes.anchors,
+		BaseLocation: before, RevisionLocation: after,
 	})
 }
 
-func reportEnumValue(report *specdiff.Report, findings []int, raw checker.Changes, anchors []string, changed *openapi3.Schema, other *openapi3.Origin, value any, added bool) {
+func (changes operationChanges) enumValue(changed *openapi3.Schema, other *openapi3.Origin, value any, added bool) {
 	name := fmt.Sprint(value)
 	field := originFieldLocation(changed.Origin, "enum")
 	loc := field
@@ -144,14 +208,20 @@ func reportEnumValue(report *specdiff.Report, findings []int, raw checker.Change
 			}
 		}
 		// Kin-openapi records scalar sequence origins in order and skips collections.
-		if len(items) == len(changed.Enum) {
-			for i, member := range changed.Enum {
-				if reflect.DeepEqual(member, value) {
-					item := items[i]
-					loc = sourceLocation(item.File, item.Line, item.Column)
-					break
-				}
+		ordinal, matched := 0, -1
+		for _, member := range changed.Enum {
+			switch member.(type) {
+			case map[string]any, []any:
+				continue
 			}
+			if matched < 0 && reflect.DeepEqual(member, value) {
+				matched = ordinal
+			}
+			ordinal++
+		}
+		if ordinal == len(items) && matched >= 0 {
+			item := items[matched]
+			loc = sourceLocation(item.File, item.Line, item.Column)
 		}
 	}
 	opposite := originFieldLocation(other, "enum")
@@ -160,13 +230,13 @@ func reportEnumValue(report *specdiff.Report, findings []int, raw checker.Change
 		action = "added"
 	}
 	covered := false
-	for _, i := range findings {
-		finding := &report.Changes[i]
+	for _, i := range changes.findings {
+		finding := &changes.report.Changes[i]
 		source, counterpart := &finding.BaseLocation, &finding.RevisionLocation
-		original := raw[i].GetBaseSource()
+		original := changes.raw[i].GetBaseSource()
 		if added {
 			source, counterpart = counterpart, source
-			original = raw[i].GetRevisionSource()
+			original = changes.raw[i].GetRevisionSource()
 		}
 		if field != nil && compareLocations(field, *source) == 0 && opposite == nil &&
 			(strings.HasSuffix(finding.Code, "-became-enum") || strings.HasSuffix(finding.Code, "-became-not-enum")) {
@@ -179,7 +249,7 @@ func reportEnumValue(report *specdiff.Report, findings []int, raw checker.Change
 		if finding.Code == checker.ResponseMediaTypeEnumValueRemovedId {
 			arg = 1
 		}
-		args := raw[i].GetArgs()
+		args := changes.raw[i].GetArgs()
 		if arg < len(args) && reflect.DeepEqual(args[arg], value) {
 			*source = loc
 			if *counterpart == nil {
@@ -193,9 +263,9 @@ func reportEnumValue(report *specdiff.Report, findings []int, raw checker.Change
 		if added {
 			before, after = after, before
 		}
-		report.Changes = append(report.Changes, specdiff.Change{
+		changes.report.Changes = append(changes.report.Changes, specdiff.Change{
 			Code: "schema-enum-value-" + action, Summary: fmt.Sprintf("Schema enum value %q %s", name, action),
-			OperationAnchors: anchors, BaseLocation: before, RevisionLocation: after,
+			OperationAnchors: changes.anchors, BaseLocation: before, RevisionLocation: after,
 		})
 	}
 }
