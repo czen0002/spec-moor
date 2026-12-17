@@ -13,10 +13,11 @@ import (
 
 // operationChanges keeps checker findings paired with their report entries until sorting.
 type operationChanges struct {
-	report   *specdiff.Report
-	anchors  []string
-	findings []int
-	raw      checker.Changes
+	report                   *specdiff.Report
+	anchors                  []string
+	findingIndexes           []int
+	raw                      checker.Changes
+	baseNodes, revisionNodes sourceNodes
 }
 
 func walkDiff(value reflect.Value, visit func(any)) {
@@ -164,8 +165,71 @@ func (changes operationChanges) fields(node any, kind string, base, revision *op
 				name = "operationId"
 			}
 			reportField(name)
+		case *diff.EnumDiff, *diff.ParametersDiffByLocation:
+			// Enum findings use typed values. Parameter deltas are grouped by location.
+		case *diff.SchemaDiff:
+			if d.SchemaAdded || d.SchemaDeleted {
+				reportField(name)
+			}
+		default:
+			before, after := originFieldLocation(base, name), originFieldLocation(revision, name)
+			changes.collection(field, codePrefix+name, kind+" "+name, before, after)
 		}
 	}
+}
+
+// Collection diffs expose the changed members under the same serialized keys.
+func (changes operationChanges) collection(field reflect.Value, code, summary string, before, after *specdiff.SourceLocation) {
+	if d, ok := field.Interface().(*diff.RequiredPropertiesDiff); ok {
+		field = reflect.ValueOf(&d.StringsDiff)
+	}
+	if field.Kind() != reflect.Pointer || field.Elem().Kind() != reflect.Struct {
+		return
+	}
+	collection := field.Elem()
+	for i := range collection.NumField() {
+		var action string
+		switch diffFieldName(collection.Type().Field(i)) {
+		case "added":
+			action = "added"
+		case "deleted":
+			action = "removed"
+		case "modified":
+			switch field.Interface().(type) {
+			case *diff.ResponsesDiff, *diff.ContentDiff, *diff.HeadersDiff:
+				continue // The visitor already reports changes inside these members.
+			}
+			action = "changed"
+		default:
+			continue
+		}
+		for _, key := range namedMembers(collection.Field(i)) {
+			var oldMember, newMember *specdiff.SourceLocation
+			if action != "added" {
+				oldMember = changes.baseNodes.member(before, key)
+			}
+			if action != "removed" {
+				newMember = changes.revisionNodes.member(after, key)
+			}
+			changes.add(code+"-"+action, fmt.Sprintf("%s member %q %s", summary, key, action), oldMember, newMember)
+		}
+	}
+}
+
+func namedMembers(values reflect.Value) []string {
+	var names []string
+	switch {
+	case values.Kind() == reflect.Map && values.Type().Key().Kind() == reflect.String:
+		iter := values.MapRange()
+		for iter.Next() {
+			names = append(names, iter.Key().String())
+		}
+	case values.Kind() == reflect.Slice && values.Type().Elem().Kind() == reflect.String:
+		for i := range values.Len() {
+			names = append(names, values.Index(i).String())
+		}
+	}
+	return names
 }
 
 func schemaMemberLocation(ref *openapi3.SchemaRef, parent *openapi3.Origin, field string) *specdiff.SourceLocation {
@@ -181,7 +245,7 @@ func (changes operationChanges) add(code, summary string, before, after *specdif
 	if before == nil && after == nil {
 		return
 	}
-	for _, i := range changes.findings {
+	for _, i := range changes.findingIndexes {
 		finding := changes.report.Changes[i]
 		if (before != nil && compareLocations(before, finding.BaseLocation) == 0) ||
 			(after != nil && compareLocations(after, finding.RevisionLocation) == 0) {
@@ -207,21 +271,12 @@ func (changes operationChanges) enumValue(changed *openapi3.Schema, other *opena
 				break
 			}
 		}
-		// Kin-openapi records scalar sequence origins in order and skips collections.
-		ordinal, matched := 0, -1
-		for _, member := range changed.Enum {
-			switch member.(type) {
-			case map[string]any, []any:
-				continue
+		for i, member := range changed.Enum {
+			if i < len(items) && reflect.DeepEqual(member, value) {
+				item := items[i]
+				loc = sourceLocation(item.File, item.Line, item.Column)
+				break
 			}
-			if matched < 0 && reflect.DeepEqual(member, value) {
-				matched = ordinal
-			}
-			ordinal++
-		}
-		if ordinal == len(items) && matched >= 0 {
-			item := items[matched]
-			loc = sourceLocation(item.File, item.Line, item.Column)
 		}
 	}
 	opposite := originFieldLocation(other, "enum")
@@ -230,7 +285,7 @@ func (changes operationChanges) enumValue(changed *openapi3.Schema, other *opena
 		action = "added"
 	}
 	covered := false
-	for _, i := range changes.findings {
+	for _, i := range changes.findingIndexes {
 		finding := &changes.report.Changes[i]
 		source, counterpart := &finding.BaseLocation, &finding.RevisionLocation
 		original := changes.raw[i].GetBaseSource()

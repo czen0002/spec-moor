@@ -1,0 +1,119 @@
+package oasdiff
+
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/specdiff"
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/oasdiff/oasdiff/diff"
+	"go.yaml.in/yaml/v3"
+)
+
+type sourceNodes struct {
+	bundle contract.SourceBundle
+	files  map[string]map[contract.SourcePosition]*yaml.Node
+}
+
+func newSourceNodes(bundle contract.SourceBundle) sourceNodes {
+	return sourceNodes{bundle: bundle, files: make(map[string]map[contract.SourcePosition]*yaml.Node)}
+}
+
+func (s sourceNodes) field(loc *specdiff.SourceLocation) *yaml.Node {
+	if loc == nil {
+		return nil
+	}
+	fields, ok := s.files[loc.SpecFile]
+	if !ok {
+		fields = make(map[contract.SourcePosition]*yaml.Node)
+		s.files[loc.SpecFile] = fields
+		if data, ok := s.bundle.ResolvedBytes(loc.SpecFile); ok {
+			var doc yaml.Node
+			if yaml.Unmarshal(data, &doc) == nil {
+				indexFields(&doc, fields)
+			}
+		}
+	}
+	node := fields[contract.SourcePosition{Line: loc.SpecLine, Column: loc.SpecColumn}]
+	if node != nil && node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	return node
+}
+
+func (s sourceNodes) member(field *specdiff.SourceLocation, name string) *specdiff.SourceLocation {
+	if node := s.field(field); node != nil {
+		switch node.Kind {
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key := node.Content[i]
+				if key.Value == name {
+					return &specdiff.SourceLocation{SpecFile: field.SpecFile, SpecLine: key.Line, SpecColumn: key.Column}
+				}
+			}
+		case yaml.SequenceNode:
+			for _, item := range node.Content {
+				if item.Value == name {
+					return &specdiff.SourceLocation{SpecFile: field.SpecFile, SpecLine: item.Line, SpecColumn: item.Column}
+				}
+			}
+		}
+	}
+	return field
+}
+
+func indexFields(node *yaml.Node, fields map[contract.SourcePosition]*yaml.Node) {
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key := node.Content[i]
+			fields[contract.SourcePosition{Line: key.Line, Column: key.Column}] = node.Content[i+1]
+		}
+	}
+	for _, child := range node.Content {
+		indexFields(child, fields)
+	}
+}
+
+// Give the checker locations for all enum values, including non-scalars and null.
+func locateEnums(delta *diff.Diff, base, revision sourceNodes) {
+	seen := make(map[*openapi3.Origin]bool)
+	visit := func(node any) {
+		if schema, ok := node.(*diff.SchemaDiff); ok && schema.EnumDiff != nil {
+			base.locateEnum(schema.Base, seen)
+			revision.locateEnum(schema.Revision, seen)
+		}
+	}
+	walkDiff(reflect.ValueOf(delta), visit)
+	if delta.ParametersContext != nil {
+		for _, operation := range delta.ParametersContext.Operations {
+			walkDiff(reflect.ValueOf(operation.ParametersDiff), visit)
+		}
+	}
+}
+
+func (s sourceNodes) locateEnum(schema *openapi3.Schema, seen map[*openapi3.Origin]bool) {
+	if schema == nil || schema.Origin == nil || len(schema.Enum) == 0 || seen[schema.Origin] {
+		return
+	}
+	origin := schema.Origin
+	seen[origin] = true
+	field, ok := origin.Fields.Lookup("enum")
+	if !ok {
+		return
+	}
+	items := make([]openapi3.Location, len(schema.Enum))
+	node := s.field(sourceLocation(field.File, field.Line, field.Column))
+	for i, value := range schema.Enum {
+		item := field
+		item.Name = fmt.Sprint(value)
+		if node != nil && node.Kind == yaml.SequenceNode && len(node.Content) == len(items) {
+			item.Line, item.Column = node.Content[i].Line, node.Content[i].Column
+		}
+		items[i] = item
+	}
+	if origin.Sequences == nil {
+		origin.Sequences = make(map[string][]openapi3.Location)
+	}
+	origin.Sequences["enum"] = items
+}

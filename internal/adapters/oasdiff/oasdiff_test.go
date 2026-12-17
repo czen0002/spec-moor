@@ -624,6 +624,57 @@ func TestCompareReportsSharedResponseMetadataAlongsideTypeChange(t *testing.T) {
 	}
 }
 
+func TestCompareReportsSharedNamedMetadataAlongsideTypeChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
+	responses := filepath.Join(filepath.Dir(base.Root()), "responses.yaml")
+	const response = `Shared:
+  description: OK
+  content:
+    application/json:
+      examples:
+        %s
+      schema:
+        $ref: ../parts/shared%%20schema.json#/Shared
+  links:
+    self: {operationId: readAlpha, description: %s}
+`
+	writeFile(t, responses, fmt.Sprintf(response, "removed: {value: old}\n        updated: {value: old}", "old"))
+	base = capture(t, base.Root())
+	writeFile(t, responses, fmt.Sprintf(response, "added: {value: 1}\n        updated: {value: 2}", "new"))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer"`))
+	report := compare(t, base, capture(t, base.Root()))
+	want := map[string][2]*specdiff.SourceLocation{
+		"response-links-changed": {
+			{SpecFile: responses, SpecLine: 11, SpecColumn: 5},
+			{SpecFile: responses, SpecLine: 11, SpecColumn: 5},
+		},
+		"media-type-examples-added":   {nil, {SpecFile: responses, SpecLine: 6, SpecColumn: 9}},
+		"media-type-examples-removed": {{SpecFile: responses, SpecLine: 6, SpecColumn: 9}, nil},
+		"media-type-examples-changed": {
+			{SpecFile: responses, SpecLine: 7, SpecColumn: 9},
+			{SpecFile: responses, SpecLine: 7, SpecColumn: 9},
+		},
+	}
+	anchors := map[string][]string{}
+	for _, change := range report.Changes {
+		if pair, ok := want[change.Code]; ok {
+			if change.Breaking || !reflect.DeepEqual(change.BaseLocation, pair[0]) || !reflect.DeepEqual(change.RevisionLocation, pair[1]) {
+				t.Errorf("named metadata change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+			anchors[change.Code] = append(anchors[change.Code], change.OperationAnchors...)
+		}
+	}
+	for code := range want {
+		if !slices.Equal(anchors[code], []string{"GET /beta", "readAlpha"}) {
+			t.Errorf("affected Operations for %s = %v", code, anchors[code])
+		}
+	}
+	if len(report.Changes) != 10 || report.BreakingCount != 2 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
 func TestCompareReportsSharedHeaderDescriptionAlongsideTypeChange(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
 	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
@@ -683,6 +734,51 @@ func TestCompareReportsTypedEnumValueLocations(t *testing.T) {
 	}
 	if want := (map[string][]int{"GET /beta": {21, 49}, "readAlpha": {21, 49}}); !reflect.DeepEqual(columns, want) || report.BreakingCount != 0 {
 		t.Fatalf("enum locations by Operation = %v, breaking count = %d", columns, report.BreakingCount)
+	}
+}
+
+func TestCompareReportsCompoundEnumMembersOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	const full = `"enum": [{"foo":1}, {"foo":2}, null, "null", [1]]`
+	const narrow = `"enum": [{"foo":2}]`
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, full))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, narrow))
+	revision := capture(t, base.Root())
+
+	for _, tc := range []struct {
+		action         string
+		base, revision contract.SourceBundle
+		breaking       int
+	}{
+		{"removed", base, revision, 0},
+		{"added", revision, base, 8},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			report := compare(t, tc.base, tc.revision)
+			columns := map[string][]int{}
+			for _, change := range report.Changes {
+				if change.Code != "response-property-enum-value-"+tc.action || len(change.OperationAnchors) != 1 {
+					t.Fatalf("unexpected enum change = %+v", change)
+				}
+				member, field := change.BaseLocation, change.RevisionLocation
+				if tc.action == "added" {
+					member, field = field, member
+				}
+				wantField := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 9}
+				if member == nil || member.SpecFile != path || member.SpecLine != 6 || !reflect.DeepEqual(field, wantField) {
+					t.Fatalf("enum locations = %+v / %+v, change = %+v", member, field, change)
+				}
+				anchor := change.OperationAnchors[0]
+				columns[anchor] = append(columns[anchor], member.SpecColumn)
+			}
+			for _, c := range columns {
+				slices.Sort(c)
+			}
+			want := map[string][]int{"GET /beta": {18, 40, 46, 54}, "readAlpha": {18, 40, 46, 54}}
+			if !reflect.DeepEqual(columns, want) || report.BreakingCount != tc.breaking {
+				t.Fatalf("enum locations by Operation = %v, breaking count = %d", columns, report.BreakingCount)
+			}
+		})
 	}
 }
 

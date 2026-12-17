@@ -43,6 +43,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	if delta == nil {
 		return report, nil
 	}
+	baseNodes, revisionNodes := newSourceNodes(base), newSourceNodes(revision)
+	locateEnums(delta, baseNodes, revisionNodes)
 	english := localizations.New(localizations.LangDefault, localizations.LangDefault)
 	terms := strings.NewReplacer("endpoint", "Operation", "Endpoint", "Operation",
 		"API path removed", "Operation removed", "API removed", "Operation removed", "API operation id", "Operation ID")
@@ -113,7 +115,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
 		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		changes := operationChanges{report: &report, anchors: anchors, findings: checkedOperations[operation], raw: findings}
+		changes := operationChanges{report: &report, anchors: anchors, findingIndexes: checkedOperations[operation], raw: findings,
+			baseNodes: baseNodes, revisionNodes: revisionNodes}
 		changes.appendStructural(methods)
 		if len(report.Changes) == start && len(checkedOperations[operation]) == 0 {
 			report.Changes = append(report.Changes, specdiff.Change{
@@ -145,9 +148,10 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			BaseLocation: originLocation(before.Spec.Origin), RevisionLocation: originLocation(after.Spec.Origin),
 		})
 	}
-	for _, change := range report.Changes {
-		remapPosition(base, change.BaseLocation)
-		remapPosition(revision, change.RevisionLocation)
+	for i := range report.Changes {
+		change := &report.Changes[i]
+		change.BaseLocation = remapPosition(base, change.BaseLocation)
+		change.RevisionLocation = remapPosition(revision, change.RevisionLocation)
 	}
 	slices.SortFunc(report.RemovedOperations, func(a, b specdiff.RemovedOperation) int {
 		return cmp.Or(cmp.Compare(a.Anchor, b.Anchor), cmp.Compare(a.Method, b.Method), cmp.Compare(a.Path, b.Path))
@@ -207,14 +211,14 @@ func sourceLocation(file string, line, column int) *specdiff.SourceLocation {
 	return &specdiff.SourceLocation{SpecFile: file, SpecLine: line, SpecColumn: column}
 }
 
-func remapPosition(bundle contract.SourceBundle, location *specdiff.SourceLocation) {
-	if location != nil {
-		original := bundle.OriginalPosition(location.SpecFile, contract.SourcePosition{
-			Line: location.SpecLine, Column: location.SpecColumn,
-		})
-		location.SpecLine = original.Line
-		location.SpecColumn = original.Column
+func remapPosition(bundle contract.SourceBundle, location *specdiff.SourceLocation) *specdiff.SourceLocation {
+	if location == nil {
+		return nil
 	}
+	original := bundle.OriginalPosition(location.SpecFile, contract.SourcePosition{
+		Line: location.SpecLine, Column: location.SpecColumn,
+	})
+	return &specdiff.SourceLocation{SpecFile: location.SpecFile, SpecLine: original.Line, SpecColumn: original.Column}
 }
 
 func compareChanges(a, b specdiff.Change) int {
