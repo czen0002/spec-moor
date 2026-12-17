@@ -38,7 +38,10 @@ func suggestions(candidate, baseline *contract.Contract, anchor string) []string
 	segments := pathSegments(path)
 	var ranked []rebindCandidate
 	for op := range candidate.Operations() {
-		suffix := commonSuffix(segments, pathSegments(op.Path()))
+		suffix := len(segments)
+		if path != op.Path() {
+			suffix = commonSuffix(segments, pathSegments(op.Path()))
+		}
 		match := rebindCandidate{anchor: op.Anchor()}
 		switch {
 		case op.Method() == method && suffix > 0:

@@ -165,3 +165,24 @@ rules:
 		}
 	}
 }
+
+func TestReconcileSuggestsIdenticalRootPathForOrphanedRule(t *testing.T) {
+	candidate := newContract(t,
+		contract.OperationDefinition{Method: "POST", Path: "/"},
+		contract.OperationDefinition{Method: "POST", Path: "/widgets/"},
+	)
+	engine := loadRules(t, candidate, `version: 1
+rules:
+  - id: old-root
+    method: get
+    path: /
+    response: {status: 204}
+`)
+	result, err := reconciliation.Evaluate(candidate, nil, engine, nil, nil, config.Disabled)
+	if err != nil || len(result.OrphanedRules) != 1 {
+		t.Fatalf("Reconciliation = %+v, %v", result, err)
+	}
+	if got := result.OrphanedRules[0].SuggestedOperationAnchors; !slices.Equal(got, []string{"POST /"}) {
+		t.Fatalf("suggestions for GET / = %v, want [POST /]", got)
+	}
+}
