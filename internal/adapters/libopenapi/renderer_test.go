@@ -437,17 +437,34 @@ func TestCompiledRendererRepairsOnlyDiscriminatedAlternatives(t *testing.T) {
 	for _, test := range []struct {
 		name, composition, discriminator, tag string
 		wantRepair                            bool
+		referenceFile                         string
 	}{
-		{"explicit reference oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: '#/components/schemas/Cat'}}", "cat", true},
-		{"explicit component name oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true},
-		{"explicit component name anyOf", "anyOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true},
-		{"implicit anyOf", "anyOf", "discriminator: {propertyName: kind}", "Cat", true},
-		{"unmatched explicit mapping", "oneOf", "discriminator: {propertyName: kind, mapping: {Cat: Dog}}", "Cat", false},
-		{"untagged oneOf", "oneOf", "", "cat", false},
-		{"untagged anyOf", "anyOf", "", "cat", false},
+		{"explicit reference oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: '#/components/schemas/Cat'}}", "cat", true, ""},
+		{"explicit component name oneOf", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true, ""},
+		{"explicit component name self reference", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true, "./contract.yaml"},
+		{"explicit component name external reference", "oneOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", false, "other/contract.yaml"},
+		{"explicit component name anyOf", "anyOf", "discriminator: {propertyName: kind, mapping: {cat: Cat}}", "cat", true, ""},
+		{"implicit anyOf", "anyOf", "discriminator: {propertyName: kind}", "Cat", true, ""},
+		{"unmatched explicit mapping", "oneOf", "discriminator: {propertyName: kind, mapping: {Cat: Dog}}", "Cat", false, ""},
+		{"empty explicit mapping", "oneOf", "discriminator: {propertyName: kind, mapping: {Cat: ''}}", "Cat", false, ""},
+		{"untagged oneOf", "oneOf", "", "cat", false, ""},
+		{"untagged anyOf", "anyOf", "", "cat", false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
+			components := fmt.Sprintf(`components:
+  schemas:
+    Cat:
+      type: object
+      required: [kind, count, secret]
+      properties:
+        kind: {type: string, enum: [%s]}
+        count: {type: integer, minimum: 111, maximum: 112, exclusiveMinimum: 111}
+        secret: {type: string, writeOnly: true}
+`, test.tag)
+			if test.referenceFile == "other/contract.yaml" {
+				writeFile(t, dir, test.referenceFile, components)
+			}
 			writeFile(t, dir, "contract.yaml", fmt.Sprintf(`openapi: 3.1.0
 info: {title: Samples, version: '1'}
 paths:
@@ -461,19 +478,10 @@ paths:
             application/json:
               schema:
                 %s:
-                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '%s#/components/schemas/Cat'
                   - type: string
                 %s
-components:
-  schemas:
-    Cat:
-      type: object
-      required: [kind, count, secret]
-      properties:
-        kind: {type: string, enum: [%s]}
-        count: {type: integer, minimum: 111, maximum: 112, exclusiveMinimum: 111}
-        secret: {type: string, writeOnly: true}
-`, test.composition, test.discriminator, test.tag))
+`, test.composition, test.referenceFile, test.discriminator)+components)
 			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join(dir, "contract.yaml"))
 			if err != nil {
 				t.Fatal(err)

@@ -66,8 +66,8 @@ func (v *requestValidator) generationConjunction(value any, schemas []*base.Sche
 		}
 		if object, ok := value.(map[string]any); ok && schema.Discriminator != nil {
 			if tag, ok := object[schema.Discriminator.PropertyName].(string); ok {
-				visit(discriminatedRepairBranch(schema.Discriminator, tag, schema.OneOf))
-				visit(discriminatedRepairBranch(schema.Discriminator, tag, schema.AnyOf))
+				visit(v.discriminatedRepairBranch(schema, tag, schema.OneOf))
+				visit(v.discriminatedRepairBranch(schema, tag, schema.AnyOf))
 			}
 		}
 	}
@@ -77,10 +77,14 @@ func (v *requestValidator) generationConjunction(value any, schemas []*base.Sche
 	return parts
 }
 
-func discriminatedRepairBranch(discriminator *base.Discriminator, tag string, branches []*base.SchemaProxy) *base.Schema {
+func (v *requestValidator) discriminatedRepairBranch(schema *base.Schema, tag string, branches []*base.SchemaProxy) *base.Schema {
 	var mapped string
-	if discriminator.Mapping != nil {
-		mapped = discriminator.Mapping.GetOrZero(tag)
+	if mapping := schema.Discriminator.Mapping; mapping != nil {
+		var found bool
+		mapped, found = mapping.Get(tag)
+		if found && mapped == "" {
+			return nil
+		}
 	}
 	name := tag
 	if mapped != "" {
@@ -92,9 +96,15 @@ func discriminatedRepairBranch(discriminator *base.Discriminator, tag string, br
 			return member.Schema()
 		}
 		location, fragment, present := strings.Cut(ref, "#/components/schemas/")
-		// A mapping by component name identifies a schema in the current document.
-		if !present || (mapped != "" && location != "") {
+		if !present {
 			continue
+		}
+		// A bare mapping names a component in the document containing the discriminator.
+		if mapped != "" && location != "" {
+			file := v.locations.origins[v.locations.files[location]]
+			if file == "" || file != v.locations.origins[schemaNode(schema)] {
+				continue
+			}
 		}
 		if componentName, err := url.PathUnescape(fragment); err == nil && pointerUnescapes.Replace(componentName) == name {
 			return member.Schema()
