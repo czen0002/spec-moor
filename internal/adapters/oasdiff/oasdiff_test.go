@@ -236,6 +236,9 @@ paths:
 		if !change.Breaking {
 			continue
 		}
+		if !strings.Contains(change.Summary, "Operation removed") {
+			t.Errorf("removed Operation summary = %q", change.Summary)
+		}
 		if change.BaseLocation == nil || change.BaseLocation.SpecFile != root || change.RevisionLocation != nil {
 			t.Errorf("removed Operation change = %+v", change)
 		}
@@ -575,5 +578,128 @@ paths:
 		!slices.Equal(anchors["request-parameter-enum-value-removed"], want) ||
 		len(report.Changes) != 4 || report.BreakingCount != 2 {
 		t.Fatalf("inherited parameter changes = %+v", report)
+	}
+}
+
+func TestCompareReportsSharedResponseDescriptionAlongsideTypeChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string"`))
+	responsePath := filepath.Join(filepath.Dir(base.Root()), "responses.yaml")
+	writeFile(t, responsePath, `Shared:
+
+  description: Updated response
+  content:
+    application/json:
+      schema:
+        $ref: ../parts/shared%20schema.json#/Shared
+`)
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer"`))
+	report := compare(t, base, capture(t, base.Root()))
+	var anchors []string
+	for _, change := range report.Changes {
+		if change.Code != "response-description-changed" {
+			continue
+		}
+		anchors = append(anchors, change.OperationAnchors...)
+		wantBase := &specdiff.SourceLocation{SpecFile: responsePath, SpecLine: 2, SpecColumn: 3}
+		wantRevision := &specdiff.SourceLocation{SpecFile: responsePath, SpecLine: 3, SpecColumn: 3}
+		if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
+			t.Errorf("response description change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+		}
+	}
+	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || len(report.Changes) != 4 || report.BreakingCount != 2 {
+		t.Fatalf("affected Operations = %v, report = %+v", anchors, report)
+	}
+}
+
+func TestCompareReportsTypedEnumValueLocations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"enum": [1, "1", true, "true"]`))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"enum": [1, true]`))
+
+	report := compare(t, base, capture(t, base.Root()))
+	columns := map[string][]int{}
+	for _, change := range report.Changes {
+		if change.Code != "response-property-enum-value-removed" || len(change.OperationAnchors) != 1 {
+			t.Fatalf("unexpected enum change = %+v", change)
+		}
+		wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 9}
+		if change.BaseLocation == nil || change.BaseLocation.SpecFile != path || change.BaseLocation.SpecLine != 6 ||
+			!reflect.DeepEqual(change.RevisionLocation, wantRevision) || change.Breaking {
+			t.Fatalf("enum change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+		}
+		anchor := change.OperationAnchors[0]
+		columns[anchor] = append(columns[anchor], change.BaseLocation.SpecColumn)
+	}
+	if want := (map[string][]int{"GET /beta": {21, 32}, "readAlpha": {21, 32}}); !reflect.DeepEqual(columns, want) || report.BreakingCount != 0 {
+		t.Fatalf("enum locations by Operation = %v, breaking count = %d", columns, report.BreakingCount)
+	}
+}
+
+func TestCompareReportsSharedSchemaExtensionAlongsideTypeChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type": "string", "x-ui-label": "Original"`))
+	writeFile(t, path, fmt.Sprintf(sharedSchema, `"type": "integer", "x-ui-label": "Edited"`))
+	report := compare(t, base, capture(t, base.Root()))
+	var anchors []string
+	for _, change := range report.Changes {
+		if change.Code != "schema-x-ui-label-changed" {
+			continue
+		}
+		anchors = append(anchors, change.OperationAnchors...)
+		wantBase := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 27}
+		wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 28}
+		if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
+			t.Errorf("schema extension change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+		}
+	}
+	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || len(report.Changes) != 4 || report.BreakingCount != 2 {
+		t.Fatalf("affected Operations = %v, report = %+v", anchors, report)
+	}
+}
+
+func TestCompareUsesCapturedDriveAbsoluteReferences(t *testing.T) {
+	for _, tc := range []struct{ root, shared, reference string }{
+		{"C:/dir/contract.yaml", "C:/dir/parts/shared.yaml", "c:/dir/parts/shared.yaml"},
+		{"C:/dir/contract.yaml", "C:/dir/parts/shared.yaml", "C%3A/dir/parts/shared.yaml"},
+		{"C:/dir/contract.yaml", "D:/shared/shared.yaml", "d:/shared/shared.yaml"},
+		{"c:/dir/contract.yaml", "c:/dir/parts/shared.yaml", "C%3A/dir/parts/shared.yaml"},
+	} {
+		t.Run(tc.root+" "+tc.reference, func(t *testing.T) {
+			root := filepath.FromSlash(tc.root)
+			shared := filepath.FromSlash(tc.shared)
+			leaf := filepath.Join(filepath.Dir(shared), "leaf.yaml")
+			text := fmt.Sprintf(`openapi: 3.1.0
+info: {title: Captured, version: "1"}
+paths:
+  /items:
+    get:
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: %q}
+`, tc.reference)
+			files := map[string][]byte{
+				root:   []byte(text),
+				shared: []byte("type: object\nproperties:\n  value: {$ref: leaf.yaml}\n"),
+				leaf:   []byte("type: string\n"),
+			}
+			base := contract.NewSourceBundle(root, files)
+			files[leaf] = []byte("\ntype: integer\n")
+			revision := contract.NewSourceBundle(root, files)
+			report := compare(t, base, revision)
+			if len(report.Changes) != 1 || report.BreakingCount != 1 {
+				t.Fatalf("report = %+v", report)
+			}
+			change := report.Changes[0]
+			wantBase := &specdiff.SourceLocation{SpecFile: leaf, SpecLine: 1, SpecColumn: 1}
+			wantRevision := &specdiff.SourceLocation{SpecFile: leaf, SpecLine: 2, SpecColumn: 1}
+			if change.Code != "response-property-type-changed" || !slices.Equal(change.OperationAnchors, []string{"GET /items"}) ||
+				!reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
+				t.Fatalf("drive reference change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+		})
 	}
 }

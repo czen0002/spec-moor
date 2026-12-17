@@ -8,11 +8,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/specdiff"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oasdiff/oasdiff/checker"
+	"github.com/oasdiff/oasdiff/checker/localizations"
 	"github.com/oasdiff/oasdiff/diff"
 )
 
@@ -41,9 +43,20 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	if delta == nil {
 		return report, nil
 	}
-	localize := checker.NewDefaultLocalizer()
+	english := localizations.New(localizations.LangDefault, localizations.LangDefault)
+	terms := strings.NewReplacer("endpoint", "Operation", "Endpoint", "Operation",
+		"API path removed", "Operation removed", "API removed", "Operation removed", "API operation id", "Operation ID")
+	localize := func(id string, args ...any) string {
+		key := "messages." + id
+		pattern := english.Get(key)
+		if pattern == key {
+			return id
+		}
+		return fmt.Sprintf(terms.Replace(pattern), args...)
+	}
 	checkedOperations := make(map[diff.Endpoint][]int)
-	for _, finding := range checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO) {
+	findings := checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO)
+	for _, finding := range findings {
 		change := specdiff.Change{
 			Code: finding.GetId(), Summary: finding.GetUncolorizedText(localize), Breaking: finding.IsBreaking(),
 			OperationAnchors: []string{},
@@ -100,7 +113,19 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
 		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		appendSchemaChanges(&report, methods, anchors, checkedOperations[operation])
+		appendSchemaChanges(&report, methods, anchors, checkedOperations[operation], findings)
+		if methods.ResponsesDiff != nil {
+			for _, response := range methods.ResponsesDiff.Modified {
+				if response.DescriptionDiff != nil {
+					report.Changes = append(report.Changes, specdiff.Change{
+						Code: "response-description-changed", Summary: "Response description changed",
+						OperationAnchors: anchors,
+						BaseLocation:     originFieldLocation(response.Base.Origin, "description"),
+						RevisionLocation: originFieldLocation(response.Revision.Origin, "description"),
+					})
+				}
+			}
+		}
 		for _, field := range []struct {
 			name string
 			diff *diff.ValueDiff

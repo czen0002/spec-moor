@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/czen/specmoor/internal/contract"
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/index"
 )
@@ -120,13 +121,13 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 	if err != nil {
 		return fmt.Errorf("invalid Contract reference at %s:%d:%d", source, node.Line, node.Column)
 	}
-	if !isLocalPathURI(uri) {
+	if !contract.IsLocalReferenceURI(uri) {
 		return fmt.Errorf("non-local Contract reference at %s:%d:%d", source, node.Line, node.Column)
 	}
 	originalPath, originalFragment := physicalReferencePath(source, uri), fragment
 	if ref.SchemaIdBase != "" && !filepath.IsAbs(filepath.FromSlash(uri.Path)) {
 		base, err := localPathURI(ref.SchemaIdBase)
-		if err != nil || !isLocalPathURI(base) {
+		if err != nil || !contract.IsLocalReferenceURI(base) {
 			return fmt.Errorf("non-local Contract reference base at %s:%d:%d", source, node.Line, node.Column)
 		}
 		uri = base.ResolveReference(uri)
@@ -250,10 +251,4 @@ func localPathURI(path string) (*url.URL, error) {
 		return &url.URL{Path: decoded}, err
 	}
 	return url.Parse(path)
-}
-
-func isLocalPathURI(uri *url.URL) bool {
-	return uri.Scheme == "" && uri.Host == "" && !uri.ForceQuery && uri.RawQuery == "" &&
-		!strings.ContainsRune(uri.Path, '\x00') &&
-		!strings.HasPrefix(strings.ReplaceAll(uri.Path, "\\", "/"), "//") && !strings.HasPrefix(uri.Path, "\\")
 }

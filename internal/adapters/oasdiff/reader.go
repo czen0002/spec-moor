@@ -17,23 +17,61 @@ var errNonLocalReference = errors.New("non-local Contract reference")
 
 func loadBundle(bundle contract.SourceBundle) (*load.SpecInfo, error) {
 	root := bundle.Root()
+	windowsCapture := windowsDrive(filepath.ToSlash(root)) != ""
 	loader := openapi3.NewLoader()
 	loader.ReadFromURIFunc = func(_ *openapi3.Loader, location *url.URL) ([]byte, error) {
-		if !localReference(location) {
+		resolved := *location
+		// net/url parses a drive letter as a scheme. Restore the path before kin-openapi
+		// records the file origin and uses it to resolve relative references.
+		drivePath := ""
+		if windowsCapture && resolved.Scheme != "" {
+			if candidate := resolved.Scheme + ":" + resolved.Path; windowsDrive(candidate) != "" {
+				drivePath = candidate
+				resolved.Scheme = ""
+			}
+		}
+		if !contract.IsLocalReferenceURI(&resolved) {
 			return nil, errNonLocalReference
 		}
-		file := filepath.Clean(filepath.FromSlash(location.Path))
-		if data, ok := bundle.ResolvedBytes(file); ok {
-			return data, nil
+		if drivePath != "" {
+			resolved.Path = drivePath
 		}
-		return nil, fmt.Errorf("Contract source %q is missing from the capture", file)
+		drive := windowsDrive(resolved.Path)
+		if drive != "" && !windowsCapture {
+			return nil, errNonLocalReference
+		}
+		file := filepath.Clean(filepath.FromSlash(resolved.Path))
+		data, ok := bundle.ResolvedBytes(file)
+		if !ok && drive != "" {
+			// URL parsing lowercases schemes, but a captured drive can use either case.
+			alternate := strings.ToUpper(drive)
+			if alternate == drive {
+				alternate = strings.ToLower(drive)
+			}
+			file = alternate + file[2:]
+			data, ok = bundle.ResolvedBytes(file)
+		}
+		if !ok {
+			return nil, fmt.Errorf("Contract source %q is missing from the capture", file)
+		}
+		if drive != "" {
+			resolved.Path = filepath.ToSlash(file)
+		}
+		// Escape colons so the checker preserves the whole origin as a file path.
+		resolved.RawPath = strings.ReplaceAll(resolved.EscapedPath(), ":", "%3A")
+		*location = resolved
+		return data, nil
 	}
 	loader.JoinFunc = func(base, ref *url.URL) *url.URL {
-		if base == nil || !localReference(ref) {
+		if base == nil || !contract.IsLocalReferenceURI(ref) || windowsDrive(ref.Path) != "" {
 			return ref
 		}
 		resolved := *ref
-		resolved.Path = path.Join(path.Dir(base.Path), ref.Path)
+		if drive := windowsDrive(base.Path); drive != "" {
+			resolved.Path = drive + path.Join(path.Dir(base.Path[2:]), ref.Path)
+		} else {
+			resolved.Path = path.Join(path.Dir(base.Path), ref.Path)
+		}
 		resolved.RawPath = ""
 		return &resolved
 	}
@@ -48,9 +86,10 @@ func loadBundle(bundle contract.SourceBundle) (*load.SpecInfo, error) {
 	return info, err
 }
 
-func localReference(location *url.URL) bool {
-	return location.Scheme == "" && location.Host == "" && location.User == nil &&
-		location.Opaque == "" && !location.ForceQuery && location.RawQuery == "" &&
-		!strings.ContainsRune(location.Path, '\x00') && !strings.HasPrefix(location.Path, "\\") &&
-		!strings.HasPrefix(strings.ReplaceAll(location.Path, "\\", "/"), "//")
+func windowsDrive(path string) string {
+	if len(path) >= 3 && path[1:3] == ":/" &&
+		strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", rune(path[0])) {
+		return path[:2]
+	}
+	return ""
 }
