@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/index"
 )
 
@@ -35,6 +36,7 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 		// Give the extractor a name slot for entries called "example" or "examples".
 		seenPath = []string{"properties"}
 	}
+	literalStart := len(s.literals)
 	probeNode := s.referenceProbeNode(node.Content[0], role, targets)
 	// Reuse the parser's reference walk without supplying any filesystem to the probe.
 	config := index.CreateClosedAPIIndexConfig()
@@ -47,8 +49,17 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 	if err := errors.Join(probe.GetReferenceIndexErrors()...); err != nil {
 		return err
 	}
-	for _, ref := range probe.GetRawReferencesSequenced() {
-		if err := s.normalizeReference(path, ref, role, probe); err != nil {
+	references := probe.GetRawReferencesSequenced()
+	var originals, resolved map[*yaml.Node]string
+	if s.anchors {
+		originals = make(map[*yaml.Node]string, len(references))
+		resolved = make(map[*yaml.Node]string)
+	}
+	for _, ref := range references {
+		if originals != nil {
+			originals[ref.KeyNode] = ref.KeyNode.Value
+		}
+		if err := s.normalizeReference(path, ref, role, probe, resolved); err != nil {
 			return err
 		}
 		for _, segment := range ref.SourcePath {
@@ -58,10 +69,19 @@ func (s *sourceReader) normalizeReferences(file *capturedFile) error {
 			}
 		}
 	}
+	if len(resolved) != 0 {
+		for node, value := range resolved {
+			originals[node] = value
+		}
+		for _, key := range s.literals[literalStart:] {
+			originals[key.node] = key.name
+		}
+		return file.buildResolvedSource(originals)
+	}
 	return nil
 }
 
-func (s *sourceReader) normalizeReference(source string, ref *index.Reference, role fieldRole, probe *index.SpecIndex) error {
+func (s *sourceReader) normalizeReference(source string, ref *index.Reference, role fieldRole, probe *index.SpecIndex, resolved map[*yaml.Node]string) error {
 	if ref.RawRef == "" {
 		return nil
 	}
@@ -77,6 +97,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 			}
 			s.recordPointerTarget(source, pointer)
 			node.Value = "#" + pointer
+			resolved[node] = resolvedURI(source, pointer)
 			if ref.SchemaIdBase != "" {
 				// The pointer is relative to the file, including when $id changes the base.
 				node.Value = s.referencePath(source)
@@ -88,6 +109,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 			if s.anchors && ref.SchemaIdBase != "" {
 				if resource := probe.GetSchemaById(ref.SchemaIdBase); resource != nil {
 					fragment = schemaResourcePointer(resource.DefinitionPath, role, fragment)
+					resolved[node] = resolvedURI(source, fragment)
 				}
 			}
 			s.recordPointerTarget(source, fragment)
@@ -101,6 +123,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 	if !isLocalPathURI(uri) {
 		return fmt.Errorf("non-local Contract reference at %s:%d:%d", source, node.Line, node.Column)
 	}
+	originalPath, originalFragment := physicalReferencePath(source, uri), fragment
 	if ref.SchemaIdBase != "" && !filepath.IsAbs(filepath.FromSlash(uri.Path)) {
 		base, err := localPathURI(ref.SchemaIdBase)
 		if err != nil || !isLocalPathURI(base) {
@@ -109,11 +132,7 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 		uri = base.ResolveReference(uri)
 	}
 
-	path := filepath.FromSlash(uri.Path)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(filepath.Dir(source), path)
-	}
-	path = filepath.Clean(path)
+	path := physicalReferencePath(source, uri)
 	if s.anchors {
 		id := sourceURIPath(path)
 		if resource := probe.GetSchemaById(id); resource != nil {
@@ -137,6 +156,9 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 			return err
 		}
 	}
+	if resolved != nil && (path != originalPath || fragment != originalFragment) {
+		resolved[node] = resolvedURI(path, fragment)
+	}
 	// Supply an absolute path to bypass the resolver's root fallback and directory overlap heuristic.
 	node.Value = s.referencePath(path)
 	if fragment != "" {
@@ -144,6 +166,22 @@ func (s *sourceReader) normalizeReference(source string, ref *index.Reference, r
 		node.Value += "#" + fragment
 	}
 	return nil
+}
+
+func physicalReferencePath(source string, uri *url.URL) string {
+	path := filepath.FromSlash(uri.Path)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(source), path)
+	}
+	return filepath.Clean(path)
+}
+
+func resolvedURI(path, fragment string) string {
+	uri := sourceURIPath(path)
+	if fragment != "" {
+		uri += "#" + fragment
+	}
+	return uri
 }
 
 func (s *sourceReader) referencePath(path string) string {

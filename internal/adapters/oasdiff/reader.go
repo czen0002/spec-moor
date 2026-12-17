@@ -23,7 +23,7 @@ func loadBundle(bundle contract.SourceBundle) (*load.SpecInfo, error) {
 			return nil, errNonLocalReference
 		}
 		file := filepath.Clean(filepath.FromSlash(location.Path))
-		if data, ok := bundle.Bytes(file); ok {
+		if data, ok := bundle.ResolvedBytes(file); ok {
 			return data, nil
 		}
 		return nil, fmt.Errorf("Contract source %q is missing from the capture", file)

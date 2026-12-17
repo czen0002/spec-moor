@@ -4,10 +4,10 @@ package oasdiff
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/specdiff"
@@ -42,7 +42,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		return report, nil
 	}
 	localize := checker.NewDefaultLocalizer()
-	checkedOperations := make(map[diff.Endpoint]bool)
+	checkedOperations := make(map[diff.Endpoint][]int)
 	for _, finding := range checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO) {
 		change := specdiff.Change{
 			Code: finding.GetId(), Summary: finding.GetUncolorizedText(localize), Breaking: finding.IsBreaking(),
@@ -55,69 +55,101 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		}
 		if method := finding.GetOperation(); method != "" {
 			operation := diff.Endpoint{Method: method, Path: finding.GetPath()}
-			checkedOperations[operation] = true
+			checkedOperations[operation] = append(checkedOperations[operation], len(report.Changes))
 			path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
-			change.OperationAnchors = append(change.OperationAnchors, operationAnchor(finding.GetOperationId(), method, path))
+			change.OperationAnchors = append(change.OperationAnchors, contract.OperationAnchor(finding.GetOperationId(), method, path))
 		}
 		if change.Breaking {
 			report.BreakingCount++
 		}
 		report.Changes = append(report.Changes, change)
 	}
+	modified := make(diff.ModifiedEndpoints)
 	if delta.EndpointsDiff != nil {
+		maps.Copy(modified, delta.EndpointsDiff.Modified)
 		for _, operation := range delta.EndpointsDiff.Deleted {
 			removed := before.Spec.Paths.Value(operation.Path).GetOperation(operation.Method)
-			anchor := operationAnchor(removed.OperationID, operation.Method, operation.Path)
+			anchor := contract.OperationAnchor(removed.OperationID, operation.Method, operation.Path)
 			report.RemovedOperations = append(report.RemovedOperations, specdiff.RemovedOperation{
 				Anchor: anchor, Method: operation.Method, Path: operation.Path,
 			})
-			if !checkedOperations[operation] {
+			if len(checkedOperations[operation]) == 0 {
 				report.Changes = append(report.Changes, specdiff.Change{
 					Code: "operation-removed", Summary: "Operation removed",
 					OperationAnchors: []string{anchor}, BaseLocation: originLocation(removed.Origin),
 				})
 			}
 		}
-		for operation, methods := range delta.EndpointsDiff.Modified {
-			path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
-			anchors := []string{operationAnchor(methods.Revision.OperationID, operation.Method, path)}
-			start := len(report.Changes)
-			for _, field := range []struct {
-				name string
-				diff *diff.ValueDiff
-			}{
-				{"description", methods.DescriptionDiff},
-				{"summary", methods.SummaryDiff},
-			} {
-				if field.diff != nil {
-					report.Changes = append(report.Changes, specdiff.Change{
-						Code: "operation-" + field.name + "-changed", Summary: "Operation " + field.name + " changed",
-						OperationAnchors: anchors,
-						BaseLocation:     originFieldLocation(methods.Base.Origin, field.name),
-						RevisionLocation: originFieldLocation(methods.Revision.Origin, field.name),
-					})
-				}
+	}
+	// Compare each Operation's effective parameters, including path-level parameters it inherits.
+	if delta.ParametersContext != nil {
+		for _, parameters := range delta.ParametersContext.Operations {
+			if parameters.Webhook {
+				continue
 			}
-			if len(report.Changes) == start && !checkedOperations[operation] {
+			operation := diff.Endpoint{Method: parameters.Method, Path: parameters.Path}
+			methods := diff.MethodDiff{Base: parameters.Base, Revision: parameters.Revision}
+			if original := modified[operation]; original != nil {
+				methods = *original
+			}
+			methods.ParametersDiff = parameters.ParametersDiff
+			modified[operation] = &methods
+		}
+	}
+	for operation, methods := range modified {
+		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
+		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
+		start := len(report.Changes)
+		appendSchemaChanges(&report, methods, anchors, checkedOperations[operation])
+		for _, field := range []struct {
+			name string
+			diff *diff.ValueDiff
+		}{
+			{"description", methods.DescriptionDiff},
+			{"summary", methods.SummaryDiff},
+		} {
+			if field.diff != nil {
 				report.Changes = append(report.Changes, specdiff.Change{
-					Code: "operation-modified", Summary: "Operation modified", OperationAnchors: anchors,
-					BaseLocation: originLocation(methods.Base.Origin), RevisionLocation: originLocation(methods.Revision.Origin),
+					Code: "operation-" + field.name + "-changed", Summary: "Operation " + field.name + " changed",
+					OperationAnchors: anchors,
+					BaseLocation:     originFieldLocation(methods.Base.Origin, field.name),
+					RevisionLocation: originFieldLocation(methods.Revision.Origin, field.name),
 				})
 			}
 		}
+		if len(report.Changes) == start && len(checkedOperations[operation]) == 0 {
+			report.Changes = append(report.Changes, specdiff.Change{
+				Code: "operation-modified", Summary: "Operation modified", OperationAnchors: anchors,
+				BaseLocation: originLocation(methods.Base.Origin), RevisionLocation: originLocation(methods.Revision.Origin),
+			})
+		}
 	}
-	if delta.InfoDiff != nil && delta.InfoDiff.DescriptionDiff != nil {
-		report.Changes = append(report.Changes, specdiff.Change{
-			Code: "contract-description-changed", Summary: "Contract description changed", OperationAnchors: []string{},
-			BaseLocation:     originFieldLocation(delta.BaseInfo.Origin, "description"),
-			RevisionLocation: originFieldLocation(delta.RevisionInfo.Origin, "description"),
-		})
+	if info := delta.InfoDiff; info != nil {
+		fields := map[string]bool{
+			"title": info.TitleDiff != nil, "summary": info.SummaryDiff != nil,
+			"description": info.DescriptionDiff != nil, "termsOfService": info.TermsOfServiceDiff != nil,
+			"contact": info.ContactDiff != nil, "license": info.LicenseDiff != nil,
+		}
+		for name, changed := range fields {
+			if changed {
+				report.Changes = append(report.Changes, specdiff.Change{
+					Code: "contract-" + name + "-changed", Summary: "Contract " + name + " changed",
+					OperationAnchors: []string{},
+					BaseLocation:     originFieldLocation(delta.BaseInfo.Origin, name),
+					RevisionLocation: originFieldLocation(delta.RevisionInfo.Origin, name),
+				})
+			}
+		}
 	}
 	if len(report.Changes) == 0 {
 		report.Changes = append(report.Changes, specdiff.Change{
 			Code: "contract-modified", Summary: "Contract modified", OperationAnchors: []string{},
 			BaseLocation: originLocation(before.Spec.Origin), RevisionLocation: originLocation(after.Spec.Origin),
 		})
+	}
+	for _, change := range report.Changes {
+		remapPosition(base, change.BaseLocation)
+		remapPosition(revision, change.RevisionLocation)
 	}
 	slices.SortFunc(report.RemovedOperations, func(a, b specdiff.RemovedOperation) int {
 		return cmp.Or(cmp.Compare(a.Anchor, b.Anchor), cmp.Compare(a.Method, b.Method), cmp.Compare(a.Path, b.Path))
@@ -142,13 +174,6 @@ func revisionOperationPath(delta *diff.PathsDiff, paths *openapi3.Paths, operati
 		}
 	}
 	return cmp.Or(revisionPath, operation.Path)
-}
-
-func operationAnchor(id, method, path string) string {
-	if id != "" {
-		return id
-	}
-	return strings.ToUpper(method) + " " + path
 }
 
 func originLocation(origin *openapi3.Origin) *specdiff.SourceLocation {
@@ -182,6 +207,16 @@ func sourceLocation(file string, line, column int) *specdiff.SourceLocation {
 		file = filepath.Clean(filepath.FromSlash(file))
 	}
 	return &specdiff.SourceLocation{SpecFile: file, SpecLine: line, SpecColumn: column}
+}
+
+func remapPosition(bundle contract.SourceBundle, location *specdiff.SourceLocation) {
+	if location != nil {
+		original := bundle.OriginalPosition(location.SpecFile, contract.SourcePosition{
+			Line: location.SpecLine, Column: location.SpecColumn,
+		})
+		location.SpecLine = original.Line
+		location.SpecColumn = original.Column
+	}
 }
 
 func compareChanges(a, b specdiff.Change) int {

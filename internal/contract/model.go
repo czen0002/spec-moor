@@ -31,10 +31,15 @@ func (o Operation) Path() string   { return o.path }
 
 // Anchor prefers the Operation ID when one is supplied.
 func (o Operation) Anchor() string {
-	if o.ID() != "" {
-		return o.ID()
+	return OperationAnchor(o.id, o.method, o.path)
+}
+
+// OperationAnchor returns the ID or the canonical method/path fallback.
+func OperationAnchor(id, method, path string) string {
+	if id != "" {
+		return id
 	}
-	return methodPath(o.Method(), o.Path())
+	return methodPath(method, path)
 }
 
 func (c *Contract) Sources() SourceBundle { return c.sources }

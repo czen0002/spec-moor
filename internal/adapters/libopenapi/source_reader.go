@@ -147,10 +147,14 @@ func (s *sourceReader) parse(path string) (*capturedFile, error) {
 
 func (s *sourceReader) bundle(root string) contract.SourceBundle {
 	data := make(map[string][]byte, len(s.files))
+	resolved := make(map[string]contract.ResolvedSource)
 	for path, file := range s.files {
 		data[path] = file.data
+		if file.resolved.Data != nil {
+			resolved[path] = file.resolved
+		}
 	}
-	return contract.NewSourceBundle(root, data)
+	return contract.NewSourceBundle(root, data).WithResolvedSources(resolved)
 }
 
 func (s *sourceReader) missingPaths() []string {
@@ -217,6 +221,7 @@ type capturedFile struct {
 	fs.FileInfo
 	path              string
 	data              []byte
+	resolved          contract.ResolvedSource
 	node              *yaml.Node
 	schemaAnchors     map[schemaAnchor]string
 	rootSchemaBase    string

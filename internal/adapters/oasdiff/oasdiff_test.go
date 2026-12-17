@@ -156,8 +156,10 @@ func TestCompareIsolatedResponseEnumNarrowing(t *testing.T) {
 			continue
 		}
 		anchors = append(anchors, change.OperationAnchors...)
-		if change.Breaking || change.BaseLocation == nil || change.BaseLocation.SpecFile != path ||
-			change.BaseLocation.SpecLine != 6 || !strings.Contains(change.Summary, "archived") {
+		wantBase := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 46}
+		wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 27}
+		if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) ||
+			!reflect.DeepEqual(change.RevisionLocation, wantRevision) || !strings.Contains(change.Summary, "archived") {
 			t.Errorf("enum change = %+v", change)
 		}
 	}
@@ -398,4 +400,180 @@ paths:
 		}
 	}
 	t.Fatalf("added Operation has no revision anchor: %+v", report.Changes)
+}
+
+func TestCompareReportsContractTitleAlongsideAddedOperation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	baseText := operationContract("description: List members")
+	writeFile(t, root, baseText)
+	base := capture(t, root)
+	writeFile(t, root, strings.Replace(baseText, "title: Members", "title: Member Services", 1)+`  /new:
+    get:
+      responses:
+        "200": {description: OK}
+`)
+	report := compare(t, base, capture(t, root))
+
+	for _, change := range report.Changes {
+		if change.Code == "contract-title-changed" {
+			want := &specdiff.SourceLocation{SpecFile: root, SpecLine: 2, SpecColumn: 8}
+			if len(change.OperationAnchors) != 0 || !reflect.DeepEqual(change.BaseLocation, want) ||
+				!reflect.DeepEqual(change.RevisionLocation, want) {
+				t.Fatalf("Contract title change = %+v", change)
+			}
+			return
+		}
+	}
+	t.Fatalf("Contract title change missing: %+v", report.Changes)
+}
+
+func TestCompareReportsSharedSchemaMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, schemaType string
+		breaking         int
+	}{
+		{name: "metadata only", schemaType: "string"},
+		{name: "metadata and type", schemaType: "integer", breaking: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+			base := captureSharedSchema(t, "3.1.0", path,
+				fmt.Sprintf(sharedSchema, `"description": "Before", "title": "Original", "type": "string"`))
+			writeFile(t, path, "\n"+fmt.Sprintf(sharedSchema,
+				fmt.Sprintf(`"description": "After", "title": "Renamed", "type": %q`, tc.schemaType)))
+			report := compare(t, base, capture(t, base.Root()))
+
+			for name, columns := range map[string][2]int{"description": {9, 9}, "title": {34, 33}} {
+				var anchors []string
+				for _, change := range report.Changes {
+					if change.Code != "schema-"+name+"-changed" {
+						continue
+					}
+					anchors = append(anchors, change.OperationAnchors...)
+					wantBase := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: columns[0]}
+					wantRevision := &specdiff.SourceLocation{SpecFile: path, SpecLine: 7, SpecColumn: columns[1]}
+					if change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) ||
+						!reflect.DeepEqual(change.RevisionLocation, wantRevision) {
+						t.Errorf("schema %s change = %+v (%+v, %+v)", name, change, change.BaseLocation, change.RevisionLocation)
+					}
+				}
+				if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) {
+					t.Errorf("Operations with changed schema %s = %v, changes = %+v", name, anchors, report.Changes)
+				}
+			}
+			if len(report.Changes) != 4+tc.breaking || report.BreakingCount != tc.breaking {
+				t.Fatalf("report = %+v", report)
+			}
+		})
+	}
+}
+
+func TestCompareResolvesCapturedSchemaResourceReferences(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "contract.yaml")
+	schema := filepath.Join(dir, "schemas", "external.yaml")
+	target := filepath.Join(dir, "schemas", "left", "target.yaml")
+	control := filepath.Join(dir, "schemas", "right", "target.yaml")
+	writeFile(t, root, `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    get:
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: schemas/external.yaml}
+`)
+	schemaText := `properties:
+  left: {$id: left/external.yaml, properties: {member: {$ref: target.yaml}}, description: Before}
+  right:
+    $id: right/external.yaml
+    properties:
+      member: {$ref: target.yaml}
+`
+	writeFile(t, schema, schemaText)
+	writeFile(t, target, "type: string")
+	writeFile(t, control, "type: string")
+	base := capture(t, root)
+
+	writeFile(t, schema, strings.ReplaceAll(schemaText, "Before", "After"))
+	writeFile(t, target, "\ntype: integer")
+	revision := capture(t, root)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	report := compare(t, base, revision)
+
+	var types, descriptions int
+	for _, change := range report.Changes {
+		switch change.Code {
+		case "response-property-type-changed":
+			types++
+			if !slices.Equal(change.OperationAnchors, []string{"GET /members"}) ||
+				change.BaseLocation == nil || change.BaseLocation.SpecFile != target ||
+				change.RevisionLocation == nil || change.RevisionLocation.SpecFile != target ||
+				change.BaseLocation.SpecLine != 1 || change.RevisionLocation.SpecLine != 2 {
+				t.Errorf("changed reference target = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+		case "schema-description-changed":
+			descriptions++
+			want := &specdiff.SourceLocation{SpecFile: schema, SpecLine: 2, SpecColumn: 78}
+			if !reflect.DeepEqual(change.BaseLocation, want) || !reflect.DeepEqual(change.RevisionLocation, want) {
+				t.Errorf("changed description = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+		}
+	}
+	if types != 1 || descriptions != 1 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
+func TestCompareAttributesSharedParameterToInheritingOperations(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "contract.yaml")
+	schema := filepath.Join(dir, "schema.yaml")
+	writeFile(t, root, `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    parameters:
+      - name: status
+        in: query
+        schema: {$ref: schema.yaml}
+    get:
+      operationId: listMembers
+      responses:
+        "200": {description: OK}
+    post:
+      responses:
+        "200": {description: OK}
+    delete:
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string}
+      responses:
+        "200": {description: OK}
+`)
+	writeFile(t, schema, "type: string\ndescription: Before\nenum: [active, archived]")
+	base := capture(t, root)
+	writeFile(t, schema, "type: string\ndescription: After\nenum: [active]")
+	report := compare(t, base, capture(t, root))
+
+	anchors := make(map[string][]string)
+	for _, change := range report.Changes {
+		anchors[change.Code] = append(anchors[change.Code], change.OperationAnchors...)
+		if change.BaseLocation == nil || change.RevisionLocation == nil ||
+			change.BaseLocation.SpecFile != schema || change.RevisionLocation.SpecFile != schema {
+			t.Errorf("inherited parameter change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+		}
+	}
+	want := []string{"POST /members", "listMembers"}
+	if !slices.Equal(anchors["schema-description-changed"], want) ||
+		!slices.Equal(anchors["request-parameter-enum-value-removed"], want) ||
+		len(report.Changes) != 4 || report.BreakingCount != 2 {
+		t.Fatalf("inherited parameter changes = %+v", report)
+	}
 }
