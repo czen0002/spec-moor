@@ -1,5 +1,20 @@
 # Development log
 
+## 1.5.0 (2026-12-17)
+
+Completed Milestone 1 ticket 06, Return a reproducible fallback response (`2a6da78`).
+
+- When no Rule matches, choose a valid requested Contract example, then the singular example, then the first named example in lexical order. Record honored preferences and bypass examples when `ignoreExamples` is enabled.
+- Generate deterministic JSON and `text/plain` scalar responses. Reuse the process seed across Service loads when the configured seed is zero.
+- Strip nested `writeOnly` fields, repair numeric bounds and multiples with exact arithmetic, and enrich eligible string properties while respecting Contract constraints.
+- Validate every generated candidate in all modes. Return `500 response-generation-failed` when retries are exhausted and `501 unsupported-response-media-type` for unsupported synthesis.
+
+Some OpenAPI 3.1 schemas using `dependentSchemas` or `prefixItems` can still exhaust the retry budget even when a valid response exists.
+
+All 15 regression schemas passed on the first attempt for 20/20 seeds in both OpenAPI 3.0.3 and 3.1.0. Fixed-seed bytes matched across 32 concurrent calls and three fresh processes.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The zero-CGO Windows amd64 cross-build also passed.
+
 ## 1.4.0 (2026-12-13)
 
 Completed Milestone 1 ticket 05, Serve a matched Rule response (`bd03796`).
