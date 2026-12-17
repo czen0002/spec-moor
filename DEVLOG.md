@@ -1,5 +1,16 @@
 # Development log
 
+## 1.6.0 (2026-12-17)
+
+Completed Milestone 1 ticket 07, Reconcile Rules before activation (`3a33606`).
+
+- Check static Rule status, headers, media type and body offline using the same response validation as the runtime. Include empty bodies and pinned Fixtures.
+- Check template syntax and response metadata before activation. Validate rendered bytes when a request supplies the template inputs.
+- Count Orphaned Rules, blocking representation issues and strict Contract Violations together. Keep warning findings advisory and report independent status and header violations even when the representation is ambiguous.
+- Preserve method/path bindings when an Operation gains an ID and suggest migration to that ID. Keep ID bindings when paths change. Suggest up to three ranked Operations for an Orphaned Rule when its original method and path are known. Rebinding remains manual.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The zero-CGO Windows amd64 cross-build also passed.
+
 ## 1.5.0 (2026-12-17)
 
 Completed Milestone 1 ticket 06, Return a reproducible fallback response (`2a6da78`).
