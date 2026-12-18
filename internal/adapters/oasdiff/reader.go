@@ -83,6 +83,9 @@ func loadBundle(bundle contract.SourceBundle) (*load.SpecInfo, error) {
 	if _, ok := errors.AsType[*url.Error](err); ok {
 		return nil, errors.New("invalid Contract reference URI")
 	}
+	if err == nil {
+		restoreWholeFileSchemaOrigins(info.Spec, bundle)
+	}
 	return info, err
 }
 

@@ -1026,6 +1026,48 @@ func TestCompareLocatesSharedBooleanSchemaChanges(t *testing.T) {
 	}
 }
 
+func TestCompareLocatesWholeFileBooleanSchemaChanges(t *testing.T) {
+	for _, tc := range []struct{ name, before string }{
+		{"boolean", "\n  true\n"},
+		{"mapping", "\n  description: Before\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := filepath.Join(dir, "contract.yaml")
+			parts := filepath.Join(dir, "parts.yaml")
+			writeFile(t, root, fmt.Sprintf(sharedSchemaContract, "3.1.0"))
+			writeFile(t, filepath.Join(dir, "responses.yaml"), `Shared:
+  description: OK
+  content:
+    application/json:
+      schema: {$ref: parts.yaml}
+`)
+			writeFile(t, parts, tc.before)
+			base := capture(t, root)
+			writeFile(t, parts, "\n\n  false\n")
+			revision := capture(t, root)
+			writeFile(t, parts, "{}\n")
+			report := compare(t, base, revision)
+
+			wantBase := &specdiff.SourceLocation{SpecFile: parts, SpecLine: 2, SpecColumn: 3}
+			wantRevision := &specdiff.SourceLocation{SpecFile: parts, SpecLine: 3, SpecColumn: 3}
+			var anchors []string
+			for _, change := range report.Changes {
+				if change.Code != "response-body-schema-became-false" {
+					continue
+				}
+				anchors = append(anchors, change.OperationAnchors...)
+				if !change.Breaking || !reflect.DeepEqual(change.BaseLocation, wantBase) || !reflect.DeepEqual(change.RevisionLocation, wantRevision) {
+					t.Errorf("Boolean schema change = %+v (%+v, %+v), want locations %+v and %+v", change, change.BaseLocation, change.RevisionLocation, wantBase, wantRevision)
+				}
+			}
+			if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) || report.BreakingCount != 2 {
+				t.Fatalf("Boolean schema changes attributed to %v, report = %+v", anchors, report)
+			}
+		})
+	}
+}
+
 func TestCompareReportsInheritedParameterSubschemaAlongsideOperationDescriptions(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "contract.yaml")

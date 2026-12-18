@@ -2,6 +2,7 @@ package oasdiff
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 
 	"github.com/czen/specmoor/internal/contract"
@@ -92,6 +93,33 @@ func indexFields(node *yaml.Node, fields map[contract.SourcePosition]*yaml.Node)
 	}
 }
 
+// The parser has no mapping key to stamp on a bare scalar or empty schema.
+func restoreWholeFileSchemaOrigins(doc *openapi3.T, bundle contract.SourceBundle) {
+	_ = doc.WalkSchemas(func(_ string, ref *openapi3.SchemaRef) error {
+		schema := ref.Value
+		if schema.Origin != nil && schema.Origin.Key != nil {
+			return nil
+		}
+		target := ref.RefPath()
+		if target == nil || target.Fragment != "" {
+			return nil
+		}
+		data, ok := bundle.ResolvedBytes(filepath.Clean(filepath.FromSlash(target.Path)))
+		if !ok {
+			return nil
+		}
+		var doc yaml.Node
+		if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) == 1 {
+			root := doc.Content[0]
+			if schema.Origin == nil {
+				schema.Origin = &openapi3.Origin{}
+			}
+			schema.Origin.Key = &openapi3.Location{File: target.EscapedPath(), Line: root.Line, Column: root.Column}
+		}
+		return nil
+	})
+}
+
 func enrichSchemaOrigins(delta *diff.Diff, base, revision sourceNodes) {
 	seen := make(map[*openapi3.Origin]bool)
 	visit := func(node any) {
@@ -117,17 +145,19 @@ func enrichSchemaOrigins(delta *diff.Diff, base, revision sourceNodes) {
 }
 
 func (s sourceNodes) locateBooleanSchema(schema *openapi3.Schema) {
-	if schema == nil || schema.Always == nil || schema.Origin == nil || schema.Origin.Key == nil {
+	if schema == nil || schema.Origin == nil || schema.Origin.Key == nil {
 		return
 	}
 	origin := schema.Origin
 	if _, ok := origin.Fields.Lookup("type"); ok {
 		return
 	}
-	// The checker requests "type" for changes to a literal boolean schema.
+	// The checker requests "type" on both sides of a boolean schema change.
 	value := *origin.Key
-	if node := s.field(originLocation(origin)); node != nil && node.ShortTag() == "!!bool" {
-		value.Line, value.Column = node.Line, node.Column
+	if schema.Always != nil {
+		if node := s.field(originLocation(origin)); node != nil && node.ShortTag() == "!!bool" {
+			value.Line, value.Column = node.Line, node.Column
+		}
 	}
 	value.Name = "type"
 	origin.Fields = append(origin.Fields, value)
