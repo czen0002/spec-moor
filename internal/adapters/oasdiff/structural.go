@@ -205,6 +205,16 @@ func (changes structuralChanges) appendFieldChanges(node any, kind string, base,
 				location := schemaMemberLocation(d.Base[key], base, name)
 				changes.add(codePrefix+name+"-removed", fmt.Sprintf("%s %s member %q removed", kind, name, key), location, nil)
 			}
+		case *diff.SubschemasDiff:
+			before, after := originFieldLocation(base, name), originFieldLocation(revision, name)
+			for _, member := range d.Added {
+				location := changes.revisionNodes.sequenceItem(after, member.Index)
+				changes.add(codePrefix+name+"-added", fmt.Sprintf("%s %s %s added", kind, name, member), nil, location)
+			}
+			for _, member := range d.Deleted {
+				location := changes.baseNodes.sequenceItem(before, member.Index)
+				changes.add(codePrefix+name+"-removed", fmt.Sprintf("%s %s %s removed", kind, name, member), location, nil)
+			}
 		case *diff.ValueDiff, *diff.StringsDiff, *diff.ExternalDocsDiff, *diff.DiscriminatorDiff, *diff.ContactDiff, *diff.LicenseDiff:
 			switch name {
 			case "min":

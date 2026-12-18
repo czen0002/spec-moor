@@ -44,7 +44,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		return report, nil
 	}
 	baseNodes, revisionNodes := newSourceNodes(base), newSourceNodes(revision)
-	locateEnums(delta, baseNodes, revisionNodes)
+	enrichSchemaOrigins(delta, baseNodes, revisionNodes)
 	english := localizations.New(localizations.LangDefault, localizations.LangDefault)
 	terms := strings.NewReplacer("endpoint", "Operation", "Endpoint", "Operation",
 		"API path removed", "Operation removed", "API removed", "Operation removed", "API operation id", "Operation ID")
@@ -130,6 +130,16 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
 		baseNodes: baseNodes, revisionNodes: revisionNodes}
 	if paths := delta.PathsDiff; paths != nil {
+		for _, path := range paths.Added {
+			if item := paths.Revision.Value(path); len(item.Operations()) == 0 {
+				changes.add("path-added", fmt.Sprintf("Path %q added", path), nil, originLocation(item.Origin))
+			}
+		}
+		for _, path := range paths.Deleted {
+			if item := paths.Base.Value(path); len(item.Operations()) == 0 {
+				changes.add("path-removed", fmt.Sprintf("Path %q removed", path), originLocation(item.Origin), nil)
+			}
+		}
 		for path, item := range paths.Modified {
 			pathChanges := changes
 			pathChanges.anchors = make([]string, 0, len(item.Revision.Operations()))

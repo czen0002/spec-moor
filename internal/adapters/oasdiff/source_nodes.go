@@ -71,6 +71,15 @@ func (s sourceNodes) member(field *specdiff.SourceLocation, name, memberKey stri
 	return field
 }
 
+func (s sourceNodes) sequenceItem(field *specdiff.SourceLocation, index int) *specdiff.SourceLocation {
+	node := s.field(field)
+	if node != nil && node.Kind == yaml.SequenceNode && index >= 0 && index < len(node.Content) {
+		item := node.Content[index]
+		return &specdiff.SourceLocation{SpecFile: field.SpecFile, SpecLine: item.Line, SpecColumn: item.Column}
+	}
+	return field
+}
+
 func indexFields(node *yaml.Node, fields map[contract.SourcePosition]*yaml.Node) {
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(node.Content); i += 2 {
@@ -83,13 +92,20 @@ func indexFields(node *yaml.Node, fields map[contract.SourcePosition]*yaml.Node)
 	}
 }
 
-// Give the checker locations for all enum values, including non-scalars and null.
-func locateEnums(delta *diff.Diff, base, revision sourceNodes) {
+func enrichSchemaOrigins(delta *diff.Diff, base, revision sourceNodes) {
 	seen := make(map[*openapi3.Origin]bool)
 	visit := func(node any) {
-		if schema, ok := node.(*diff.SchemaDiff); ok && schema.EnumDiff != nil {
+		schema, ok := node.(*diff.SchemaDiff)
+		if !ok {
+			return
+		}
+		if schema.EnumDiff != nil {
 			base.locateEnum(schema.Base, seen)
 			revision.locateEnum(schema.Revision, seen)
+		}
+		if schema.AlwaysDiff != nil {
+			base.locateBooleanSchema(schema.Base)
+			revision.locateBooleanSchema(schema.Revision)
 		}
 	}
 	walkDiff(reflect.ValueOf(delta), visit)
@@ -100,6 +116,24 @@ func locateEnums(delta *diff.Diff, base, revision sourceNodes) {
 	}
 }
 
+func (s sourceNodes) locateBooleanSchema(schema *openapi3.Schema) {
+	if schema == nil || schema.Always == nil || schema.Origin == nil || schema.Origin.Key == nil {
+		return
+	}
+	origin := schema.Origin
+	if _, ok := origin.Fields.Lookup("type"); ok {
+		return
+	}
+	// The checker requests "type" for changes to a literal boolean schema.
+	value := *origin.Key
+	if node := s.field(originLocation(origin)); node != nil && node.ShortTag() == "!!bool" {
+		value.Line, value.Column = node.Line, node.Column
+	}
+	value.Name = "type"
+	origin.Fields = append(origin.Fields, value)
+}
+
+// Give the checker locations for all enum values, including non-scalars and null.
 func (s sourceNodes) locateEnum(schema *openapi3.Schema, seen map[*openapi3.Origin]bool) {
 	if schema == nil || schema.Origin == nil || len(schema.Enum) == 0 || seen[schema.Origin] {
 		return

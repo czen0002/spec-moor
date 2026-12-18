@@ -1003,3 +1003,112 @@ components:
 		t.Fatalf("missing %v, report = %+v", want, report)
 	}
 }
+
+func TestCompareLocatesSharedBooleanSchemaChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parts", "shared schema.json")
+	base := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type":"object","properties":{"flag": true}`))
+	revision := captureSharedSchema(t, "3.1.0", path, fmt.Sprintf(sharedSchema, `"type":"object","properties":{"flag": false}`))
+	report := compare(t, base, revision)
+
+	location := &specdiff.SourceLocation{SpecFile: path, SpecLine: 6, SpecColumn: 47}
+	var anchors []string
+	for _, change := range report.Changes {
+		if change.Code != "response-property-schema-became-false" {
+			continue
+		}
+		anchors = append(anchors, change.OperationAnchors...)
+		if !reflect.DeepEqual(change.BaseLocation, location) || !reflect.DeepEqual(change.RevisionLocation, location) {
+			t.Errorf("Boolean schema change = %+v (%+v, %+v), want both locations %+v", change, change.BaseLocation, change.RevisionLocation, location)
+		}
+	}
+	if !slices.Equal(anchors, []string{"GET /beta", "readAlpha"}) {
+		t.Fatalf("Boolean schema changes attributed to %v, report = %+v", anchors, report)
+	}
+}
+
+func TestCompareReportsInheritedParameterSubschemaAlongsideOperationDescriptions(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "contract.yaml")
+	schema := filepath.Join(dir, "schema.yaml")
+	const before = `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    parameters:
+      - name: status
+        in: query
+        schema: {$ref: schema.yaml}
+    get:
+      operationId: listMembers
+      description: Before
+      responses:
+        "200": {description: OK}
+    post:
+      description: Before
+      responses:
+        "200": {description: OK}
+`
+	writeFile(t, root, before)
+	writeFile(t, schema, "allOf:\n  - type: string\n")
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(before, "Before", "After"))
+	writeFile(t, schema, "allOf:\n  - type: string\n  - minLength: 5\n")
+	revision := capture(t, root)
+
+	location := &specdiff.SourceLocation{SpecFile: schema, SpecLine: 3, SpecColumn: 5}
+	for _, test := range []struct {
+		name                           string
+		base, revision                 contract.SourceBundle
+		baseLocation, revisionLocation *specdiff.SourceLocation
+	}{
+		{name: "added", base: base, revision: revision, revisionLocation: location},
+		{name: "removed", base: revision, revision: base, baseLocation: location},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			report := compare(t, test.base, test.revision)
+			var anchors []string
+			for _, change := range report.Changes {
+				if change.Code != "schema-allOf-"+test.name {
+					continue
+				}
+				anchors = append(anchors, change.OperationAnchors...)
+				if !reflect.DeepEqual(change.BaseLocation, test.baseLocation) || !reflect.DeepEqual(change.RevisionLocation, test.revisionLocation) {
+					t.Errorf("Subschema change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+				}
+			}
+			if !slices.Equal(anchors, []string{"POST /members", "listMembers"}) || len(report.Changes) != 4 {
+				t.Fatalf("Subschema changes attributed to %v, report = %+v", anchors, report)
+			}
+		})
+	}
+}
+
+func TestCompareReportsPathItemWithoutOperations(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	writeFile(t, root, operationContract("description: Before"))
+	base := capture(t, root)
+	writeFile(t, root, operationContract("description: After")+"  /hidden: {summary: Hidden path}\n")
+	revision := capture(t, root)
+
+	location := &specdiff.SourceLocation{SpecFile: root, SpecLine: 10, SpecColumn: 3}
+	for _, test := range []struct {
+		name                           string
+		base, revision                 contract.SourceBundle
+		baseLocation, revisionLocation *specdiff.SourceLocation
+	}{
+		{name: "added", base: base, revision: revision, revisionLocation: location},
+		{name: "removed", base: revision, revision: base, baseLocation: location},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			report := compare(t, test.base, test.revision)
+			if len(report.Changes) != 2 || len(report.RemovedOperations) != 0 || report.BreakingCount != 0 {
+				t.Fatalf("Path Item report = %+v", report)
+			}
+			change := report.Changes[0]
+			if change.Code != "path-"+test.name || len(change.OperationAnchors) != 0 ||
+				!reflect.DeepEqual(change.BaseLocation, test.baseLocation) || !reflect.DeepEqual(change.RevisionLocation, test.revisionLocation) {
+				t.Fatalf("Path Item change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+		})
+	}
+}
