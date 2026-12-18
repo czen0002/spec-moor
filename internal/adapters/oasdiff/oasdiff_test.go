@@ -909,3 +909,97 @@ paths:
 		})
 	}
 }
+
+func TestCompareReportsPathItemMetadataAlongsideOperationDescription(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	baseText := strings.Replace(operationContract("description: Before"), "    # public Operation",
+		"    summary: Before\n    description: Before", 1) + `    post:
+      operationId: publishMember
+      responses:
+        "200": {description: OK}
+`
+	writeFile(t, root, baseText)
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(baseText, "Before", "After"))
+	report := compare(t, base, capture(t, root))
+
+	want := map[string]int{"path-summary-changed": 5, "path-description-changed": 6}
+	for _, change := range report.Changes {
+		if line, ok := want[change.Code]; ok {
+			location := &specdiff.SourceLocation{SpecFile: root, SpecLine: line, SpecColumn: 5}
+			if !slices.Equal(change.OperationAnchors, []string{"GET /members", "publishMember"}) ||
+				!reflect.DeepEqual(change.BaseLocation, location) || !reflect.DeepEqual(change.RevisionLocation, location) {
+				t.Errorf("Path Item metadata change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+			delete(want, change.Code)
+		}
+	}
+	if len(want) != 0 || len(report.Changes) != 3 || report.BreakingCount != 0 {
+		t.Fatalf("missing %v, report = %+v", want, report)
+	}
+}
+
+func TestCompareReportsUnusedComponentsAlongsideOperationChanges(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	baseText := `openapi: 3.1.0
+info: {title: Members, version: "1"}
+paths:
+  /members:
+    get:
+      description: Before
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  first: {$ref: '#/components/schemas/Used'}
+                  second: {$ref: '#/components/schemas/Used'}
+components:
+  schemas:
+    Used:
+      type: string
+      description: Before
+    Unused:
+      type: string
+      description: Before
+  examples:
+    UnusedExample: {value: Before}
+`
+	writeFile(t, root, baseText)
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(baseText, "Before", "After"))
+	report := compare(t, base, capture(t, root))
+
+	want := map[string]struct {
+		line, column int
+		anchors      []string
+	}{
+		"contract-component-examples-changed": {26, 5, nil},
+		"schema-description-changed":          {24, 7, nil},
+		"operation-description-changed":       {6, 7, []string{"GET /members"}},
+	}
+	usedSchemaChanges := 0
+	for _, change := range report.Changes {
+		if change.Code == "schema-description-changed" && len(change.OperationAnchors) != 0 {
+			if !slices.Equal(change.OperationAnchors, []string{"GET /members"}) {
+				t.Errorf("used component change = %+v", change)
+			}
+			usedSchemaChanges++
+			continue
+		}
+		if changeWant, ok := want[change.Code]; ok {
+			location := &specdiff.SourceLocation{SpecFile: root, SpecLine: changeWant.line, SpecColumn: changeWant.column}
+			if !slices.Equal(change.OperationAnchors, changeWant.anchors) ||
+				!reflect.DeepEqual(change.BaseLocation, location) || !reflect.DeepEqual(change.RevisionLocation, location) {
+				t.Errorf("change = %+v (%+v, %+v)", change, change.BaseLocation, change.RevisionLocation)
+			}
+			delete(want, change.Code)
+		}
+	}
+	if len(want) != 0 || usedSchemaChanges != 1 || len(report.Changes) != 4 || report.BreakingCount != 0 {
+		t.Fatalf("missing %v, report = %+v", want, report)
+	}
+}

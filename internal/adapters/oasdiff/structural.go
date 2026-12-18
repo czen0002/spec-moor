@@ -52,18 +52,57 @@ func diffFieldName(field reflect.StructField) string {
 }
 
 func (changes structuralChanges) appendContract(delta *diff.Diff, base, revision *openapi3.T) {
-	changes.fields(delta, "Contract", base.Origin, revision.Origin)
+	changes.appendFieldChanges(delta, "Contract", base.Origin, revision.Origin)
 	if info := delta.InfoDiff; info != nil && !info.Added && !info.Deleted {
-		changes.fields(info, "Contract", base.Info.Origin, revision.Info.Origin)
+		changes.appendFieldChanges(info, "Contract", base.Info.Origin, revision.Info.Origin)
 	}
 	if tags := delta.TagsDiff; tags != nil {
 		for name, tag := range tags.Modified {
-			changes.fields(tag, "Contract tag", base.Tags.Get(name).Origin, revision.Tags.Get(name).Origin)
+			changes.appendFieldChanges(tag, "Contract tag", base.Tags.Get(name).Origin, revision.Tags.Get(name).Origin)
 		}
 	}
 	if servers := delta.ServersDiff; servers != nil {
 		for url, server := range servers.Modified {
-			changes.fields(server, "Contract server", serverOrigin(base.Servers, url), serverOrigin(revision.Servers, url))
+			changes.appendFieldChanges(server, "Contract server", serverOrigin(base.Servers, url), serverOrigin(revision.Servers, url))
+		}
+	}
+	if delta.ComponentsDiff != nil {
+		changes.appendComponentChanges(delta.ComponentsDiff, base.Components, revision.Components)
+	}
+}
+
+func (changes structuralChanges) appendComponentChanges(delta *diff.ComponentsDiff, base, revision *openapi3.Components) {
+	if base == nil {
+		base = &openapi3.Components{}
+	}
+	if revision == nil {
+		revision = &openapi3.Components{}
+	}
+	// A resolved component can already have been reported by the Operation projection.
+	changes.findingIndexes = make([]int, len(changes.report.Changes))
+	for i := range changes.findingIndexes {
+		changes.findingIndexes[i] = i
+	}
+	var projected specdiff.Report
+	memberChanges := changes
+	memberChanges.report, memberChanges.findingIndexes = &projected, nil
+	projectMember := func(name string, delta any) bool {
+		projected.Changes = projected.Changes[:0]
+		if body, ok := delta.(*diff.RequestBodyDiff); ok && !body.Added && !body.Deleted {
+			memberChanges.appendRequestBodyChanges(body, base.RequestBodies[name].Value, revision.RequestBodies[name].Value)
+		}
+		memberChanges.appendStructural(delta)
+		for _, change := range projected.Changes {
+			changes.add(change.Code, change.Summary, change.BaseLocation, change.RevisionLocation)
+		}
+		return len(projected.Changes) != 0
+	}
+	fields := reflect.ValueOf(delta).Elem()
+	for i := range fields.NumField() {
+		if field := fields.Field(i); !field.IsZero() {
+			name := diffFieldName(fields.Type().Field(i))
+			changes.appendCollectionChanges(field, "contract-component-"+name, "Contract component "+name,
+				originFieldLocation(base.Origin, name), originFieldLocation(revision.Origin, name), projectMember)
 		}
 	}
 }
@@ -77,24 +116,22 @@ func serverOrigin(servers openapi3.Servers, url string) *openapi3.Origin {
 	return nil
 }
 
-func (changes structuralChanges) appendStructural(method *diff.MethodDiff) {
-	walkDiff(reflect.ValueOf(method), func(node any) {
+func (changes structuralChanges) appendStructural(root any) {
+	walkDiff(reflect.ValueOf(root), func(node any) {
 		switch d := node.(type) {
 		case *diff.MethodDiff:
-			changes.fields(d, "Operation", d.Base.Origin, d.Revision.Origin)
+			changes.appendFieldChanges(d, "Operation", d.Base.Origin, d.Revision.Origin)
 			if body := d.RequestBodyDiff; body != nil && !body.Added && !body.Deleted {
-				base, revision := d.Base.RequestBody.Value, d.Revision.RequestBody.Value
-				changes.fields(body, "Request body", base.Origin, revision.Origin)
-				changes.contentFields(body.ContentDiff, base.Content, revision.Content)
+				changes.appendRequestBodyChanges(body, d.Base.RequestBody.Value, d.Revision.RequestBody.Value)
 			}
 		case *diff.ResponseDiff:
-			changes.fields(d, "Response", d.Base.Origin, d.Revision.Origin)
+			changes.appendFieldChanges(d, "Response", d.Base.Origin, d.Revision.Origin)
 			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
 		case *diff.HeaderDiff:
-			changes.fields(d, "Header", d.Base.Origin, d.Revision.Origin)
+			changes.appendFieldChanges(d, "Header", d.Base.Origin, d.Revision.Origin)
 			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
 		case *diff.ParameterDiff:
-			changes.fields(d, "Parameter", d.Base.Origin, d.Revision.Origin)
+			changes.appendFieldChanges(d, "Parameter", d.Base.Origin, d.Revision.Origin)
 			changes.contentFields(d.ContentDiff, d.Base.Content, d.Revision.Content)
 		case *diff.SchemaDiff:
 			var base, revision *openapi3.Origin
@@ -112,9 +149,14 @@ func (changes structuralChanges) appendStructural(method *diff.MethodDiff) {
 					changes.enumValue(d.Revision, base, value, true)
 				}
 			}
-			changes.fields(d, "Schema", base, revision)
+			changes.appendFieldChanges(d, "Schema", base, revision)
 		}
 	})
+}
+
+func (changes structuralChanges) appendRequestBodyChanges(body *diff.RequestBodyDiff, base, revision *openapi3.RequestBody) {
+	changes.appendFieldChanges(body, "Request body", base.Origin, revision.Origin)
+	changes.contentFields(body.ContentDiff, base.Content, revision.Content)
 }
 
 func (changes structuralChanges) contentFields(content *diff.ContentDiff, base, revision openapi3.Content) {
@@ -126,11 +168,11 @@ func (changes structuralChanges) contentFields(content *diff.ContentDiff, base, 
 		if media.NameDiff != nil && media.NameDiff.NameDiff != nil {
 			baseName = media.NameDiff.NameDiff.From.(string)
 		}
-		changes.fields(media, "Media type", base[baseName].Origin, revision[name].Origin)
+		changes.appendFieldChanges(media, "Media type", base[baseName].Origin, revision[name].Origin)
 	}
 }
 
-func (changes structuralChanges) fields(node any, kind string, base, revision *openapi3.Origin) {
+func (changes structuralChanges) appendFieldChanges(node any, kind string, base, revision *openapi3.Origin) {
 	codePrefix := strings.ReplaceAll(strings.ToLower(kind), " ", "-") + "-"
 	reportField := func(name string) {
 		changes.add(codePrefix+name+"-changed", kind+" "+name+" changed",
@@ -191,13 +233,15 @@ func (changes structuralChanges) fields(node any, kind string, base, revision *o
 				name = "operationId"
 			case "openAPI":
 				name = "openapi"
+			case "ref":
+				name = "$ref"
 			}
 			reportField(name)
 		case *diff.InfoDiff:
 			if d.Added || d.Deleted {
 				reportField(name)
 			}
-		case *diff.PathsDiff, *diff.EndpointsDiff, *diff.ComponentsDiff:
+		case *diff.PathsDiff, *diff.OperationsDiff, *diff.EndpointsDiff, *diff.ComponentsDiff:
 			// Operations and their resolved references are projected separately.
 		case *diff.SecurityRequirementsDiff:
 			if _, root := node.(*diff.Diff); root {
@@ -211,13 +255,13 @@ func (changes structuralChanges) fields(node any, kind string, base, revision *o
 			}
 		default:
 			before, after := originFieldLocation(base, name), originFieldLocation(revision, name)
-			changes.collection(field, codePrefix+name, kind+" "+name, before, after)
+			changes.appendCollectionChanges(field, codePrefix+name, kind+" "+name, before, after, nil)
 		}
 	}
 }
 
 // Collection diffs expose the changed members under the same serialized keys.
-func (changes structuralChanges) collection(field reflect.Value, code, summary string, before, after *specdiff.SourceLocation) {
+func (changes structuralChanges) appendCollectionChanges(field reflect.Value, code, summary string, before, after *specdiff.SourceLocation, projectMember func(string, any) bool) {
 	if d, ok := field.Interface().(*diff.RequiredPropertiesDiff); ok {
 		field = reflect.ValueOf(&d.StringsDiff)
 	}
@@ -243,15 +287,21 @@ func (changes structuralChanges) collection(field reflect.Value, code, summary s
 			if memberKey != "" && len(changes.anchors) == 0 {
 				continue // The Contract projection reports fields of modified tags and servers.
 			}
-			switch field.Interface().(type) {
-			case *diff.ResponsesDiff, *diff.ContentDiff, *diff.HeadersDiff:
-				continue // The visitor already reports changes inside these members.
+			if projectMember == nil {
+				switch field.Interface().(type) {
+				case *diff.ResponsesDiff, *diff.ContentDiff, *diff.HeadersDiff:
+					continue // The visitor already reports changes inside these members.
+				}
 			}
 			action = "changed"
 		default:
 			continue
 		}
 		for _, key := range namedMembers(collection.Field(i)) {
+			if action == "changed" && projectMember != nil &&
+				projectMember(key, collection.Field(i).MapIndex(reflect.ValueOf(key)).Interface()) {
+				continue
+			}
 			var oldMember, newMember *specdiff.SourceLocation
 			if action != "added" {
 				oldMember = changes.baseNodes.member(before, key, memberKey)

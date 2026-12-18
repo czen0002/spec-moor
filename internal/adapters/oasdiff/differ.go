@@ -129,6 +129,19 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	}
 	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
 		baseNodes: baseNodes, revisionNodes: revisionNodes}
+	if paths := delta.PathsDiff; paths != nil {
+		for path, item := range paths.Modified {
+			pathChanges := changes
+			pathChanges.anchors = make([]string, 0, len(item.Revision.Operations()))
+			for method, operation := range item.Revision.Operations() {
+				revisionPath := revisionOperationPath(paths, after.Spec.Paths, diff.Endpoint{Method: method, Path: path})
+				pathChanges.anchors = append(pathChanges.anchors, contract.OperationAnchor(operation.OperationID, method, revisionPath))
+			}
+			slices.Sort(pathChanges.anchors)
+			pathChanges.anchors = slices.Compact(pathChanges.anchors)
+			pathChanges.appendFieldChanges(item, "Path", item.Base.Origin, item.Revision.Origin)
+		}
+	}
 	changes.appendContract(delta, before.Spec, after.Spec)
 	if len(report.Changes) == 0 {
 		report.Changes = append(report.Changes, specdiff.Change{
@@ -144,6 +157,11 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	slices.SortFunc(report.RemovedOperations, func(a, b specdiff.RemovedOperation) int {
 		return cmp.Or(cmp.Compare(a.Anchor, b.Anchor), cmp.Compare(a.Method, b.Method), cmp.Compare(a.Path, b.Path))
 	})
+	// Repeated references can yield identical structural rows for one Operation.
+	structural := report.Changes[len(findings):]
+	slices.SortFunc(structural, compareChanges)
+	structural = slices.CompactFunc(structural, func(a, b specdiff.Change) bool { return compareChanges(a, b) == 0 })
+	report.Changes = report.Changes[:len(findings)+len(structural)]
 	slices.SortFunc(report.Changes, compareChanges)
 	return report, nil
 }
