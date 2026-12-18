@@ -42,7 +42,7 @@ func (s sourceNodes) field(loc *specdiff.SourceLocation) *yaml.Node {
 	return node
 }
 
-func (s sourceNodes) member(field *specdiff.SourceLocation, name string) *specdiff.SourceLocation {
+func (s sourceNodes) member(field *specdiff.SourceLocation, name, memberKey string) *specdiff.SourceLocation {
 	if node := s.field(field); node != nil {
 		switch node.Kind {
 		case yaml.MappingNode:
@@ -56,6 +56,14 @@ func (s sourceNodes) member(field *specdiff.SourceLocation, name string) *specdi
 			for _, item := range node.Content {
 				if item.Value == name {
 					return &specdiff.SourceLocation{SpecFile: field.SpecFile, SpecLine: item.Line, SpecColumn: item.Column}
+				}
+				if item.Kind == yaml.MappingNode && memberKey != "" {
+					for i := 0; i+1 < len(item.Content); i += 2 {
+						key, value := item.Content[i], item.Content[i+1]
+						if key.Value == memberKey && value.Value == name {
+							return &specdiff.SourceLocation{SpecFile: field.SpecFile, SpecLine: key.Line, SpecColumn: key.Column}
+						}
+					}
 				}
 			}
 		}

@@ -58,7 +58,9 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	}
 	checkedOperations := make(map[diff.Endpoint][]int)
 	findings := checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO)
-	for _, finding := range findings {
+	checkedContract := make([]int, len(findings))
+	for i, finding := range findings {
+		checkedContract[i] = i
 		change := specdiff.Change{
 			Code: finding.GetId(), Summary: finding.GetUncolorizedText(localize), Breaking: finding.IsBreaking(),
 			OperationAnchors: []string{},
@@ -115,7 +117,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
 		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		changes := operationChanges{report: &report, anchors: anchors, findingIndexes: checkedOperations[operation], raw: findings,
+		changes := structuralChanges{report: &report, anchors: anchors, findingIndexes: checkedOperations[operation], checkerFindings: findings,
 			baseNodes: baseNodes, revisionNodes: revisionNodes}
 		changes.appendStructural(methods)
 		if len(report.Changes) == start && len(checkedOperations[operation]) == 0 {
@@ -125,23 +127,9 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			})
 		}
 	}
-	if info := delta.InfoDiff; info != nil {
-		fields := map[string]bool{
-			"title": info.TitleDiff != nil, "summary": info.SummaryDiff != nil,
-			"description": info.DescriptionDiff != nil, "termsOfService": info.TermsOfServiceDiff != nil,
-			"contact": info.ContactDiff != nil, "license": info.LicenseDiff != nil,
-		}
-		for name, changed := range fields {
-			if changed {
-				report.Changes = append(report.Changes, specdiff.Change{
-					Code: "contract-" + name + "-changed", Summary: "Contract " + name + " changed",
-					OperationAnchors: []string{},
-					BaseLocation:     originFieldLocation(delta.BaseInfo.Origin, name),
-					RevisionLocation: originFieldLocation(delta.RevisionInfo.Origin, name),
-				})
-			}
-		}
-	}
+	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
+		baseNodes: baseNodes, revisionNodes: revisionNodes}
+	changes.appendContract(delta, before.Spec, after.Spec)
 	if len(report.Changes) == 0 {
 		report.Changes = append(report.Changes, specdiff.Change{
 			Code: "contract-modified", Summary: "Contract modified", OperationAnchors: []string{},

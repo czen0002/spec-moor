@@ -11,12 +11,12 @@ import (
 	"github.com/oasdiff/oasdiff/diff"
 )
 
-// operationChanges keeps checker findings paired with their report entries until sorting.
-type operationChanges struct {
+// structuralChanges keeps checker findings paired with their report entries until sorting.
+type structuralChanges struct {
 	report                   *specdiff.Report
 	anchors                  []string
 	findingIndexes           []int
-	raw                      checker.Changes
+	checkerFindings          checker.Changes
 	baseNodes, revisionNodes sourceNodes
 }
 
@@ -51,7 +51,33 @@ func diffFieldName(field reflect.StructField) string {
 	return name
 }
 
-func (changes operationChanges) appendStructural(method *diff.MethodDiff) {
+func (changes structuralChanges) appendContract(delta *diff.Diff, base, revision *openapi3.T) {
+	changes.fields(delta, "Contract", base.Origin, revision.Origin)
+	if info := delta.InfoDiff; info != nil && !info.Added && !info.Deleted {
+		changes.fields(info, "Contract", base.Info.Origin, revision.Info.Origin)
+	}
+	if tags := delta.TagsDiff; tags != nil {
+		for name, tag := range tags.Modified {
+			changes.fields(tag, "Contract tag", base.Tags.Get(name).Origin, revision.Tags.Get(name).Origin)
+		}
+	}
+	if servers := delta.ServersDiff; servers != nil {
+		for url, server := range servers.Modified {
+			changes.fields(server, "Contract server", serverOrigin(base.Servers, url), serverOrigin(revision.Servers, url))
+		}
+	}
+}
+
+func serverOrigin(servers openapi3.Servers, url string) *openapi3.Origin {
+	for _, server := range servers {
+		if server.URL == url {
+			return server.Origin
+		}
+	}
+	return nil
+}
+
+func (changes structuralChanges) appendStructural(method *diff.MethodDiff) {
 	walkDiff(reflect.ValueOf(method), func(node any) {
 		switch d := node.(type) {
 		case *diff.MethodDiff:
@@ -91,7 +117,7 @@ func (changes operationChanges) appendStructural(method *diff.MethodDiff) {
 	})
 }
 
-func (changes operationChanges) contentFields(content *diff.ContentDiff, base, revision openapi3.Content) {
+func (changes structuralChanges) contentFields(content *diff.ContentDiff, base, revision openapi3.Content) {
 	if content == nil {
 		return
 	}
@@ -104,7 +130,7 @@ func (changes operationChanges) contentFields(content *diff.ContentDiff, base, r
 	}
 }
 
-func (changes operationChanges) fields(node any, kind string, base, revision *openapi3.Origin) {
+func (changes structuralChanges) fields(node any, kind string, base, revision *openapi3.Origin) {
 	codePrefix := strings.ReplaceAll(strings.ToLower(kind), " ", "-") + "-"
 	reportField := func(name string) {
 		changes.add(codePrefix+name+"-changed", kind+" "+name+" changed",
@@ -137,7 +163,7 @@ func (changes operationChanges) fields(node any, kind string, base, revision *op
 				location := schemaMemberLocation(d.Base[key], base, name)
 				changes.add(codePrefix+name+"-removed", fmt.Sprintf("%s %s member %q removed", kind, name, key), location, nil)
 			}
-		case *diff.ValueDiff, *diff.StringsDiff, *diff.ExternalDocsDiff, *diff.DiscriminatorDiff:
+		case *diff.ValueDiff, *diff.StringsDiff, *diff.ExternalDocsDiff, *diff.DiscriminatorDiff, *diff.ContactDiff, *diff.LicenseDiff:
 			switch name {
 			case "min":
 				name = "minimum"
@@ -163,8 +189,20 @@ func (changes operationChanges) fields(node any, kind string, base, revision *op
 				name = "discriminator"
 			case "operationID":
 				name = "operationId"
+			case "openAPI":
+				name = "openapi"
 			}
 			reportField(name)
+		case *diff.InfoDiff:
+			if d.Added || d.Deleted {
+				reportField(name)
+			}
+		case *diff.PathsDiff, *diff.EndpointsDiff, *diff.ComponentsDiff:
+			// Operations and their resolved references are projected separately.
+		case *diff.SecurityRequirementsDiff:
+			if _, root := node.(*diff.Diff); root {
+				reportField(name)
+			}
 		case *diff.EnumDiff, *diff.ParametersDiffByLocation:
 			// Enum findings use typed values. Parameter deltas are grouped by location.
 		case *diff.SchemaDiff:
@@ -179,12 +217,19 @@ func (changes operationChanges) fields(node any, kind string, base, revision *op
 }
 
 // Collection diffs expose the changed members under the same serialized keys.
-func (changes operationChanges) collection(field reflect.Value, code, summary string, before, after *specdiff.SourceLocation) {
+func (changes structuralChanges) collection(field reflect.Value, code, summary string, before, after *specdiff.SourceLocation) {
 	if d, ok := field.Interface().(*diff.RequiredPropertiesDiff); ok {
 		field = reflect.ValueOf(&d.StringsDiff)
 	}
 	if field.Kind() != reflect.Pointer || field.Elem().Kind() != reflect.Struct {
 		return
+	}
+	var memberKey string
+	switch field.Interface().(type) {
+	case *diff.TagsDiff:
+		memberKey = "name"
+	case *diff.ServersDiff:
+		memberKey = "url"
 	}
 	collection := field.Elem()
 	for i := range collection.NumField() {
@@ -195,6 +240,9 @@ func (changes operationChanges) collection(field reflect.Value, code, summary st
 		case "deleted":
 			action = "removed"
 		case "modified":
+			if memberKey != "" && len(changes.anchors) == 0 {
+				continue // The Contract projection reports fields of modified tags and servers.
+			}
 			switch field.Interface().(type) {
 			case *diff.ResponsesDiff, *diff.ContentDiff, *diff.HeadersDiff:
 				continue // The visitor already reports changes inside these members.
@@ -206,10 +254,10 @@ func (changes operationChanges) collection(field reflect.Value, code, summary st
 		for _, key := range namedMembers(collection.Field(i)) {
 			var oldMember, newMember *specdiff.SourceLocation
 			if action != "added" {
-				oldMember = changes.baseNodes.member(before, key)
+				oldMember = changes.baseNodes.member(before, key, memberKey)
 			}
 			if action != "removed" {
-				newMember = changes.revisionNodes.member(after, key)
+				newMember = changes.revisionNodes.member(after, key, memberKey)
 			}
 			changes.add(code+"-"+action, fmt.Sprintf("%s member %q %s", summary, key, action), oldMember, newMember)
 		}
@@ -241,7 +289,7 @@ func schemaMemberLocation(ref *openapi3.SchemaRef, parent *openapi3.Origin, fiel
 	return originFieldLocation(parent, field)
 }
 
-func (changes operationChanges) add(code, summary string, before, after *specdiff.SourceLocation) {
+func (changes structuralChanges) add(code, summary string, before, after *specdiff.SourceLocation) {
 	if before == nil && after == nil {
 		return
 	}
@@ -258,7 +306,7 @@ func (changes operationChanges) add(code, summary string, before, after *specdif
 	})
 }
 
-func (changes operationChanges) enumValue(changed *openapi3.Schema, other *openapi3.Origin, value any, added bool) {
+func (changes structuralChanges) enumValue(changed *openapi3.Schema, other *openapi3.Origin, value any, added bool) {
 	name := fmt.Sprint(value)
 	field := originFieldLocation(changed.Origin, "enum")
 	loc := field
@@ -288,10 +336,10 @@ func (changes operationChanges) enumValue(changed *openapi3.Schema, other *opena
 	for _, i := range changes.findingIndexes {
 		finding := &changes.report.Changes[i]
 		source, counterpart := &finding.BaseLocation, &finding.RevisionLocation
-		original := changes.raw[i].GetBaseSource()
+		original := changes.checkerFindings[i].GetBaseSource()
 		if added {
 			source, counterpart = counterpart, source
-			original = changes.raw[i].GetRevisionSource()
+			original = changes.checkerFindings[i].GetRevisionSource()
 		}
 		if field != nil && compareLocations(field, *source) == 0 && opposite == nil &&
 			(strings.HasSuffix(finding.Code, "-became-enum") || strings.HasSuffix(finding.Code, "-became-not-enum")) {
@@ -304,7 +352,7 @@ func (changes operationChanges) enumValue(changed *openapi3.Schema, other *opena
 		if finding.Code == checker.ResponseMediaTypeEnumValueRemovedId {
 			arg = 1
 		}
-		args := changes.raw[i].GetArgs()
+		args := changes.checkerFindings[i].GetArgs()
 		if arg < len(args) && reflect.DeepEqual(args[arg], value) {
 			*source = loc
 			if *counterpart == nil {

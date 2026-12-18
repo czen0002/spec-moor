@@ -430,6 +430,45 @@ func TestCompareReportsContractTitleAlongsideAddedOperation(t *testing.T) {
 	t.Fatalf("Contract title change missing: %+v", report.Changes)
 }
 
+func TestCompareReportsContractTagAlongsideOperationDescription(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	baseText := operationContract("description: Before") + "tags:\n  - name: members\n    description: Before\n"
+	writeFile(t, root, baseText)
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(baseText, "Before", "After"))
+	report := compare(t, base, capture(t, root))
+
+	if len(report.Changes) != 2 || report.BreakingCount != 0 {
+		t.Fatalf("Contract tag and Operation description changes = %+v", report)
+	}
+	tag, operation := report.Changes[0], report.Changes[1]
+	want := &specdiff.SourceLocation{SpecFile: root, SpecLine: 12, SpecColumn: 5}
+	if tag.Code != "contract-tag-description-changed" || len(tag.OperationAnchors) != 0 ||
+		!reflect.DeepEqual(tag.BaseLocation, want) || !reflect.DeepEqual(tag.RevisionLocation, want) ||
+		operation.Code != "operation-description-changed" || !slices.Equal(operation.OperationAnchors, []string{"GET /members"}) {
+		t.Fatalf("Contract tag and Operation description changes = %+v", report.Changes)
+	}
+}
+
+func TestCompareReportsRootExtensionAlongsideOperationDescription(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contract.yaml")
+	baseText := operationContract("description: Before") + "x-ui-title: Before\n"
+	writeFile(t, root, baseText)
+	base := capture(t, root)
+	writeFile(t, root, strings.ReplaceAll(baseText, "Before", "After"))
+	report := compare(t, base, capture(t, root))
+
+	if len(report.Changes) != 2 || report.BreakingCount != 0 {
+		t.Fatalf("root extension and Operation description changes = %+v", report)
+	}
+	extension := report.Changes[0]
+	want := &specdiff.SourceLocation{SpecFile: root, SpecLine: 10, SpecColumn: 1}
+	if extension.Code != "contract-x-ui-title-changed" || len(extension.OperationAnchors) != 0 ||
+		!reflect.DeepEqual(extension.BaseLocation, want) || !reflect.DeepEqual(extension.RevisionLocation, want) {
+		t.Fatalf("root extension change = %+v", extension)
+	}
+}
+
 func TestCompareReportsSharedSchemaMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name, schemaType string
