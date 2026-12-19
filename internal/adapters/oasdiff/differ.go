@@ -130,6 +130,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
 		baseNodes: baseNodes, revisionNodes: revisionNodes}
 	if paths := delta.PathsDiff; paths != nil {
+		report.RevisionAnchorsByBase = make(map[string]string)
 		for _, path := range paths.Added {
 			if item := paths.Revision.Value(path); len(item.Operations()) == 0 {
 				changes.add("path-added", fmt.Sprintf("Path %q added", path), nil, originLocation(item.Origin))
@@ -145,7 +146,14 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			pathChanges.anchors = make([]string, 0, len(item.Revision.Operations()))
 			for method, operation := range item.Revision.Operations() {
 				revisionPath := revisionOperationPath(paths, after.Spec.Paths, diff.Endpoint{Method: method, Path: path})
-				pathChanges.anchors = append(pathChanges.anchors, contract.OperationAnchor(operation.OperationID, method, revisionPath))
+				anchor := contract.OperationAnchor(operation.OperationID, method, revisionPath)
+				pathChanges.anchors = append(pathChanges.anchors, anchor)
+				if previous := item.Base.GetOperation(method); previous != nil {
+					baseAnchor := contract.OperationAnchor(previous.OperationID, method, path)
+					if baseAnchor != anchor {
+						report.RevisionAnchorsByBase[baseAnchor] = anchor
+					}
+				}
 			}
 			slices.Sort(pathChanges.anchors)
 			pathChanges.anchors = slices.Compact(pathChanges.anchors)

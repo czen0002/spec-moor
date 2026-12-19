@@ -4,6 +4,7 @@ package libopenapi
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"regexp"
@@ -23,12 +24,20 @@ var _ contract.Loader = Loader{}
 var supportedVersion = regexp.MustCompile(`^3\.[01]\.[0-9]+$`)
 
 func (l Loader) Load(path string) (*contract.Contract, error) {
-	return l.load(path, nil)
+	return l.load(path, readSource, nil)
+}
+
+// LoadFrom loads a Contract using the supplied reader for every source path.
+func (l Loader) LoadFrom(path string, readFile func(string) ([]byte, error)) (*contract.Contract, error) {
+	return l.load(path, func(path string) ([]byte, fs.FileInfo, error) {
+		data, err := readFile(path)
+		return data, capturedSourceInfo{name: filepath.Base(path), size: int64(len(data))}, err
+	}, nil)
 }
 
 type compileDocument func(parser.Document, *v3.Document, *sourceReader)
 
-func (Loader) load(path string, compile compileDocument) (*contract.Contract, error) {
+func (Loader) load(path string, readFile sourceReadFunc, compile compileDocument) (*contract.Contract, error) {
 	root, err := filepath.Abs(path)
 	if err != nil {
 		return nil, &contract.LoadError{Path: path, Err: err}
@@ -36,7 +45,7 @@ func (Loader) load(path string, compile compileDocument) (*contract.Contract, er
 	reads := make(map[string]sourceRead)
 	targets := make(map[string]referenceTargets)
 	for {
-		sources := newSourceReader(root, reads, targets)
+		sources := newSourceReader(root, readFile, reads, targets)
 		c, err := load(root, sources, compile)
 		// A newly discovered target can change how an earlier source is probed.
 		// Rebuild its parser state from the same captured input bytes.

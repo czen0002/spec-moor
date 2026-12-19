@@ -1,9 +1,10 @@
 package specdiff
 
 type Report struct {
-	BreakingCount     int                `json:"breakingCount"`
-	RemovedOperations []RemovedOperation `json:"-"`
-	Changes           []Change           `json:"changes"`
+	RevisionAnchorsByBase map[string]string  `json:"-"`
+	BreakingCount         int                `json:"breakingCount"`
+	RemovedOperations     []RemovedOperation `json:"-"`
+	Changes               []Change           `json:"changes"`
 }
 
 type Change struct {

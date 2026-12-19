@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/pb33f/go-yaml"
@@ -26,6 +27,7 @@ type sourceReader struct {
 	rolodex *index.Rolodex
 
 	mu         sync.Mutex
+	readFile   sourceReadFunc
 	reads      map[string]sourceRead
 	references map[string]string
 	targets    map[string]referenceTargets
@@ -42,9 +44,12 @@ var (
 	_ index.RolodexFSWithContext = (*sourceReader)(nil)
 )
 
-func newSourceReader(root string, reads map[string]sourceRead, targets map[string]referenceTargets) *sourceReader {
+type sourceReadFunc func(string) ([]byte, fs.FileInfo, error)
+
+func newSourceReader(root string, readFile sourceReadFunc, reads map[string]sourceRead, targets map[string]referenceTargets) *sourceReader {
 	return &sourceReader{
 		base:       filepath.Dir(root),
+		readFile:   readFile,
 		reads:      reads,
 		references: make(map[string]string),
 		targets:    targets,
@@ -184,7 +189,7 @@ type sourceRead struct {
 func (s *sourceReader) read(path string) (*capturedFile, error) {
 	read, ok := s.reads[path]
 	if !ok {
-		read.data, read.info, read.err = readSource(path)
+		read.data, read.info, read.err = s.readFile(path)
 		s.reads[path] = read
 	}
 	if read.err != nil {
@@ -257,3 +262,15 @@ type sourceHandle struct {
 
 func (f *sourceHandle) Stat() (fs.FileInfo, error) { return f.FileInfo, nil }
 func (f *sourceHandle) Close() error               { return nil }
+
+type capturedSourceInfo struct {
+	name string
+	size int64
+}
+
+func (f capturedSourceInfo) Name() string       { return f.name }
+func (f capturedSourceInfo) Size() int64        { return f.size }
+func (f capturedSourceInfo) Mode() fs.FileMode  { return 0o444 }
+func (f capturedSourceInfo) ModTime() time.Time { return time.Time{} }
+func (f capturedSourceInfo) IsDir() bool        { return false }
+func (f capturedSourceInfo) Sys() any           { return nil }

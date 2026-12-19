@@ -32,7 +32,7 @@ type CompiledContract interface {
 func (l Loader) Compile(path string) (*contract.Contract, CompiledContract, func(), error) {
 	var adapter *requestValidator
 	var release func()
-	c, err := l.load(path, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
+	c, err := l.load(path, readSource, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
 		modelView := *model
 		modelView.Servers = nil
 		// Directional checks use the decoded body to keep undeclared headers and
