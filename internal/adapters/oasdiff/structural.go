@@ -14,13 +14,14 @@ import (
 
 // structuralChanges keeps checker findings paired with their report entries until sorting.
 type structuralChanges struct {
-	report                   *specdiff.Report
-	anchors                  []string
-	baseAnchors              []string
-	revisionAnchors          []string
-	findingIndexes           []int
-	checkerFindings          checker.Changes
-	baseNodes, revisionNodes sourceNodes
+	report                         *specdiff.Report
+	anchors                        []string
+	baseAnchors                    []string
+	revisionAnchors                []string
+	findingIndexes                 []int
+	checkerFindings                checker.Changes
+	baseNodes, revisionNodes       sourceNodes
+	baseSecurity, revisionSecurity map[string][]string
 }
 
 func walkDiff(value reflect.Value, visit func(any)) {
@@ -62,14 +63,14 @@ func (changes structuralChanges) appendPath(paths *diff.PathsDiff, path string, 
 		revisionPath := revisionOperationPath(paths, paths.Revision, diff.Endpoint{Method: method, Path: path})
 		anchor := contract.OperationAnchor(operation.OperationID, method, revisionPath)
 		pathChanges.revisionAnchors = append(pathChanges.revisionAnchors, anchor)
-		if len(item.Revision.Servers) != 0 && inheritsServers(operation) {
+		if affectedByPathServers(item.Revision, item.Base, method) {
 			serverChanges.revisionAnchors = append(serverChanges.revisionAnchors, anchor)
 		}
 	}
 	for method, operation := range item.Base.Operations() {
 		anchor := contract.OperationAnchor(operation.OperationID, method, path)
 		pathChanges.baseAnchors = append(pathChanges.baseAnchors, anchor)
-		if len(item.Base.Servers) != 0 && inheritsServers(operation) {
+		if affectedByPathServers(item.Base, item.Revision, method) {
 			serverChanges.baseAnchors = append(serverChanges.baseAnchors, anchor)
 		}
 	}
@@ -166,6 +167,15 @@ func contractServerInheritors(spec *openapi3.T) []string {
 
 func inheritsServers(operation *openapi3.Operation) bool {
 	return operation.Servers == nil || len(*operation.Servers) == 0
+}
+
+func affectedByPathServers(item, opposite *openapi3.PathItem, method string) bool {
+	if len(item.Servers) == 0 {
+		// An added or removed Path Item override affects the matching Operation on both sides.
+		item = opposite
+	}
+	operation := item.GetOperation(method)
+	return len(item.Servers) != 0 && operation != nil && inheritsServers(operation)
 }
 
 func serverOrigin(servers openapi3.Servers, url string) *openapi3.Origin {
@@ -355,6 +365,7 @@ func (changes structuralChanges) appendCollectionChanges(field reflect.Value, co
 		memberKey = "url"
 	}
 	collection := field.Elem()
+	_, securitySchemes := field.Interface().(*diff.SecuritySchemesDiff)
 	for i := range collection.NumField() {
 		var action string
 		switch diffFieldName(collection.Type().Field(i)) {
@@ -388,7 +399,13 @@ func (changes structuralChanges) appendCollectionChanges(field reflect.Value, co
 			if action != "removed" {
 				newMember = changes.revisionNodes.member(after, key, memberKey)
 			}
-			changes.add(code+"-"+action, fmt.Sprintf("%s member %q %s", summary, key, action), oldMember, newMember)
+			memberChanges := changes
+			if securitySchemes {
+				memberChanges.baseAnchors = changes.baseSecurity[key]
+				memberChanges.revisionAnchors = changes.revisionSecurity[key]
+				memberChanges.anchors = unionAnchors(memberChanges.baseAnchors, memberChanges.revisionAnchors)
+			}
+			memberChanges.add(code+"-"+action, fmt.Sprintf("%s member %q %s", summary, key, action), oldMember, newMember)
 		}
 	}
 }

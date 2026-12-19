@@ -60,6 +60,10 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	findings := checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO)
 	checkedContract := make([]int, len(findings))
 	var baseSecurity, revisionSecurity map[string][]string
+	if delta.ComponentsDiff != nil && delta.ComponentsDiff.SecuritySchemesDiff != nil {
+		baseSecurity = securitySchemeAnchors(before.Spec)
+		revisionSecurity = securitySchemeAnchors(after.Spec)
+	}
 	for i, finding := range findings {
 		checkedContract[i] = i
 		change := specdiff.Change{
@@ -80,15 +84,9 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			change.RevisionOperationAnchors = operationAnchors(after.Spec.Paths.Value(path), method, path)
 		} else if component, ok := finding.(checker.ComponentChange); ok && component.Component == checker.ComponentSecuritySchemes && len(component.Args) > 0 {
 			if scheme, ok := component.Args[0].(string); ok {
-				if baseSecurity == nil {
-					baseSecurity = securitySchemeAnchors(before.Spec)
-					revisionSecurity = securitySchemeAnchors(after.Spec)
-				}
 				change.BaseOperationAnchors = baseSecurity[scheme]
 				change.RevisionOperationAnchors = revisionSecurity[scheme]
-				if len(change.BaseOperationAnchors)+len(change.RevisionOperationAnchors) > 0 {
-					change.OperationAnchors = unionAnchors(change.BaseOperationAnchors, change.RevisionOperationAnchors)
-				}
+				change.OperationAnchors = unionAnchors(change.BaseOperationAnchors, change.RevisionOperationAnchors)
 			}
 		}
 		if change.Breaking {
@@ -147,7 +145,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		}
 	}
 	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
-		baseNodes: baseNodes, revisionNodes: revisionNodes}
+		baseNodes: baseNodes, revisionNodes: revisionNodes, baseSecurity: baseSecurity, revisionSecurity: revisionSecurity}
 	if paths := delta.PathsDiff; paths != nil {
 		for _, path := range paths.Added {
 			if item := paths.Revision.Value(path); len(item.Operations()) == 0 {
@@ -223,6 +221,9 @@ func securitySchemeAnchors(spec *openapi3.T) map[string][]string {
 }
 
 func unionAnchors(base, revision []string) []string {
+	if len(base)+len(revision) == 0 {
+		return []string{}
+	}
 	if len(base) == 0 {
 		return revision
 	}

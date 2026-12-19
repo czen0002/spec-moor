@@ -461,6 +461,56 @@ rules:
 	}
 }
 
+func TestDiffAttributesStructuralSecuritySchemeChangesToRules(t *testing.T) {
+	const revision = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+security: [{auth: []}]
+components:
+  securitySchemes:
+    auth: {type: http, scheme: bearer, description: Current}
+    unused: {type: http, scheme: bearer, description: Current}
+paths:
+  /secure:
+    get:
+      operationId: readSecure
+      responses:
+        '204': {description: Empty}
+  /public:
+    get:
+      operationId: readPublic
+      security: []
+      responses:
+        '204': {description: Empty}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: secure
+    operationId: readSecure
+    response: {status: 204}
+  - id: public
+    operationId: readPublic
+    response: {status: 204}
+`)
+	writeGenerationFile(t, root, "base.yaml", strings.ReplaceAll(revision, "Current", "Previous"))
+	report, err := loadPreparedRuleService(t, root).Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ImpactedRules) != 1 || report.ImpactedRules[0].RuleID != "secure" ||
+		len(report.ImpactedRules[0].ChangeIndexes) != 1 {
+		t.Fatalf("expected only the secure Rule to be affected by the shared security scheme change, got %+v", report)
+	}
+	change := report.Changes[report.ImpactedRules[0].ChangeIndexes[0]]
+	if change.Code != "contract-component-securitySchemes-changed" || !slices.Equal(change.OperationAnchors, []string{"readSecure"}) {
+		t.Fatalf("unexpected security scheme change %+v", change)
+	}
+	if !slices.ContainsFunc(report.Changes, func(change specdiff.Change) bool {
+		return change.Code == "contract-component-securitySchemes-changed" && change.OperationAnchors != nil && len(change.OperationAnchors) == 0
+	}) {
+		t.Errorf("expected the unused security scheme change to have an empty Operation anchor array, got %+v", report.Changes)
+	}
+}
+
 func TestDiffAttributesContractServerChangesToInheritingRules(t *testing.T) {
 	const revision = `openapi: 3.1.0
 info: {title: Current, version: v1}
@@ -574,5 +624,55 @@ rules:
 		if !slices.Equal(codes, want[impact.RuleID]) {
 			t.Errorf("changes for %s = %v, want %v", impact.RuleID, codes, want[impact.RuleID])
 		}
+	}
+}
+
+func TestDiffAttributesPathServerOverridesWhenAnOperationGainsAnID(t *testing.T) {
+	const noOverride = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+servers: [{url: 'https://contract.example.com'}]
+paths:
+  /status:
+    get:
+      responses:
+        '204': {description: Empty}
+    post:
+      operationId: updateStatus
+      servers: [{url: 'https://operation.example.com'}]
+      responses:
+        '204': {description: Empty}
+`
+	override := strings.Replace(noOverride, "  /status:\n", "  /status:\n    servers: [{url: 'https://path.example.com'}]\n", 1)
+	for _, tc := range []struct{ action, baseline, revision string }{
+		{"removed", override, noOverride},
+		{"added", noOverride, override},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			revision := strings.Replace(tc.revision, "    get:\n", "    get:\n      operationId: readStatus\n", 1)
+			root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: read-status
+    operationId: readStatus
+    response: {status: 204}
+  - id: update-status
+    operationId: updateStatus
+    response: {status: 204}
+`)
+			writeGenerationFile(t, root, "base.yaml", tc.baseline)
+			report, err := loadPreparedRuleService(t, root).Diff(filepath.Join(root, "base.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.ImpactedRules) != 1 || report.ImpactedRules[0].RuleID != "read-status" {
+				t.Fatalf("expected only read-status to be affected, got %+v", report.ImpactedRules)
+			}
+			for _, i := range report.ImpactedRules[0].ChangeIndexes {
+				change := report.Changes[i]
+				if change.Code == "path-servers-"+tc.action && slices.Equal(change.OperationAnchors, []string{"GET /status", "readStatus"}) {
+					return
+				}
+			}
+			t.Errorf("expected read-status to be affected by the Path Item server %s, got %+v", tc.action, report)
+		})
 	}
 }

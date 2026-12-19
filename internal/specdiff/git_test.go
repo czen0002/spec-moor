@@ -46,6 +46,37 @@ func TestBaselinePrefersExistingFileWithoutGit(t *testing.T) {
 	}
 }
 
+func TestBaselineReportsAnInaccessibleFileWithAMatchingGitRef(t *testing.T) {
+	repo := initBaselineRepo(t)
+	candidate := filepath.Join(repo, "contract.yaml")
+	writeBaselineFile(t, candidate, baselineContract)
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
+	const file = "private/baseline.yaml"
+	testgit.Run(t, repo, "branch", file)
+
+	dir := t.TempDir()
+	writeBaselineFile(t, filepath.Join(dir, file), baselineContract)
+	private := filepath.Join(dir, "private")
+	if err := os.Chmod(private, 0); err != nil {
+		t.Skipf("directory permissions unavailable: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(private, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Chdir(dir)
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrPermission) {
+		t.Skipf("directory permissions did not prevent reading file metadata: %v", err)
+	}
+
+	_, err := specdiff.LoadBaseline(candidate, file, libopenapi.Loader{})
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "read baseline Contract file") {
+		t.Fatalf("expected a file baseline permission diagnostic, got %v", err)
+	}
+}
+
 func writeBaselineFile(t *testing.T, file, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

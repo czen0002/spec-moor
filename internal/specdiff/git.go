@@ -26,7 +26,6 @@ type baselineLoader interface {
 
 // LoadBaseline prefers a file in the caller's directory over a Git ref.
 func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, error) {
-	var fileErr error
 	if base != "" {
 		info, err := os.Stat(base)
 		switch {
@@ -37,13 +36,13 @@ func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, 
 			}
 			return Baseline{Contract: c, Identity: c.Sources().Root()}, nil
 		case errors.Is(err, fs.ErrPermission):
-			fileErr = fmt.Errorf("read baseline Contract file: %w", err)
+			return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
 		}
 	}
 
 	baseline, err := loadGitBaseline(candidatePath, base, loader)
 	if err != nil {
-		return Baseline{}, errors.Join(fmt.Errorf("read Git baseline Contract (use --base <file-path> to supply a file): %w", err), fileErr)
+		return Baseline{}, fmt.Errorf("read Git baseline Contract (use --base <file-path> to supply a file): %w", err)
 	}
 	return baseline, nil
 }
