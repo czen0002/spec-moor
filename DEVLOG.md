@@ -1,5 +1,16 @@
 # Development log
 
+## 1.9.0 (2026-12-19)
+
+Completed Milestone 1 ticket 10, Start a Service and serve through a Snapshot (`0a72193`).
+
+- Run Reconciliation before binding the HTTP listener. Reject conflicting candidates and publish the actual bound address in the `listener-ready` event on success.
+- Match the Operation before reading the request body. Enforce the 10 MiB limit in every mode and reuse the buffered bytes for inbound validation, Rule matching and template rendering.
+- Apply outbound policy to Rule and fallback responses. Validate response headers and acknowledge only honored preferences.
+- Keep each request's Snapshot leased until its handler exits. Allow 10 seconds for graceful shutdown, then cancel remaining requests. Release a replaced Snapshot after its last reader finishes.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The Windows amd64 zero-CGO cross-build passed. Native Windows testing remains pending.
+
 ## 1.8.0 (2026-12-19)
 
 Completed Milestone 1 ticket 09, Report a Git-baseline diff with Rule impact (`b5c0e6f`).
