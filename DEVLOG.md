@@ -1,5 +1,17 @@
 # Development log
 
+## 1.8.0 (2026-12-19)
+
+Completed Milestone 1 ticket 09, Report a Git-baseline diff with Rule impact (`b5c0e6f`).
+
+- Prefer an existing baseline file. Otherwise discover the Git repository from the candidate Contract directory and pin the requested ref or `HEAD` once. Read the root Contract and local references from that commit, keeping symlink targets inside the repository.
+- Compare and reconcile the same captured candidate. Link affected Rules to semantic changes and use the baseline Operation's method and path to suggest replacements for Orphaned Rules.
+- Report the same conflict count as offline validation. Removing the response enum value `archived` produced zero breaking changes and one conflict. The Rule returning `active` remained valid.
+
+Git baseline reads follow up to 40 symlinks per source. CLI formatting and exit codes remain for ticket 14.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The Windows amd64 zero-CGO cross-build passed. Native Windows testing remains pending.
+
 ## 1.7.0 (2026-12-19)
 
 Completed Milestone 1 ticket 08, Compare captured Contract revisions (`2a2279b`).
