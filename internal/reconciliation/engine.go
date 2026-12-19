@@ -114,8 +114,7 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 	case mode == config.Disabled:
 		return issues, nil
 	case fixedErr != nil || rule.Source() == rules.TemplateResponse:
-		deferContentLength := rule.Source() == rules.TemplateResponse && op.ResponseAllowsBody(selection.Status)
-		findings, err = validator.ValidateResponseMetadata(op, selection.Status, rule.ResponseHeaders(representation.MediaType), deferContentLength)
+		findings, err = validator.ValidateResponseMetadata(op, selection.Status, rule.ResponseHeaders(representation.MediaType))
 	default:
 		findings, err = validator.ValidateResponse(op, selection.Status, headers, body)
 	}

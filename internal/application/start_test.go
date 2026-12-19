@@ -280,6 +280,42 @@ rules:
 	}
 }
 
+func TestStartValidatesFallbackContentLength(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefer, body, problem string
+		length                      string
+		required, ignoreExamples    bool
+	}{
+		{name: "ordinary example", length: "6", required: true, body: `"rule"`},
+		{name: "named example", length: "9", required: true, prefer: "example=sample", body: `"example"`},
+		{name: "generated", length: "11", required: true, ignoreExamples: true, body: `"generated"`},
+		{name: "invalid ordinary example", length: "99", problem: "response-contract-violation"},
+		{name: "invalid generated", length: "99", ignoreExamples: true, problem: "response-generation-failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := "          headers:\n            Content-Length:\n              schema: {type: integer, const: " + tc.length + "}\n"
+			if tc.required {
+				headers += "              required: true\n"
+			}
+			c := strings.Replace(fallbackContract, "          description: Sample\n", "          description: Sample\n"+headers, 1)
+			c = strings.Replace(c, "              examples:", "              example: rule\n              examples:", 1)
+			settings := startSettings
+			if tc.ignoreExamples {
+				settings += "generation: {ignoreExamples: true}\n"
+				c = strings.Replace(c, "enum: [generated, example, rule]", "enum: [generated]", 1)
+			}
+			root := writeRuleService(t, settings, c, "version: 1\nrules: []\n")
+			resp, body := exchange(t, startService(t, root, nil), http.MethodGet, "/sample", http.Header{"Prefer": {tc.prefer}}, nil)
+			if tc.problem != "" {
+				checkProblem(t, resp, body, 500, tc.problem)
+			} else if resp.StatusCode != 200 || body != tc.body || resp.Header.Get("Content-Length") != tc.length {
+				t.Fatalf("response = %d %q with Content-Length %q, want 200 %q with length %s",
+					resp.StatusCode, body, resp.Header.Get("Content-Length"), tc.body, tc.length)
+			}
+		})
+	}
+}
+
 func TestStartValidatesRuleWithoutConfiguredPreferenceAcknowledgement(t *testing.T) {
 	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
           headers:
@@ -395,6 +431,36 @@ rules:
 	}
 }
 
+func TestStartOmitsContentLengthForResetContent(t *testing.T) {
+	const c = `openapi: 3.1.0
+info: {title: Reset Content, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: sample
+      responses:
+        '205':
+          description: Reset Content
+          headers:
+            Content-Length:
+              schema: {type: integer, const: 45}
+`
+	root := writeRuleService(t, startSettings, c, `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    match: {query: {rule: {exists: true}}}
+    response: {status: 205, headers: {Content-Length: '45'}}
+`)
+	address := startService(t, root, nil)
+	for _, path := range []string{"/sample", "/sample?rule"} {
+		resp, body := exchange(t, address, http.MethodGet, path, nil, nil)
+		if resp.StatusCode != 205 || body != "" || resp.Header.Get("Content-Length") != "" {
+			t.Errorf("GET %s = %d %q with Content-Length %q, want 205 with no length", path, resp.StatusCode, body, resp.Header.Get("Content-Length"))
+		}
+	}
+}
+
 func TestStartUsesRenderedLengthForRuleResponse(t *testing.T) {
 	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
           headers:
@@ -402,7 +468,7 @@ func TestStartUsesRenderedLengthForRuleResponse(t *testing.T) {
               required: true
               schema: {type: integer, const: 6}
 `, 1)
-	root := writeRuleService(t, startSettings, c, `version: 1
+	const rule = `version: 1
 rules:
   - id: configured
     operationId: sample
@@ -410,10 +476,18 @@ rules:
       status: 200
       headers: {Content-Type: application/json, Content-Length: '2', Transfer-Encoding: chunked, Trailer: X-Rule-Trailer}
       body: rule
-`)
-	resp, body := exchange(t, startService(t, root, nil), http.MethodGet, "/sample", nil, nil)
-	if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` || len(resp.Trailer) != 0 {
-		t.Fatalf("response = %d %q with Content-Length %d and trailers %v", resp.StatusCode, body, resp.ContentLength, resp.Trailer)
+`
+	for _, tc := range []struct{ name, rule string }{
+		{"configured length", rule},
+		{"computed length", strings.Replace(rule, ", Content-Length: '2'", "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeRuleService(t, startSettings, c, tc.rule)
+			resp, body := exchange(t, startService(t, root, nil), http.MethodGet, "/sample", nil, nil)
+			if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` || len(resp.Trailer) != 0 {
+				t.Fatalf("response = %d %q with Content-Length %d and trailers %v", resp.StatusCode, body, resp.ContentLength, resp.Trailer)
+			}
+		})
 	}
 }
 
@@ -433,19 +507,28 @@ rules:
       headers: {Content-Type: application/json, Content-Length: '2'}
       template: '{{toJson (.Request.Query "name")}}'
 `
-	t.Run("configured length", func(t *testing.T) {
-		root := writeRuleService(t, startSettings, c, rule)
-		address := startService(t, root, nil)
-		resp, body := exchange(t, address, http.MethodGet, "/sample?name=rule", nil, nil)
-		if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` {
-			t.Fatalf("response = %d %q with Content-Length %d", resp.StatusCode, body, resp.ContentLength)
-		}
-		resp, body = exchange(t, address, http.MethodGet, "/sample?name=too-long", nil, nil)
-		checkProblem(t, resp, body, 500, "response-contract-violation")
-	})
-	t.Run("missing required length", func(t *testing.T) {
-		withoutLength := strings.Replace(rule, ", Content-Length: '2'", "", 1)
-		root := writeRuleService(t, startSettings, c, withoutLength)
+	for _, tc := range []struct{ name, rule string }{
+		{"configured length", rule},
+		{"computed length", strings.Replace(rule, ", Content-Length: '2'", "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeRuleService(t, startSettings, c, tc.rule)
+			address := startService(t, root, nil)
+			resp, body := exchange(t, address, http.MethodGet, "/sample?name=rule", nil, nil)
+			if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` {
+				t.Fatalf("response = %d %q with Content-Length %d", resp.StatusCode, body, resp.ContentLength)
+			}
+			resp, body = exchange(t, address, http.MethodGet, "/sample?name=too-long", nil, nil)
+			checkProblem(t, resp, body, 500, "response-contract-violation")
+		})
+	}
+	t.Run("missing static header", func(t *testing.T) {
+		withStaticHeader := strings.Replace(c, "            Content-Length:\n", `            X-Rule-Header:
+              required: true
+              schema: {type: string}
+            Content-Length:
+`, 1)
+		root := writeRuleService(t, startSettings, withStaticHeader, rule)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		err := application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
@@ -455,8 +538,8 @@ rules:
 		})
 		var conflict *application.ReconciliationConflictError
 		if !errors.As(err, &conflict) || conflict.Result.ConflictCount != 1 ||
-			conflict.Result.Violations[0].ParameterName != "Content-Length" {
-			t.Fatalf("Start error = %v, want missing Content-Length conflict", err)
+			conflict.Result.Violations[0].ParameterName != "X-Rule-Header" {
+			t.Fatalf("Start error = %v, want missing X-Rule-Header conflict", err)
 		}
 	})
 }

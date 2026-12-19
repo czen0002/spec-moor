@@ -105,6 +105,7 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 			named := Preference{Code: applied.Code, Example: preferred.Example}
 			namedHeaders := headers.Clone()
 			named.setAppliedHeader(namedHeaders)
+			target.setContentLength(namedHeaders, body)
 			// Eligibility is independent of the enforcement mode for ordinary examples.
 			findings, err := g.validator.ValidateResponse(target.Operation, target.Status, namedHeaders, body)
 			if err != nil || len(findings) == 0 {
@@ -124,6 +125,7 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 }
 
 func (g Generator) example(result Result, target Target, headers http.Header, body []byte, mode config.ValidationMode, applied Preference) Result {
+	target.setContentLength(headers, body)
 	outbound := validation.Outbound(g.validator, target.Operation, target.Status, headers, body, mode)
 	result.Source, result.OutboundMode, result.Err = ExampleResponse, outbound.Mode, outbound.Err
 	result.Violations = append(result.Violations, outbound.Violations...)
@@ -151,6 +153,7 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 				continue
 			}
 		}
+		target.setContentLength(headers, candidate)
 		finalViolations, result.Err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
 		if result.Err == nil && len(finalViolations) == 0 {
 			return result.serve(target, headers, candidate, applied)
@@ -158,6 +161,12 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 	}
 	result.Violations = append(result.Violations, finalViolations...)
 	return result.reject(validation.GenerationFailureProblem(target.Operation, finalViolations))
+}
+
+func (t Target) setContentLength(headers http.Header, body []byte) {
+	if t.Operation.ResponseAllowsBody(t.Status) {
+		headers.Set("Content-Length", strconv.Itoa(len(body)))
+	}
 }
 
 func (r Result) serve(target Target, headers http.Header, body []byte, applied Preference) Result {

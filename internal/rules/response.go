@@ -78,16 +78,18 @@ func (r *Rule) allowsBody() bool {
 	return r.operation == nil || r.operation.ResponseAllowsBody(r.Status())
 }
 
-// ResponseHeaders returns the wire headers for the negotiated representation.
+// ResponseHeaders returns the headers known before rendering the negotiated representation.
 func (r *Rule) ResponseHeaders(mediaType string) http.Header {
 	headers := r.response.headers.Clone()
 	allowsBody := r.allowsBody()
-	if !allowsBody {
+	if !allowsBody && contract.StatusAllowsResponseBody(r.Status()) {
 		// HEAD can carry the length of the corresponding GET representation.
 		_, err := strconv.ParseUint(headers.Get("Content-Length"), 10, 63)
-		if err != nil || !contract.StatusAllowsResponseBody(r.Status()) {
+		if err != nil {
 			headers.Del("Content-Length")
 		}
+	} else {
+		headers.Del("Content-Length")
 	}
 	if mediaType == "" || !r.HasBody() || !allowsBody {
 		headers.Del("Content-Type")
@@ -124,8 +126,6 @@ func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, 
 		}
 		body = output.Bytes()
 	}
-	if _, configured := headers["Content-Length"]; configured {
-		headers.Set("Content-Length", strconv.Itoa(len(body)))
-	}
+	headers.Set("Content-Length", strconv.Itoa(len(body)))
 	return headers, body, nil
 }

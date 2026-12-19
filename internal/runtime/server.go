@@ -25,6 +25,13 @@ func NewServer(holder *Holder) *Server {
 // Run serves the bound listener until cancellation or a serve failure and drains
 // existing handlers before it returns, subject to the shutdown deadline.
 func (s *Server) Run(ctx context.Context, listener net.Listener, ready func()) error {
+	base := context.Background()
+	if s.BaseContext != nil {
+		base = s.BaseContext(listener)
+	}
+	requestCtx, cancelRequests := context.WithCancel(base)
+	s.BaseContext = func(net.Listener) context.Context { return requestCtx }
+
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(listener) }()
 	if ready != nil {
@@ -39,6 +46,8 @@ func (s *Server) Run(ctx context.Context, listener net.Listener, ready func()) e
 	drainCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	err := s.Shutdown(drainCtx)
+	// A pipelined byte can stop net/http from noticing a subsequent socket close.
+	cancelRequests()
 	if err != nil {
 		err = errors.Join(err, s.Close())
 	}

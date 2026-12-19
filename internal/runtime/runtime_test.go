@@ -181,16 +181,20 @@ func TestServerCancelsActiveRequestAtShutdownDeadline(t *testing.T) {
 	t.Cleanup(holder.Close)
 	holder.Swap(runtime.NewSnapshot(testContract(t, "sample"), func(r *http.Request, _ contract.RequestMatch, _ []byte, _ generator.Preference) runtime.Response {
 		close(entered)
-		<-r.Context().Done()
-		cancelled <- time.Now()
-		<-finish
+		select {
+		case <-r.Context().Done():
+			cancelled <- time.Now()
+			<-finish
+		case <-finish:
+		}
 		return runtime.Response{Status: http.StatusOK}
 	}, func() { close(drained) }))
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	listener := &pipelineListener{Listener: raw, readNext: make(chan struct{})}
 	t.Cleanup(func() { _ = listener.Close() })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -201,16 +205,20 @@ func TestServerCancelsActiveRequestAtShutdownDeadline(t *testing.T) {
 		done <- err
 	}()
 
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String()+"/sample", nil)
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		if response, err := http.DefaultClient.Do(request); err == nil {
-			response.Body.Close()
-		}
-	}()
+	t.Cleanup(func() { _ = conn.Close() })
+	const request = "GET /sample HTTP/1.1\r\nHost: localhost\r\n\r\n"
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatal(err)
+	}
 	waitSignal(t, entered, "handler entry")
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	waitSignal(t, listener.readNext, "read of the first pipelined byte")
 	started := time.Now()
 	cancel()
 	select {
@@ -236,6 +244,33 @@ func TestServerCancelsActiveRequestAtShutdownDeadline(t *testing.T) {
 	}
 	allowFinish()
 	waitSignal(t, drained, "Snapshot release")
+}
+
+type pipelineListener struct {
+	net.Listener
+	readNext chan struct{}
+}
+
+func (l *pipelineListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &pipelineConn{Conn: conn, readNext: sync.OnceFunc(func() { close(l.readNext) })}, nil
+}
+
+type pipelineConn struct {
+	net.Conn
+	readNext func()
+}
+
+func (c *pipelineConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	// net/http probes the connection for a pipelined byte while the handler runs.
+	if len(p) == 1 && n == 1 {
+		c.readNext()
+	}
+	return n, err
 }
 
 func testContract(t *testing.T, id string) *contract.Contract {

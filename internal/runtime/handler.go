@@ -67,6 +67,10 @@ func writeResponse(w http.ResponseWriter, response Response) {
 	if w.Header().Get("Content-Type") == "" {
 		w.Header()["Content-Type"] = nil
 	}
+	if response.Status == http.StatusResetContent {
+		// net/http would otherwise add Content-Length: 0 to a GET response.
+		w.Header()["Content-Length"] = nil
+	}
 	w.WriteHeader(response.Status)
 	if len(response.Body) != 0 {
 		_, _ = w.Write(response.Body)
