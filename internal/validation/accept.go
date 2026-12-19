@@ -130,7 +130,7 @@ func selectAcceptedMedia(offers []concreteMedia, header []string) string {
 func parseAccept(header []string) []acceptRange {
 	var ranges []acceptRange
 	for _, line := range header {
-		for _, entry := range acceptEntries(line) {
+		for _, entry := range SplitHeaderList(line) {
 			media, ok := parseMediaRange(entry)
 			if !ok || media.rank == subtypeRange || media.rank == suffixRange {
 				continue
@@ -149,7 +149,8 @@ func parseAccept(header []string) []acceptRange {
 	return ranges
 }
 
-func acceptEntries(line string) []string {
+// SplitHeaderList splits an HTTP field value at commas outside quoted values.
+func SplitHeaderList(line string) []string {
 	var entries []string
 	var quoted, escaped bool
 	start := 0

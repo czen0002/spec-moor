@@ -1,0 +1,346 @@
+package application_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/czen/specmoor/internal/application"
+)
+
+func TestStartServesFromBoundAddress(t *testing.T) {
+	contract := strings.Replace(fallbackContract, "              examples:", "              example: example\n              examples:", 1)
+	root := writeRuleService(t, startSettings, contract, `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    match: {query: {configured: {exists: true}}}
+    response: {status: 200, headers: {Content-Type: application/json}, body: rule}
+`)
+	address := startService(t, root, nil)
+	for _, tc := range []struct{ path, body string }{
+		{"/sample", `"example"`},
+		{"/sample?configured", `"rule"`},
+	} {
+		resp, body := exchange(t, address, http.MethodGet, tc.path, nil, nil)
+		if resp.StatusCode != http.StatusOK || body != tc.body {
+			t.Errorf("GET %s = %d %s, want 200 %s", tc.path, resp.StatusCode, body, tc.body)
+		}
+	}
+}
+
+func TestStartRejectsConflictingCandidateBeforeBinding(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := strings.Replace(startSettings, "port: 0", "port: "+port, 1)
+	root := writeRuleService(t, settings, fallbackContract, `version: 1
+rules:
+  - id: conflicting
+    operationId: sample
+    response: {status: 200, headers: {Content-Type: application/json}, body: false}
+`)
+	err = application.Start(t.Context(), application.StartOptions{StartDir: root}, func(event application.Event) {
+		if event.Type == "listener-ready" {
+			t.Error("conflicting candidate published readiness")
+		}
+	})
+	var conflict *application.ReconciliationConflictError
+	if !errors.As(err, &conflict) || conflict.Result.ConflictCount != 1 {
+		t.Fatalf("Start error = %v, want one Reconciliation conflict before bind", err)
+	}
+}
+
+func TestStartRoutesBeforeReadingAndReusesBufferedBody(t *testing.T) {
+	for _, mode := range []string{"strict", "warning", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			root := writeRuleService(t, startSettings+"validation: {mode: "+mode+"}\n", ruleContract, `version: 1
+rules:
+  - id: echo
+    operationId: createMember
+    validationMode: disabled
+    match: {body: [{path: '$.name', exact: Ada}]}
+    response:
+      status: 200
+      template: '{{toJson .Request.Body}}'
+`)
+			address := startService(t, root, nil)
+			headers := http.Header{"Content-Type": {"application/json"}}
+			const limit = 10 << 20
+			oversized := strings.Repeat("x", limit+1)
+			for _, tc := range []struct {
+				method, path, slug, allow string
+				status                    int
+			}{
+				{"POST", "/missing", "operation-not-found", "", 404},
+				{"GET", "/members", "method-not-allowed", "POST", 405},
+				{"POST", "/members", "payload-too-large", "", 413},
+			} {
+				resp, body := exchange(t, address, tc.method, tc.path, headers, strings.NewReader(oversized))
+				checkProblem(t, resp, body, tc.status, tc.slug)
+				if got := resp.Header.Get("Allow"); got != tc.allow {
+					t.Errorf("%s %s Allow = %q, want %q", tc.method, tc.path, got, tc.allow)
+				}
+			}
+
+			const input = `{"name":"Ada"}`
+			atLimit := input + strings.Repeat(" ", limit-len(input))
+			resp, body := exchange(t, address, "POST", "/members", headers, strings.NewReader(atLimit))
+			if resp.StatusCode != 200 || body != input {
+				t.Errorf("body at limit = %d %s, want 200 %s", resp.StatusCode, body, input)
+			}
+			if mode == "strict" {
+				resp, body = exchange(t, address, "POST", "/members", headers, strings.NewReader(`{"name":false}`))
+				checkProblem(t, resp, body, 400, "request-contract-violation")
+			}
+		})
+	}
+}
+
+func TestStartAcknowledgesOnlyHonoredPreferences(t *testing.T) {
+	contract := strings.Replace(fallbackContract, "              examples:", "              example: rule\n              examples:", 1)
+	root := writeRuleService(t, startSettings, contract, `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    match: {query: {configured: {exists: true}}}
+    response:
+      status: 200
+      headers: {Content-Type: application/json, Preference-Applied: code=418}
+      body: rule
+`)
+	address := startService(t, root, nil)
+	for _, tc := range []struct {
+		path, prefer, applied, body string
+		status                      int
+	}{
+		{"/sample", `ignored="a,b", code="200", EXAMPLE=sample`, "code=200, example=sample", `"example"`, 200},
+		{"/sample", "code=204, example=sample", "code=204", "", 204},
+		{"/sample", "code=299, example=invalid", "", `"rule"`, 200},
+		{"/sample?configured", "code=204, example=sample", "", `"rule"`, 200},
+	} {
+		resp, body := exchange(t, address, "GET", tc.path, http.Header{"Prefer": {tc.prefer}}, nil)
+		if applied := resp.Header.Get("Preference-Applied"); resp.StatusCode != tc.status || body != tc.body || applied != tc.applied {
+			t.Errorf("Prefer %q on %s: response = %d %q, Preference-Applied = %q", tc.prefer, tc.path, resp.StatusCode, body, applied)
+		}
+		if tc.status == 204 && resp.Header.Get("Content-Type") != "" {
+			t.Errorf("bodyless response sent Content-Type %q", resp.Header.Get("Content-Type"))
+		}
+	}
+}
+
+func TestStartKeepsInboundAndOutboundPolicyIndependent(t *testing.T) {
+	const rules = `version: 1
+rules:
+  - id: advisory
+    operationId: createMember
+    validationMode: warning
+    match: {query: {advisory: {exists: true}}}
+    response:
+      status: 200
+      body: {name: 1}
+  - id: strict
+    operationId: createMember
+    validationMode: strict
+    response:
+      status: 200
+      headers: {Content-Type: application/json}
+      template: '{{toJson .Request.Body}}'
+`
+	for _, mode := range []string{"strict", "warning"} {
+		t.Run(mode, func(t *testing.T) {
+			root := writeRuleService(t, startSettings+"validation: {mode: "+mode+"}\n", ruleContract, rules)
+			events := make(chan application.Event, 4)
+			address := startService(t, root, func(event application.Event) {
+				if event.Type == "contract-violation" {
+					events <- event
+				}
+			})
+			headers := http.Header{"Content-Type": {"application/json"}, "Accept": {"application/private-marker"}}
+			if mode == "strict" {
+				resp, body := exchange(t, address, "POST", "/members?advisory", headers, strings.NewReader(`{"name":"Ada"}`))
+				checkProblem(t, resp, body, 406, "not-acceptable")
+				if strings.Contains(body, "private-marker") {
+					t.Fatal("Problem Details exposed an Accept value")
+				}
+				return
+			}
+
+			resp, body := exchange(t, address, "POST", "/members", headers, strings.NewReader(`{"name":"Ada"}`))
+			if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/json" || body != `{"name":"Ada"}` {
+				t.Fatalf("warning Accept with strict Rule = %d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+			}
+			select {
+			case event := <-events:
+				if event.OperationAnchor != "createMember" || len(event.Violations) != 1 ||
+					event.Violations[0].Direction != "inbound" || event.Violations[0].Kind != "accept" {
+					t.Fatalf("warning = %+v", event)
+				}
+				encoded, err := json.Marshal(event)
+				if err != nil || strings.Contains(string(encoded), "private-marker") || strings.Contains(string(encoded), "Ada") {
+					t.Fatalf("unsafe warning %s, error %v", encoded, err)
+				}
+			default:
+				t.Fatal("warning Accept produced no diagnostic")
+			}
+
+			resp, body = exchange(t, address, "POST", "/members", headers, strings.NewReader(`{"name":false}`))
+			checkProblem(t, resp, body, 500, "response-contract-violation")
+			if got := resp.Header.Get("X-SpecMoor-Error"); got != "response-contract-violation" {
+				t.Fatalf("X-SpecMoor-Error = %q", got)
+			}
+		})
+	}
+}
+
+func TestStartPreservesGenerationFailuresAcrossModes(t *testing.T) {
+	const contract = `openapi: 3.1.0
+info: {title: Fallback failures, version: '1'}
+paths:
+  /impossible:
+    get:
+      responses:
+        '200':
+          description: Unsatisfiable response
+          content:
+            application/json:
+              schema: {type: integer, minimum: 3, maximum: 2}
+  /xml:
+    get:
+      responses:
+        '200':
+          description: Unsupported synthesis
+          content:
+            application/xml:
+              schema: {type: object}
+`
+	for _, mode := range []string{"strict", "warning", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			root := writeRuleService(t, startSettings+"validation: {mode: "+mode+"}\ngeneration: {maxRetries: 1}\n", contract, "version: 1\nrules: []\n")
+			address := startService(t, root, nil)
+			headers := http.Header{"Prefer": {"code=200"}}
+			resp, body := exchange(t, address, "GET", "/impossible", headers, nil)
+			checkProblem(t, resp, body, 500, "response-generation-failed")
+			if got := resp.Header.Get("Preference-Applied"); got != "" {
+				t.Errorf("generation failure reported Preference-Applied %q", got)
+			}
+			resp, body = exchange(t, address, "GET", "/xml", nil, nil)
+			checkProblem(t, resp, body, 501, "unsupported-response-media-type")
+		})
+	}
+}
+
+func TestStartOmitsUndeclaredResponseContentType(t *testing.T) {
+	const contract = `openapi: 3.1.0
+info: {title: Untyped response, version: '1'}
+paths:
+  /sample:
+    get:
+      operationId: untyped
+      responses:
+        '200': {description: Legacy response}
+`
+	root := writeRuleService(t, startSettings, contract, `version: 1
+rules:
+  - id: untyped
+    operationId: untyped
+    validationMode: disabled
+    response: {status: 200, body: legacy}
+`)
+	resp, body := exchange(t, startService(t, root, nil), "GET", "/sample", nil, nil)
+	if resp.StatusCode != 200 || body != "legacy" {
+		t.Fatalf("untyped response = %d %s", resp.StatusCode, body)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "" {
+		t.Fatalf("untyped response got Content-Type %q", got)
+	}
+}
+
+func checkProblem(t *testing.T, response *http.Response, body string, status int, slug string) {
+	t.Helper()
+	var problem struct {
+		Type   string
+		Status int
+	}
+	if err := json.Unmarshal([]byte(body), &problem); err != nil {
+		t.Fatalf("decode Problem Details from HTTP %d: %v, body %q", response.StatusCode, err, body)
+	}
+	if response.StatusCode != status || problem.Status != status || problem.Type != "https://specmoor.dev/problems/"+slug ||
+		response.Header.Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("response = %d %s %s, want Problem Details %d %s", response.StatusCode, response.Header.Get("Content-Type"), body, status, slug)
+	}
+}
+
+const startSettings = "version: 1\ncontract: ../contract.yaml\nserver: {port: 0}\n"
+
+func startService(t *testing.T, root string, report func(application.Event)) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+			if event.Type == "listener-ready" {
+				ready <- event.Address
+			}
+			if report != nil {
+				report(event)
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("Start: %v", err)
+			}
+		case <-time.After(12 * time.Second):
+			t.Error("Start did not return after cancellation")
+		}
+	})
+	select {
+	case address := <-ready:
+		return address
+	case err := <-done:
+		done <- err
+		t.Fatalf("Start before listener-ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener-ready not published")
+	}
+	return ""
+}
+
+func exchange(t *testing.T, address, method, path string, headers http.Header, payload io.Reader) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+address+path, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headers != nil {
+		req.Header = headers
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, string(body)
+}

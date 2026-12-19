@@ -22,11 +22,15 @@ type InboundResult struct {
 }
 
 func Inbound(c *contract.Contract, validator RequestValidator, request *http.Request, operationModes map[string]config.ValidationMode, cliMode config.ValidationMode, service config.Validation) InboundResult {
+	return InboundMatched(c.MatchRequest(request.Method, request.URL.EscapedPath()), validator, request, operationModes, cliMode, service)
+}
+
+// InboundMatched applies policy using the Operation match computed before reading the body.
+func InboundMatched(match contract.RequestMatch, validator RequestValidator, request *http.Request, operationModes map[string]config.ValidationMode, cliMode config.ValidationMode, service config.Validation) InboundResult {
 	ctx := request.Context()
 	if err := ctx.Err(); err != nil {
 		return InboundResult{Err: err}
 	}
-	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
 	result := InboundResult{Match: match}
 	op := match.Operation
 	if op == nil {

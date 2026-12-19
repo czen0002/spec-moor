@@ -34,13 +34,18 @@ type RuleResult struct {
 // and applies outbound policy to the rendered response. The caller supplies the
 // buffered request body, which is shared by validation, matching, and rendering.
 func (s *Service) EvaluateRule(request *http.Request, body []byte, cliMode config.ValidationMode) RuleResult {
+	match := s.Contract.MatchRequest(request.Method, request.URL.EscapedPath())
+	return s.evaluateMatchedRule(request, match, body, cliMode)
+}
+
+func (s *Service) evaluateMatchedRule(request *http.Request, match contract.RequestMatch, body []byte, cliMode config.ValidationMode) RuleResult {
 	replay := request.Clone(request.Context())
 	replay.Body, replay.GetBody, replay.ContentLength = http.NoBody, nil, int64(len(body))
 	if len(body) != 0 {
 		replay.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 		replay.Body, _ = replay.GetBody()
 	}
-	inbound := s.ValidateRequest(replay, cliMode)
+	inbound := validation.InboundMatched(match, s.validator, replay, s.OperationModes, cliMode, s.Config.Validation)
 	result := RuleResult{Match: inbound.Match, InboundMode: inbound.Mode, Violations: inbound.Violations, Err: inbound.Err}
 	if inbound.Err != nil {
 		return result

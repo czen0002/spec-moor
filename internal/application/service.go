@@ -26,13 +26,22 @@ type Service struct {
 	release        func()
 }
 
+type compileContract func(string) (*contract.Contract, libopenapi.CompiledContract, func(), error)
+
 func LoadService(startDir, configDir string) (*Service, error) {
+	return loadService(startDir, configDir, (libopenapi.Loader{}).Compile)
+}
+
+func loadService(startDir, configDir string, compile compileContract) (*Service, error) {
 	cfg, err := config.LoadService(startDir, configDir)
 	if err != nil {
 		return nil, err
 	}
-	c, validator, release, err := (libopenapi.Loader{}).Compile(cfg.Contract)
+	c, validator, release, err := compile(cfg.Contract)
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return nil, err
 	}
 	service := &Service{

@@ -94,3 +94,21 @@ func UnsupportedResponseMediaProblem(op *contract.Operation) *Problem {
 	return newProblem(http.StatusNotImplemented, "unsupported-response-media-type",
 		"The selected response media type is unsupported for synthesis.", op, nil)
 }
+
+// PayloadTooLargeProblem reports a request body over the runtime limit.
+func PayloadTooLargeProblem(op *contract.Operation) *Problem {
+	return newProblem(http.StatusRequestEntityTooLarge, "payload-too-large",
+		"The request body exceeds 10 MiB.", op, nil)
+}
+
+// RequestBodyReadProblem reports an unreadable request payload without I/O details.
+func RequestBodyReadProblem(op *contract.Operation) *Problem {
+	return newProblem(http.StatusBadRequest, "request-contract-violation",
+		"The request body could not be read.", op, nil)
+}
+
+// ServiceUnavailableProblem reports that no active Snapshot could be leased.
+func ServiceUnavailableProblem() *Problem {
+	return newProblem(http.StatusServiceUnavailable, "service-unavailable",
+		"The Service has no active Snapshot.", nil, nil)
+}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/czen/specmoor/internal/config"
+	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
 )
 
@@ -18,7 +19,12 @@ type ResponseResult struct {
 // EvaluateResponse evaluates the request and any matching Rule before choosing
 // a Contract fallback. The runtime supplies the parsed response preferences.
 func (s *Service) EvaluateResponse(request *http.Request, body []byte, cliMode config.ValidationMode, preferred generator.Preference) ResponseResult {
-	result := ResponseResult{RuleResult: s.EvaluateRule(request, body, cliMode)}
+	match := s.Contract.MatchRequest(request.Method, request.URL.EscapedPath())
+	return s.evaluateMatchedResponse(request, match, body, cliMode, preferred)
+}
+
+func (s *Service) evaluateMatchedResponse(request *http.Request, match contract.RequestMatch, body []byte, cliMode config.ValidationMode, preferred generator.Preference) ResponseResult {
+	result := ResponseResult{RuleResult: s.evaluateMatchedRule(request, match, body, cliMode)}
 	if result.Err != nil || result.Status != 0 {
 		return result
 	}
