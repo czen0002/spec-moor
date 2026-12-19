@@ -14,7 +14,8 @@ import (
 // structuralChanges keeps checker findings paired with their report entries until sorting.
 type structuralChanges struct {
 	report                   *specdiff.Report
-	anchors                  []string
+	baseAnchors              []string
+	revisionAnchors          []string
 	findingIndexes           []int
 	checkerFindings          checker.Changes
 	baseNodes, revisionNodes sourceNodes
@@ -294,7 +295,7 @@ func (changes structuralChanges) appendCollectionChanges(field reflect.Value, co
 		case "deleted":
 			action = "removed"
 		case "modified":
-			if memberKey != "" && len(changes.anchors) == 0 {
+			if memberKey != "" && len(changes.revisionAnchors) == 0 {
 				continue // The Contract projection reports fields of modified tags and servers.
 			}
 			if projectMember == nil {
@@ -361,7 +362,8 @@ func (changes structuralChanges) add(code, summary string, before, after *specdi
 		}
 	}
 	changes.report.Changes = append(changes.report.Changes, specdiff.Change{
-		Code: code, Summary: summary, OperationAnchors: changes.anchors,
+		Code: code, Summary: summary, OperationAnchors: changes.revisionAnchors,
+		BaseOperationAnchors: changes.baseAnchors, RevisionOperationAnchors: changes.revisionAnchors,
 		BaseLocation: before, RevisionLocation: after,
 	})
 }
@@ -428,7 +430,8 @@ func (changes structuralChanges) enumValue(changed *openapi3.Schema, other *open
 		}
 		changes.report.Changes = append(changes.report.Changes, specdiff.Change{
 			Code: "schema-enum-value-" + action, Summary: fmt.Sprintf("Schema enum value %q %s", name, action),
-			OperationAnchors: changes.anchors, BaseLocation: before, RevisionLocation: after,
+			OperationAnchors: changes.revisionAnchors, BaseLocation: before, RevisionLocation: after,
+			BaseOperationAnchors: changes.baseAnchors, RevisionOperationAnchors: changes.revisionAnchors,
 		})
 	}
 }

@@ -1,18 +1,15 @@
 package application_test
 
 import (
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/czen/specmoor/internal/testgit"
 )
 
 func TestDiffReconcilesTheCapturedCandidateAfterAnIsolatedEnumNarrowing(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("Git is not on PATH")
-	}
 	const candidate = `openapi: 3.1.0
 info: {title: Service report, version: v1}
 paths:
@@ -47,7 +44,9 @@ rules:
 	const baseSchema = `{"type":"object","properties":{"state":{"type":"string","enum":["active","archived"]}}}`
 	const narrowSchema = `{"type":"object","properties":{"state":{"type":"string","enum":["active"]}}}`
 	writeGenerationFile(t, root, "status.json", baseSchema)
-	commitDiffBaseline(t, root)
+	testgit.Init(t, root)
+	testgit.Run(t, root, "add", "contract.yaml", "status.json")
+	testgit.Run(t, root, "commit", "-qm", "baseline")
 	writeGenerationFile(t, root, "status.json", narrowSchema)
 	service := loadPreparedRuleService(t, root)
 	writeGenerationFile(t, root, "status.json", baseSchema)
@@ -79,23 +78,6 @@ rules:
 		impact := report.ImpactedRules[i]
 		if impact.RuleID != wantID || impact.OperationAnchor != "readStatus" || !slices.Equal(impact.ChangeIndexes, []int{0}) {
 			t.Fatalf("impact = %+v, want Rule %q at change 0", impact, wantID)
-		}
-	}
-}
-
-func commitDiffBaseline(t *testing.T, repo string) {
-	t.Helper()
-	for _, args := range [][]string{{"init", "-q"}, {"add", "contract.yaml", "status.json"}, {"commit", "-qm", "baseline"}} {
-		cmd := exec.Command("git", append([]string{"-c", "user.name=SpecMoor Test", "-c", "user.email=test@example.test", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=."}, args...)...)
-		cmd.Dir = repo
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
-				cmd.Env = append(cmd.Env, entry)
-			}
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
 }
@@ -185,6 +167,84 @@ rules:
 		!slices.Equal(report.ImpactedRules[0].ChangeIndexes, []int{0}) ||
 		!slices.Equal(report.Changes[0].OperationAnchors, []string{"readStatus"}) {
 		t.Fatalf("expected the ID addition and Rule impact, got %+v", report)
+	}
+}
+
+func TestDiffFollowsRuleBindingsWhenAnOperationIDIsReused(t *testing.T) {
+	const baseline = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+paths:
+  /one:
+    get:
+      operationId: previousID
+      responses:
+        '204': {description: Empty}
+`
+	const other = `  /other:
+    get:
+      operationId: previousID
+      responses:
+        '204': {description: Empty}
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: {type: string, enum: [active, archived]}
+`
+	const rules = `version: 1
+rules:
+  - id: by-current-id
+    operationId: currentID
+    response: {status: 204}
+  - id: by-path
+    method: GET
+    path: /one
+    response: {status: 204}
+  - id: by-previous-id
+    operationId: previousID
+    response: {status: 204}
+`
+	const idChanged = "api-operation-id-removed"
+	revision := strings.Replace(baseline, "previousID", "currentID", 1) + other
+	for _, test := range []struct {
+		name, base, revision string
+		oldIDChanges         []string
+	}{
+		{"added Operation", baseline, revision, []string{idChanged, "endpoint-added"}},
+		{"modified Operation", baseline + strings.Replace(other, "previousID", "otherID", 1),
+			strings.Replace(revision, "[active, archived]", "[active]", 1),
+			[]string{idChanged, idChanged, "response-property-enum-value-removed"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", test.revision, rules)
+			writeGenerationFile(t, root, "base.yaml", test.base)
+			service := loadPreparedRuleService(t, root)
+			report, err := service.Diff(filepath.Join(root, "base.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string][]string{
+				"by-current-id":  {idChanged},
+				"by-path":        {idChanged},
+				"by-previous-id": test.oldIDChanges,
+			}
+			if len(report.ImpactedRules) != len(want) || report.ConflictCount != 0 {
+				t.Errorf("expected three affected Rules and no conflicts, got %+v", report)
+			}
+			for _, impact := range report.ImpactedRules {
+				var codes []string
+				for _, i := range impact.ChangeIndexes {
+					codes = append(codes, report.Changes[i].Code)
+				}
+				slices.Sort(codes)
+				if !slices.Equal(codes, want[impact.RuleID]) {
+					t.Errorf("changes for %s = %v, want %v", impact.RuleID, codes, want[impact.RuleID])
+				}
+			}
+		})
 	}
 }
 

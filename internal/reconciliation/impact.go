@@ -18,13 +18,16 @@ type RuleImpact struct {
 // ImpactedRules attributes changes at their final indexes to each Rule's Operation.
 func ImpactedRules(baseline *contract.Contract, engine *rules.Engine, report specdiff.Report) []RuleImpact {
 	impacts := []RuleImpact{}
-	byAnchor := make(map[string][]int)
+	byBase, byRevision := make(map[string][]int), make(map[string][]int)
 	for i, change := range report.Changes {
-		for _, anchor := range change.OperationAnchors {
-			byAnchor[anchor] = append(byAnchor[anchor], i)
+		for _, anchor := range change.BaseOperationAnchors {
+			byBase[anchor] = append(byBase[anchor], i)
+		}
+		for _, anchor := range change.RevisionOperationAnchors {
+			byRevision[anchor] = append(byRevision[anchor], i)
 		}
 	}
-	if len(byAnchor) == 0 {
+	if len(byBase) == 0 && len(byRevision) == 0 {
 		return impacts
 	}
 
@@ -32,12 +35,10 @@ func ImpactedRules(baseline *contract.Contract, engine *rules.Engine, report spe
 		anchor := rule.ConfiguredAnchor()
 		var indexes []int
 		if previous, ok := baseline.ResolveOperation(anchor); ok {
-			baseAnchor := previous.Anchor()
-			indexes = append(indexes, byAnchor[baseAnchor]...)
-			indexes = append(indexes, byAnchor[report.RevisionAnchorsByBase[baseAnchor]]...)
+			indexes = append(indexes, byBase[previous.Anchor()]...)
 		}
 		if operation, bound := rule.Operation(); bound {
-			indexes = append(indexes, byAnchor[operation.Anchor()]...)
+			indexes = append(indexes, byRevision[operation.Anchor()]...)
 		}
 		if len(indexes) != 0 {
 			slices.Sort(indexes)

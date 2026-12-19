@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/czen/specmoor/internal/contract"
 )
@@ -34,7 +35,7 @@ func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, 
 				return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
 			}
 			return Baseline{Contract: c, Identity: c.Sources().Root()}, nil
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
+		case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
 			return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
 		}
 	}

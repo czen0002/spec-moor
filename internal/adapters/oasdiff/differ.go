@@ -75,6 +75,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			checkedOperations[operation] = append(checkedOperations[operation], len(report.Changes))
 			path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
 			change.OperationAnchors = append(change.OperationAnchors, contract.OperationAnchor(finding.GetOperationId(), method, path))
+			change.BaseOperationAnchors = operationAnchors(before.Spec.Paths.Value(operation.Path), method, operation.Path)
+			change.RevisionOperationAnchors = operationAnchors(after.Spec.Paths.Value(path), method, path)
 		}
 		if change.Breaking {
 			report.BreakingCount++
@@ -93,7 +95,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			if len(checkedOperations[operation]) == 0 {
 				report.Changes = append(report.Changes, specdiff.Change{
 					Code: "operation-removed", Summary: "Operation removed",
-					OperationAnchors: []string{anchor}, BaseLocation: originLocation(removed.Origin),
+					OperationAnchors: []string{anchor}, BaseOperationAnchors: []string{anchor},
+					BaseLocation: originLocation(removed.Origin),
 				})
 			}
 		}
@@ -115,22 +118,24 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	}
 	for operation, methods := range modified {
 		path := revisionOperationPath(delta.PathsDiff, after.Spec.Paths, operation)
-		anchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
+		baseAnchors := []string{contract.OperationAnchor(methods.Base.OperationID, operation.Method, operation.Path)}
+		revisionAnchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		changes := structuralChanges{report: &report, anchors: anchors, findingIndexes: checkedOperations[operation], checkerFindings: findings,
+		changes := structuralChanges{report: &report, baseAnchors: baseAnchors, revisionAnchors: revisionAnchors,
+			findingIndexes: checkedOperations[operation], checkerFindings: findings,
 			baseNodes: baseNodes, revisionNodes: revisionNodes}
 		changes.appendStructural(methods)
 		if len(report.Changes) == start && len(checkedOperations[operation]) == 0 {
 			report.Changes = append(report.Changes, specdiff.Change{
-				Code: "operation-modified", Summary: "Operation modified", OperationAnchors: anchors,
+				Code: "operation-modified", Summary: "Operation modified", OperationAnchors: revisionAnchors,
+				BaseOperationAnchors: baseAnchors, RevisionOperationAnchors: revisionAnchors,
 				BaseLocation: originLocation(methods.Base.Origin), RevisionLocation: originLocation(methods.Revision.Origin),
 			})
 		}
 	}
-	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
+	changes := structuralChanges{report: &report, revisionAnchors: []string{}, findingIndexes: checkedContract,
 		baseNodes: baseNodes, revisionNodes: revisionNodes}
 	if paths := delta.PathsDiff; paths != nil {
-		report.RevisionAnchorsByBase = make(map[string]string)
 		for _, path := range paths.Added {
 			if item := paths.Revision.Value(path); len(item.Operations()) == 0 {
 				changes.add("path-added", fmt.Sprintf("Path %q added", path), nil, originLocation(item.Origin))
@@ -143,20 +148,17 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		}
 		for path, item := range paths.Modified {
 			pathChanges := changes
-			pathChanges.anchors = make([]string, 0, len(item.Revision.Operations()))
+			pathChanges.revisionAnchors = make([]string, 0, len(item.Revision.Operations()))
 			for method, operation := range item.Revision.Operations() {
 				revisionPath := revisionOperationPath(paths, after.Spec.Paths, diff.Endpoint{Method: method, Path: path})
-				anchor := contract.OperationAnchor(operation.OperationID, method, revisionPath)
-				pathChanges.anchors = append(pathChanges.anchors, anchor)
+				pathChanges.revisionAnchors = append(pathChanges.revisionAnchors, contract.OperationAnchor(operation.OperationID, method, revisionPath))
 				if previous := item.Base.GetOperation(method); previous != nil {
-					baseAnchor := contract.OperationAnchor(previous.OperationID, method, path)
-					if baseAnchor != anchor {
-						report.RevisionAnchorsByBase[baseAnchor] = anchor
-					}
+					pathChanges.baseAnchors = append(pathChanges.baseAnchors, contract.OperationAnchor(previous.OperationID, method, path))
 				}
 			}
-			slices.Sort(pathChanges.anchors)
-			pathChanges.anchors = slices.Compact(pathChanges.anchors)
+			slices.Sort(pathChanges.baseAnchors)
+			slices.Sort(pathChanges.revisionAnchors)
+			pathChanges.revisionAnchors = slices.Compact(pathChanges.revisionAnchors)
 			pathChanges.appendFieldChanges(item, "Path", item.Base.Origin, item.Revision.Origin)
 		}
 	}
@@ -182,6 +184,15 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	report.Changes = report.Changes[:len(findings)+len(structural)]
 	slices.SortFunc(report.Changes, compareChanges)
 	return report, nil
+}
+
+func operationAnchors(item *openapi3.PathItem, method, path string) []string {
+	if item != nil {
+		if operation := item.GetOperation(method); operation != nil {
+			return []string{contract.OperationAnchor(operation.OperationID, method, path)}
+		}
+	}
+	return nil
 }
 
 func revisionOperationPath(delta *diff.PathsDiff, paths *openapi3.Paths, operation diff.Endpoint) string {

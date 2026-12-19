@@ -2,7 +2,6 @@ package specdiff_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/specdiff"
+	"github.com/czen/specmoor/internal/testgit"
 )
 
 const baselineContract = `openapi: 3.1.0
@@ -60,9 +60,9 @@ components:
     Status: {$ref: '../../shared/status.json'}
 `)
 	writeBaselineFile(t, schemaPath, `{"type":"string","enum":["committed"]}`)
-	gitInBaselineRepo(t, repo, "add", ".")
-	gitInBaselineRepo(t, repo, "commit", "-qm", "baseline")
-	commit := gitInBaselineRepo(t, repo, "rev-parse", "HEAD")
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
+	commit := testgit.Run(t, repo, "rev-parse", "HEAD")
 	writeBaselineFile(t, schemaPath, `{"type":"string","enum":["working"]}`)
 	if err := os.Remove(candidatePath); err != nil {
 		t.Fatal(err)
@@ -87,33 +87,36 @@ components:
 	}
 }
 
+func TestGitBaselineResolvesRefThroughAnUnrelatedWorkingDirectoryFile(t *testing.T) {
+	repo := initBaselineRepo(t)
+	candidate := filepath.Join(repo, "contract.yaml")
+	writeBaselineFile(t, candidate, baselineContract)
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
+	testgit.Run(t, repo, "branch", "release/v1")
+	commit := testgit.Run(t, repo, "rev-parse", "HEAD")
+
+	dir := t.TempDir()
+	writeBaselineFile(t, filepath.Join(dir, "release"), "unrelated")
+	t.Chdir(dir)
+
+	baseline, err := specdiff.LoadBaseline(candidate, "release/v1", libopenapi.Loader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseline.Identity != commit {
+		t.Fatalf("baseline identity = %q, want %q", baseline.Identity, commit)
+	}
+}
+
 func initBaselineRepo(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("Git is not on PATH")
-	}
 	repo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gitInBaselineRepo(t, repo, "init", "-q")
+	testgit.Init(t, repo)
 	return repo
-}
-
-func gitInBaselineRepo(t *testing.T, repo string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=SpecMoor Test", "-c", "user.email=test@example.test", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=."}, args...)...)
-	cmd.Dir = repo
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(value), "GIT_") {
-			cmd.Env = append(cmd.Env, value)
-		}
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 func TestGitBaselineKeepsReadingThePinnedCommitWhenTheRefMoves(t *testing.T) {
@@ -128,15 +131,15 @@ components:
     Status: {$ref: './status.json'}
 `)
 	writeBaselineFile(t, schema, `{"const":"before"}`)
-	gitInBaselineRepo(t, repo, "add", ".")
-	gitInBaselineRepo(t, repo, "commit", "-qm", "first")
-	commit := gitInBaselineRepo(t, repo, "rev-parse", "HEAD")
-	gitInBaselineRepo(t, repo, "branch", "baseline", commit)
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "first")
+	commit := testgit.Run(t, repo, "rev-parse", "HEAD")
+	testgit.Run(t, repo, "branch", "baseline", commit)
 	writeBaselineFile(t, schema, `{"const":"after"}`)
-	gitInBaselineRepo(t, repo, "commit", "-qam", "second")
+	testgit.Run(t, repo, "commit", "-qam", "second")
 
 	loader := movingBaselineRef{move: func() {
-		gitInBaselineRepo(t, repo, "update-ref", "refs/heads/baseline", "HEAD")
+		testgit.Run(t, repo, "update-ref", "refs/heads/baseline", "HEAD")
 	}}
 	baseline, err := specdiff.LoadBaseline(root, "baseline", loader)
 	if err != nil {
@@ -167,8 +170,8 @@ func TestGitBaselineReportsUnavailableInputsWithoutAnInteractiveFallback(t *test
 	repo := initBaselineRepo(t)
 	candidate := filepath.Join(repo, "contract.yaml")
 	writeBaselineFile(t, filepath.Join(repo, "tracked.yaml"), baselineContract)
-	gitInBaselineRepo(t, repo, "add", ".")
-	gitInBaselineRepo(t, repo, "commit", "-qm", "baseline")
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
 	writeBaselineFile(t, candidate, baselineContract)
 
 	for _, tc := range []struct {
@@ -207,8 +210,8 @@ components:
   schemas:
     Status: {$ref: '`+filepath.ToSlash(relative)+`'}
 `)
-	gitInBaselineRepo(t, repo, "add", ".")
-	gitInBaselineRepo(t, repo, "commit", "-qm", "baseline")
+	testgit.Run(t, repo, "add", ".")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
 	_, err = specdiff.LoadBaseline(root, "", libopenapi.Loader{})
 	if err == nil || !strings.Contains(err.Error(), "outside the Git repository") {
 		t.Fatalf("expected a repository containment error, got %v", err)
@@ -219,9 +222,9 @@ func TestGitBaselineRejectsASymlinkEntry(t *testing.T) {
 	repo := initBaselineRepo(t)
 	root := filepath.Join(repo, "contract.yaml")
 	writeBaselineFile(t, root, baselineContract)
-	blob := gitInBaselineRepo(t, repo, "hash-object", "-w", "contract.yaml")
-	gitInBaselineRepo(t, repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",contract.yaml")
-	gitInBaselineRepo(t, repo, "commit", "-qm", "baseline")
+	blob := testgit.Run(t, repo, "hash-object", "-w", "contract.yaml")
+	testgit.Run(t, repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",contract.yaml")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
 
 	_, err := specdiff.LoadBaseline(root, "", libopenapi.Loader{})
 	if err == nil || !strings.Contains(err.Error(), "must be a regular file") {

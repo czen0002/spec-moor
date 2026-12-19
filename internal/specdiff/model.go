@@ -1,10 +1,9 @@
 package specdiff
 
 type Report struct {
-	RevisionAnchorsByBase map[string]string  `json:"-"`
-	BreakingCount         int                `json:"breakingCount"`
-	RemovedOperations     []RemovedOperation `json:"-"`
-	Changes               []Change           `json:"changes"`
+	BreakingCount     int                `json:"breakingCount"`
+	RemovedOperations []RemovedOperation `json:"-"`
+	Changes           []Change           `json:"changes"`
 }
 
 type Change struct {
@@ -14,6 +13,10 @@ type Change struct {
 	OperationAnchors []string        `json:"operationAnchors"`
 	BaseLocation     *SourceLocation `json:"baseLocation"`
 	RevisionLocation *SourceLocation `json:"revisionLocation"`
+
+	// The same ID can refer to different Operations on opposite sides of the diff.
+	BaseOperationAnchors     []string `json:"-"`
+	RevisionOperationAnchors []string `json:"-"`
 }
 
 type SourceLocation struct {
