@@ -302,6 +302,8 @@ rules:
 		{"application/sql", "SELECT 'é';"},
 		{"application/json-seq", "\x1e{\"name\":\"Ada\"}\n"},
 		{"application/toml", "name = \"Ada\"\n"},
+		{"application/ecmascript", "export const name = \"Ada\";"},
+		{"application/vnd.service.source", "name = Ada"},
 	} {
 		headers.Set("Content-Type", tc.mediaType)
 		exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader(tc.body))

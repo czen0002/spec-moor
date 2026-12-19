@@ -94,9 +94,9 @@ const (
 	truncation = "...[truncated]"
 )
 
-// CaptureBody stores a bounded UTF-8 prefix for recognized text media types.
-// Missing, malformed, or oversized types are sniffed. Unknown declared types,
-// binary types, and bodies with invalid UTF-8 or NUL use a placeholder.
+// CaptureBody stores a bounded UTF-8 prefix for textual bodies.
+// Ambiguous application types use Go's first-512-byte MIME sniffing. An
+// unrecognized binary format made entirely of text bytes may pass that check.
 func CaptureBody(body []byte, contentType string) *string {
 	if len(body) == 0 {
 		return nil
@@ -106,7 +106,7 @@ func CaptureBody(body []byte, contentType string) *string {
 	if mediaType == "" || len(mediaType) > 255 {
 		mediaType = detected
 	}
-	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || !textBody(mediaType) {
+	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || !textBody(mediaType, detected) {
 		placeholder := fmt.Sprintf("<binary body: %d bytes, %s>", len(body), mediaType)
 		return &placeholder
 	}
@@ -122,13 +122,21 @@ func CaptureBody(body []byte, contentType string) *string {
 	return &text
 }
 
-func textBody(mediaType string) bool {
+func textBody(mediaType, detected string) bool {
 	switch mediaType {
-	case "application/json", "application/json-seq", "application/ndjson", "application/x-ndjson",
-		"application/xml", "application/yaml", "application/x-yaml", "application/toml",
-		"application/javascript", "application/graphql", "application/sql", "application/x-www-form-urlencoded":
+	case "application/octet-stream", "application/msgpack", "application/x-msgpack", "application/cbor",
+		"application/protobuf", "application/x-protobuf", "application/pdf", "application/zip", "application/wasm":
+		return false
+	case "application/json-seq": // JSON text sequences allow a record separator byte.
 		return true
 	}
-	return strings.HasPrefix(mediaType, "text/") || strings.HasSuffix(mediaType, "+json") ||
-		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+yaml")
+	if strings.HasSuffix(mediaType, "+cbor") || strings.HasSuffix(mediaType, "+msgpack") || strings.HasSuffix(mediaType, "+zip") {
+		return false
+	}
+	if strings.HasPrefix(mediaType, "text/") || strings.HasSuffix(mediaType, "+json") ||
+		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+yaml") {
+		return true
+	}
+	return strings.HasPrefix(mediaType, "application/") &&
+		(strings.HasPrefix(detected, "text/") || detected == "application/xml")
 }

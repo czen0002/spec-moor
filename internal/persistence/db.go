@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 )
 
 const writeBudget = 500 * time.Millisecond
+
+var historySideFiles = [...]string{"-wal", "-shm", "-journal"}
 
 type Store struct {
 	db         *sql.DB
@@ -40,6 +43,7 @@ func OpenWriter(ctx context.Context, path string, maxEntries int, contractPaths 
 		return nil, err
 	}
 	db, err := open(path, url.Values{
+		"mode":          {"rw"},
 		"_busy_timeout": {strconv.FormatInt(writeBudget.Milliseconds(), 10)},
 		"_pragma":       {"foreign_keys(ON)", "synchronous(NORMAL)"},
 		"_txlock":       {"immediate"},
@@ -57,17 +61,6 @@ func OpenWriter(ctx context.Context, path string, maxEntries int, contractPaths 
 	}
 	if err == nil {
 		err = checkHistoryPaths(path, sources...)
-	}
-	if err == nil {
-		for _, suffix := range []string{"-wal", "-shm"} {
-			err = os.Chmod(path+suffix, 0o600)
-			if errors.Is(err, os.ErrNotExist) {
-				err = nil
-			}
-			if err != nil {
-				break
-			}
-		}
 	}
 	if err != nil {
 		_ = db.Close()
@@ -87,22 +80,71 @@ func prepareFiles(path string, sources []os.FileInfo) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := setHistoryMode(dir, os.ModeDir|0o700, false); err != nil {
 		return err
 	}
-	// WAL and SHM files inherit the database's permissions when SQLite creates them.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err := setHistoryMode(path, 0o600, true, sources...); err != nil {
+		return err
+	}
+	// SQLite inherits the DB mode for newly created side files. Secure any existing
+	// ones before SQLite takes locks, since closing a descriptor can release POSIX locks.
+	for _, suffix := range historySideFiles {
+		if err := setHistoryMode(path+suffix, 0o600, false, sources...); err != nil {
+			return err
+		}
+	}
+	// The driver opens by path and manages side files itself. The Service assumes
+	// its private history directory is controlled by the local user during SQLite access.
+	return checkHistoryPaths(path, sources...)
+}
+
+func setHistoryMode(path string, mode os.FileMode, create bool, sources ...os.FileInfo) (err error) {
+	directory := mode.IsDir()
+	mode = mode.Perm()
+	before, err := os.Lstat(path)
+	flags := historyReadFlags
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if !create {
+			return nil
+		}
+		flags = os.O_CREATE | os.O_EXCL | os.O_RDWR
+	case err != nil:
+		return err
+	default:
+		if err := checkHistoryInfo(path, before, directory, sources); err != nil {
+			return err
+		}
+		if runtime.GOOS == "windows" || before.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == mode {
+			return nil
+		}
+	}
+	file, err := os.OpenFile(path, flags, mode)
 	if err != nil {
 		return err
 	}
-	return errors.Join(file.Chmod(0o600), file.Close())
+	defer func() { err = errors.Join(err, file.Close()) }()
+	actual, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkHistoryInfo(path, actual, directory, sources); err != nil {
+		return err
+	}
+	if before != nil && !os.SameFile(actual, before) {
+		return fmt.Errorf("history path %q changed while opening", path)
+	}
+	return file.Chmod(mode)
 }
 
 func checkHistoryPaths(path string, sources ...os.FileInfo) error {
 	if err := checkHistoryPath(filepath.Dir(path), true); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+	if err := checkHistoryPath(path, false, sources...); err != nil {
+		return err
+	}
+	for _, suffix := range historySideFiles {
 		if err := checkHistoryPath(path+suffix, false, sources...); err != nil {
 			return err
 		}
@@ -112,11 +154,17 @@ func checkHistoryPaths(path string, sources ...os.FileInfo) error {
 
 func checkHistoryPath(path string, directory bool, sources ...os.FileInfo) error {
 	info, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	case err != nil:
+	}
+	if err != nil {
 		return err
+	}
+	return checkHistoryInfo(path, info, directory, sources)
+}
+
+func checkHistoryInfo(path string, info os.FileInfo, directory bool, sources []os.FileInfo) error {
+	switch {
 	case info.Mode()&os.ModeSymlink != 0:
 		return fmt.Errorf("history path %q is a symlink", path)
 	case directory && !info.IsDir():

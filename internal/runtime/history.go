@@ -11,6 +11,13 @@ import (
 	"github.com/czen/specmoor/internal/validation"
 )
 
+const (
+	historyBypassed = "bypassed"
+	historyPassed   = "passed"
+	historyWarned   = "warned"
+	historyFailed   = "failed"
+)
+
 type History struct {
 	users         sync.RWMutex
 	Store         *persistence.Store
@@ -29,7 +36,7 @@ func (h *History) entry(c *contract.Contract, request *http.Request, body []byte
 	entry := persistence.Entry{
 		Timestamp: started, Method: request.Method, Path: request.URL.EscapedPath(), Query: request.URL.RawQuery,
 		MatchedRuleID: response.RuleID, ResponseSource: response.Source, StatusCode: response.Status,
-		DurationMS: time.Since(started).Milliseconds(), ValidationStatus: "bypassed",
+		DurationMS: time.Since(started).Milliseconds(), ValidationStatus: historyBypassed,
 		RequestHeaders: request.Header.Clone(), ResponseHeaders: response.Headers.Clone(),
 	}
 	if request.Host != "" {
@@ -58,7 +65,7 @@ func (h *History) entry(c *contract.Contract, request *http.Request, body []byte
 		entry.OutboundMode = &response.OutboundMode
 	}
 	if checked(response.InboundMode) || checked(response.OutboundMode) {
-		entry.ValidationStatus = "passed"
+		entry.ValidationStatus = historyPassed
 	}
 	for _, v := range response.Violations {
 		finding := persistence.Violation{
@@ -72,9 +79,9 @@ func (h *History) entry(c *contract.Contract, request *http.Request, body []byte
 		}
 		switch {
 		case mode == config.Strict:
-			entry.ValidationStatus = "failed"
-		case mode == config.Warning && entry.ValidationStatus != "failed":
-			entry.ValidationStatus = "warned"
+			entry.ValidationStatus = historyFailed
+		case mode == config.Warning && entry.ValidationStatus != historyFailed:
+			entry.ValidationStatus = historyWarned
 		}
 	}
 	return entry

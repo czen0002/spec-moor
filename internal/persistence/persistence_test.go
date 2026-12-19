@@ -38,6 +38,12 @@ func TestHistoryPrunesBeforeReadinessAndOnCommit(t *testing.T) {
 		checkRows(t, historyDB(t, path), 3, 3)
 	})
 
+	if runtime.GOOS != "windows" {
+		// A cleanly closed DB can be restored to writable mode without opening it for writing first.
+		if err := os.Chmod(path, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeHistoryLimit(t, root, 1)
 	address := runHistoryService(t, root, nil)
 	reader := historyDB(t, path)
