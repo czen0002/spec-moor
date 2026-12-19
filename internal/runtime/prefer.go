@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"mime"
 	"strconv"
 	"strings"
 
@@ -13,16 +12,16 @@ func parsePrefer(lines []string) generator.Preference {
 	var preferred generator.Preference
 	for _, line := range lines {
 		for _, entry := range validation.SplitHeaderList(line) {
-			key, _, _ := strings.Cut(entry, "=")
-			key = strings.ToLower(strings.TrimSpace(key))
-			if key != "code" && key != "example" {
+			key, raw, hasValue := strings.Cut(entry, "=")
+			key = strings.ToLower(strings.Trim(key, " \t"))
+			if !hasValue || key != "code" && key != "example" {
 				continue
 			}
-			_, values, err := mime.ParseMediaType("preference;" + entry)
-			if err != nil {
+			value, rest, ok := validation.ParseHeaderWord(strings.TrimLeft(raw, " \t"))
+			rest = strings.TrimLeft(rest, " \t")
+			if !ok || rest != "" && !strings.HasPrefix(rest, ";") {
 				continue
 			}
-			value := values[key]
 			switch key {
 			case "code":
 				code, _ := strconv.Atoi(value)

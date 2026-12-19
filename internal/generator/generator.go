@@ -3,7 +3,6 @@ package generator
 import (
 	"bytes"
 	"errors"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,14 +21,13 @@ type Preference struct {
 	Example string
 }
 
-func (p Preference) setAppliedHeader(headers http.Header) {
+func setAppliedHeader(headers http.Header, code int, exampleWord string) {
 	var applied []string
-	if p.Code != 0 {
-		applied = append(applied, "code="+strconv.Itoa(p.Code))
+	if code != 0 {
+		applied = append(applied, "code="+strconv.Itoa(code))
 	}
-	if p.Example != "" {
-		value := mime.FormatMediaType("preference", map[string]string{"example": p.Example})
-		applied = append(applied, strings.TrimPrefix(value, "preference; "))
+	if exampleWord != "" {
+		applied = append(applied, "example="+exampleWord)
 	}
 	if len(applied) != 0 {
 		headers.Set("Preference-Applied", strings.Join(applied, ", "))
@@ -100,11 +98,12 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 	var examples Examples
 	if target.MediaType != "" && !g.config.IgnoreExamples {
 		examples = g.content.Examples(target)
-		if body := examples.Named[preferred.Example]; preferred.Example != "" && body != nil {
+		exampleWord := validation.FormatHeaderWord(preferred.Example)
+		if body := examples.Named[preferred.Example]; exampleWord != "" && body != nil {
 			body = bytes.Clone(body)
 			named := Preference{Code: applied.Code, Example: preferred.Example}
 			namedHeaders := headers.Clone()
-			named.setAppliedHeader(namedHeaders)
+			setAppliedHeader(namedHeaders, named.Code, exampleWord)
 			target.setContentLength(namedHeaders, body)
 			// Eligibility is independent of the enforcement mode for ordinary examples.
 			findings, err := g.validator.ValidateResponse(target.Operation, target.Status, namedHeaders, body)
@@ -117,7 +116,7 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 			}
 		}
 	}
-	applied.setAppliedHeader(headers)
+	setAppliedHeader(headers, applied.Code, "")
 	if body := examples.defaultBody(); body != nil {
 		return g.example(result, target, headers, body, mode, applied)
 	}
@@ -164,7 +163,10 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 }
 
 func (t Target) setContentLength(headers http.Header, body []byte) {
-	if t.Operation.ResponseAllowsBody(t.Status) {
+	switch {
+	case t.Status == http.StatusResetContent:
+		headers.Set("Content-Length", "0")
+	case t.Operation.ResponseAllowsBody(t.Status):
 		headers.Set("Content-Length", strconv.Itoa(len(body)))
 	}
 }

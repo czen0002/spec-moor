@@ -82,13 +82,16 @@ func (r *Rule) allowsBody() bool {
 func (r *Rule) ResponseHeaders(mediaType string) http.Header {
 	headers := r.response.headers.Clone()
 	allowsBody := r.allowsBody()
-	if !allowsBody && contract.StatusAllowsResponseBody(r.Status()) {
+	switch {
+	case r.Status() == http.StatusResetContent:
+		headers.Set("Content-Length", "0")
+	case !allowsBody && contract.StatusAllowsResponseBody(r.Status()):
 		// HEAD can carry the length of the corresponding GET representation.
 		_, err := strconv.ParseUint(headers.Get("Content-Length"), 10, 63)
 		if err != nil {
 			headers.Del("Content-Length")
 		}
-	} else {
+	default:
 		headers.Del("Content-Length")
 	}
 	if mediaType == "" || !r.HasBody() || !allowsBody {
