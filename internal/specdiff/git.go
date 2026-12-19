@@ -6,9 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/czen/specmoor/internal/contract"
 )
@@ -26,23 +26,24 @@ type baselineLoader interface {
 
 // LoadBaseline prefers a file in the caller's directory over a Git ref.
 func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, error) {
+	var fileErr error
 	if base != "" {
 		info, err := os.Stat(base)
 		switch {
-		case err == nil && !info.IsDir():
+		case err == nil && info.Mode().IsRegular():
 			c, err := loader.Load(base)
 			if err != nil {
 				return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
 			}
 			return Baseline{Contract: c, Identity: c.Sources().Root()}, nil
-		case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
-			return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
+		case errors.Is(err, fs.ErrPermission):
+			fileErr = fmt.Errorf("read baseline Contract file: %w", err)
 		}
 	}
 
 	baseline, err := loadGitBaseline(candidatePath, base, loader)
 	if err != nil {
-		return Baseline{}, fmt.Errorf("read Git baseline Contract (use --base <file-path> to supply a file): %w", err)
+		return Baseline{}, errors.Join(fmt.Errorf("read Git baseline Contract (use --base <file-path> to supply a file): %w", err), fileErr)
 	}
 	return baseline, nil
 }
@@ -73,32 +74,85 @@ func loadGitBaseline(candidatePath, ref string, loader baselineLoader) (Baseline
 	}
 	commit := strings.TrimSpace(string(output))
 	c, err := loader.LoadFrom(filepath.Join(dir, filepath.Base(candidate)), func(path string) ([]byte, error) {
-		relative, err := filepath.Rel(repo, path)
-		if err != nil || !filepath.IsLocal(relative) || relative == "." {
-			return nil, fmt.Errorf("Contract source %q is outside the Git repository", path)
-		}
-		relative = filepath.ToSlash(relative)
-		entry, err := gitCommand(repo, "ls-tree", "-z", "--full-tree", commit, "--", relative)
-		if err != nil {
-			return nil, fmt.Errorf("find %q in Git commit %s: %w", relative, commit, err)
-		}
-		if len(entry) == 0 {
-			return nil, &fs.PathError{Op: "read Git commit " + commit, Path: path, Err: fs.ErrNotExist}
-		}
-		header, name, _ := strings.Cut(string(entry), "\t")
-		if name != relative+"\x00" || !(strings.HasPrefix(header, "100644 blob ") || strings.HasPrefix(header, "100755 blob ")) {
-			return nil, fmt.Errorf("Contract source %q in Git commit %s must be a regular file", relative, commit)
-		}
-		data, err := gitCommand(repo, "show", commit+":"+relative)
-		if err != nil {
-			return nil, fmt.Errorf("read %q in Git commit %s: %w", relative, commit, err)
-		}
-		return data, nil
+		return readGitBaselineFile(repo, commit, path)
 	})
 	if err != nil {
 		return Baseline{}, err
 	}
 	return Baseline{Contract: c, Identity: commit}, nil
+}
+
+func readGitBaselineFile(repo, commit, file string) ([]byte, error) {
+	relative, err := filepath.Rel(repo, file)
+	if err != nil || !filepath.IsLocal(relative) || relative == "." {
+		return nil, fmt.Errorf("Contract source %q is outside the Git repository", file)
+	}
+
+	// Resolve each tree component before interpreting a symlink's parent traversal.
+	dir, pending := ".", filepath.ToSlash(relative)
+	links := 0
+	for pending != "" {
+		name, rest, more := strings.Cut(pending, "/")
+		pending = rest
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			if dir == "." {
+				return nil, fmt.Errorf("Contract source %q resolves outside the Git repository", relative)
+			}
+			dir = path.Dir(dir)
+			continue
+		}
+		current := path.Join(dir, name)
+		entry, err := gitCommand(repo, "ls-tree", "-z", "--full-tree", commit, "--", current)
+		if err != nil {
+			return nil, fmt.Errorf("find %q in Git commit %s: %w", current, commit, err)
+		}
+		if len(entry) == 0 {
+			return nil, &fs.PathError{Op: "read Git commit " + commit, Path: file, Err: fs.ErrNotExist}
+		}
+		header, listed, _ := strings.Cut(string(entry), "\t")
+		if listed != current+"\x00" {
+			break
+		}
+		mode, _, _ := strings.Cut(header, " ")
+		switch mode {
+		case "040000":
+			dir = current
+		case "100644", "100755", "120000":
+			link := mode == "120000"
+			if !link && more {
+				return nil, fmt.Errorf("Contract source %q in Git commit %s is not a directory", current, commit)
+			}
+			data, err := gitCommand(repo, "show", commit+":"+current)
+			if err != nil {
+				return nil, fmt.Errorf("read %q in Git commit %s: %w", current, commit, err)
+			}
+			if !link {
+				return data, nil
+			}
+			links++
+			// shortcut: bound link traversal to Git's 40-link limit, revisit if Contracts need longer chains.
+			if links > 40 {
+				return nil, fmt.Errorf("Contract source %q in Git commit %s has a symlink loop or exceeds 40 symlinks", relative, commit)
+			}
+			target := filepath.ToSlash(string(data))
+			if strings.HasPrefix(target, "/") || filepath.VolumeName(target) != "" {
+				return nil, fmt.Errorf("Contract source %q resolves outside the Git repository", relative)
+			}
+			if target == "" || strings.ContainsRune(target, '\x00') {
+				return nil, fmt.Errorf("Contract source %q in Git commit %s has an invalid symlink target", current, commit)
+			}
+			pending = target
+			if more {
+				pending += "/" + rest
+			}
+		default:
+			return nil, fmt.Errorf("Contract source %q in Git commit %s must be a regular file", current, commit)
+		}
+	}
+	return nil, fmt.Errorf("Contract source %q in Git commit %s must be a regular file", relative, commit)
 }
 
 func gitCommand(dir string, args ...string) ([]byte, error) {

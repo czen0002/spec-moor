@@ -152,9 +152,9 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			for method, operation := range item.Revision.Operations() {
 				revisionPath := revisionOperationPath(paths, after.Spec.Paths, diff.Endpoint{Method: method, Path: path})
 				pathChanges.revisionAnchors = append(pathChanges.revisionAnchors, contract.OperationAnchor(operation.OperationID, method, revisionPath))
-				if previous := item.Base.GetOperation(method); previous != nil {
-					pathChanges.baseAnchors = append(pathChanges.baseAnchors, contract.OperationAnchor(previous.OperationID, method, path))
-				}
+			}
+			for method, operation := range item.Base.Operations() {
+				pathChanges.baseAnchors = append(pathChanges.baseAnchors, contract.OperationAnchor(operation.OperationID, method, path))
 			}
 			slices.Sort(pathChanges.baseAnchors)
 			slices.Sort(pathChanges.revisionAnchors)

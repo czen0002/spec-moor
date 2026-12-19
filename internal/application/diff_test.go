@@ -302,3 +302,54 @@ rules:
 		}
 	}
 }
+
+func TestDiffAttributesSharedPathChangesToARemovedOperationsRule(t *testing.T) {
+	const revision = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+paths:
+  /status:
+    summary: After
+    post:
+      operationId: updateStatus
+      responses:
+        '204': {description: Empty}
+`
+	const previousGet = `    get:
+      operationId: readStatus
+      responses:
+        '204': {description: Empty}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: read-status
+    operationId: readStatus
+    response: {status: 204}
+  - id: update-status
+    operationId: updateStatus
+    response: {status: 204}
+`)
+	writeGenerationFile(t, root, "base.yaml", strings.Replace(revision, "After", "Before", 1)+previousGet)
+	service := loadPreparedRuleService(t, root)
+	report, err := service.Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphaned := report.Reconciliation.OrphanedRules
+	if len(orphaned) != 1 || orphaned[0].RuleID != "read-status" || len(report.ImpactedRules) != 2 {
+		t.Fatalf("expected both Rules to be affected and read-status to be orphaned, got %+v", report)
+	}
+	want := map[string][]string{
+		"read-status":   {"api-removed-without-deprecation", "path-summary-changed"},
+		"update-status": {"path-summary-changed"},
+	}
+	for _, impact := range report.ImpactedRules {
+		var codes []string
+		for _, i := range impact.ChangeIndexes {
+			codes = append(codes, report.Changes[i].Code)
+		}
+		slices.Sort(codes)
+		if !slices.Equal(codes, want[impact.RuleID]) {
+			t.Errorf("changes for %s = %v, want %v", impact.RuleID, codes, want[impact.RuleID])
+		}
+	}
+}

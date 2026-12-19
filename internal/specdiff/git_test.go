@@ -1,8 +1,10 @@
 package specdiff_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,6 +37,12 @@ func TestBaselinePrefersExistingFileWithoutGit(t *testing.T) {
 	}
 	if operation, found := baseline.Contract.OperationByID("readBaseline"); !found || operation.Path() != "/baseline" {
 		t.Fatalf("expected the file baseline Operation, got %v", operation)
+	}
+
+	writeBaselineFile(t, file, "invalid Contract")
+	_, err = specdiff.LoadBaseline(filepath.Join(dir, "candidate.yaml"), "-baseline.yaml", libopenapi.Loader{})
+	if err == nil || !strings.Contains(err.Error(), "read baseline Contract file") {
+		t.Fatalf("expected a file baseline diagnostic, got %v", err)
 	}
 }
 
@@ -87,7 +95,7 @@ components:
 	}
 }
 
-func TestGitBaselineResolvesRefThroughAnUnrelatedWorkingDirectoryFile(t *testing.T) {
+func TestGitBaselineResolvesRefThroughAnUnrelatedWorkingDirectoryEntry(t *testing.T) {
 	repo := initBaselineRepo(t)
 	candidate := filepath.Join(repo, "contract.yaml")
 	writeBaselineFile(t, candidate, baselineContract)
@@ -96,16 +104,25 @@ func TestGitBaselineResolvesRefThroughAnUnrelatedWorkingDirectoryFile(t *testing
 	testgit.Run(t, repo, "branch", "release/v1")
 	commit := testgit.Run(t, repo, "rev-parse", "HEAD")
 
-	dir := t.TempDir()
-	writeBaselineFile(t, filepath.Join(dir, "release"), "unrelated")
-	t.Chdir(dir)
+	for _, entry := range []string{"file", "symlink loop"} {
+		t.Run(entry, func(t *testing.T) {
+			dir := t.TempDir()
+			name := filepath.Join(dir, "release")
+			if entry == "file" {
+				writeBaselineFile(t, name, "unrelated")
+			} else if err := os.Symlink("release", name); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+			t.Chdir(dir)
 
-	baseline, err := specdiff.LoadBaseline(candidate, "release/v1", libopenapi.Loader{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if baseline.Identity != commit {
-		t.Fatalf("baseline identity = %q, want %q", baseline.Identity, commit)
+			baseline, err := specdiff.LoadBaseline(candidate, "release/v1", libopenapi.Loader{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if baseline.Identity != commit {
+				t.Fatalf("baseline identity = %q, want %q", baseline.Identity, commit)
+			}
+		})
 	}
 }
 
@@ -218,16 +235,70 @@ components:
 	}
 }
 
-func TestGitBaselineRejectsASymlinkEntry(t *testing.T) {
+func TestGitBaselineReadsTrackedFileAndDirectorySymlinks(t *testing.T) {
 	repo := initBaselineRepo(t)
-	root := filepath.Join(repo, "contract.yaml")
-	writeBaselineFile(t, root, baselineContract)
-	blob := testgit.Run(t, repo, "hash-object", "-w", "contract.yaml")
-	testgit.Run(t, repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",contract.yaml")
+	root := filepath.Join(repo, "contracts", "contract.yaml")
+	writeBaselineFile(t, root, `openapi: 3.1.0
+info: {title: Baseline, version: v1}
+paths: {}
+components:
+  schemas:
+    Status: {$ref: './status.json'}
+`)
+	writeBaselineFile(t, filepath.Join(repo, "schemas", "status.json"), `{"const":"committed"}`)
+	testgit.Run(t, repo, "add", ".")
+	stageBaselineSymlink(t, repo, "contracts/status.json", "./shared/status.json")
+	stageBaselineSymlink(t, repo, "contracts/shared", "../schemas")
 	testgit.Run(t, repo, "commit", "-qm", "baseline")
+	writeBaselineFile(t, filepath.Join(repo, "contracts", "status.json"), `{"const":"working"}`)
+	writeBaselineFile(t, filepath.Join(repo, "schemas", "status.json"), `{"const":"also working"}`)
 
-	_, err := specdiff.LoadBaseline(root, "", libopenapi.Loader{})
-	if err == nil || !strings.Contains(err.Error(), "must be a regular file") {
-		t.Fatalf("expected a regular file error for a committed symlink, got %v", err)
+	baseline, err := specdiff.LoadBaseline(root, "", libopenapi.Loader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := baseline.Contract.Sources().Bytes(filepath.Join(repo, "contracts", "status.json"))
+	if !ok || string(got) != `{"const":"committed"}` {
+		t.Fatalf("expected committed schema at the reference path, got %q", got)
+	}
+}
+
+func stageBaselineSymlink(t *testing.T, repo, name, target string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "link-target")
+	writeBaselineFile(t, file, target)
+	blob := testgit.Run(t, repo, "hash-object", "-w", file)
+	testgit.Run(t, repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+","+name)
+}
+
+func TestGitBaselineRejectsInvalidSymlinkTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, diagnostic string
+	}{
+		{"escape", "../contract.yaml", "outside the Git repository"},
+		{"absolute", "/contract.yaml", "outside the Git repository"},
+		{"loop", "contract.yaml", "symlink loop"},
+		{"dangling", "untracked.yaml", "file does not exist"},
+		{"invalid", "untracked.yaml\x00", "invalid symlink target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initBaselineRepo(t)
+			root := filepath.Join(repo, "contract.yaml")
+			writeBaselineFile(t, root, baselineContract)
+			writeBaselineFile(t, filepath.Join(repo, "untracked.yaml"), baselineContract)
+			stageBaselineSymlink(t, repo, "contract.yaml", tc.target)
+			testgit.Run(t, repo, "commit", "-qm", "baseline")
+
+			_, err := specdiff.LoadBaseline(root, "", libopenapi.Loader{})
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("expected a symlink diagnostic containing %q, got %v", tc.diagnostic, err)
+			}
+			if tc.name == "dangling" {
+				var loadErr *contract.LoadError
+				if !errors.As(err, &loadErr) || !slices.Equal(loadErr.MissingPaths, []string{root}) {
+					t.Fatalf("expected the missing Contract source path %q, got %#v", root, loadErr)
+				}
+			}
+		})
 	}
 }
