@@ -38,15 +38,3 @@ func parsePrefer(lines []string) generator.Preference {
 	}
 	return preferred
 }
-
-func preferenceApplied(preferred generator.Preference) string {
-	var applied []string
-	if preferred.Code != 0 {
-		applied = append(applied, "code="+strconv.Itoa(preferred.Code))
-	}
-	if preferred.Example != "" {
-		value := mime.FormatMediaType("preference", map[string]string{"example": preferred.Example})
-		applied = append(applied, strings.TrimPrefix(value, "preference; "))
-	}
-	return strings.Join(applied, ", ")
-}

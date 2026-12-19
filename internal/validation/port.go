@@ -15,7 +15,8 @@ type ResponseValidator interface {
 // ResponseMetadataValidator can also validate responses whose bytes depend on a request.
 type ResponseMetadataValidator interface {
 	ResponseValidator
-	ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header) ([]Violation, error)
+	// A deferred Content-Length is checked for presence during Reconciliation.
+	ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header, deferContentLength bool) ([]Violation, error)
 }
 
 // Validator checks both directions against the Operations of one Contract.

@@ -8,8 +8,7 @@ import (
 	"github.com/czen/specmoor/internal/generator"
 )
 
-// ResponseResult includes the selected Rule or fallback response, together with
-// preferences the runtime can acknowledge after the response passes policy.
+// ResponseResult includes the selected Rule or fallback response and any honored preferences.
 type ResponseResult struct {
 	RuleResult
 	FallbackSource    generator.Source

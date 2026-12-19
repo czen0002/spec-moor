@@ -3,7 +3,10 @@ package generator
 import (
 	"bytes"
 	"errors"
+	"mime"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
@@ -17,6 +20,20 @@ var ErrUnsupportedMedia = errors.New("unsupported response media type for synthe
 type Preference struct {
 	Code    int
 	Example string
+}
+
+func (p Preference) setAppliedHeader(headers http.Header) {
+	var applied []string
+	if p.Code != 0 {
+		applied = append(applied, "code="+strconv.Itoa(p.Code))
+	}
+	if p.Example != "" {
+		value := mime.FormatMediaType("preference", map[string]string{"example": p.Example})
+		applied = append(applied, strings.TrimPrefix(value, "preference; "))
+	}
+	if len(applied) != 0 {
+		headers.Set("Preference-Applied", strings.Join(applied, ", "))
+	}
 }
 
 type Source string
@@ -80,24 +97,28 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 	if preferred.Code == selection.Status && selection.Declaration.Key != "default" {
 		applied.Code = preferred.Code
 	}
+	var examples Examples
 	if target.MediaType != "" && !g.config.IgnoreExamples {
-		examples := g.content.Examples(target)
+		examples = g.content.Examples(target)
 		if body := examples.Named[preferred.Example]; preferred.Example != "" && body != nil {
 			body = bytes.Clone(body)
+			named := Preference{Code: applied.Code, Example: preferred.Example}
+			namedHeaders := headers.Clone()
+			named.setAppliedHeader(namedHeaders)
 			// Eligibility is independent of the enforcement mode for ordinary examples.
-			findings, err := g.validator.ValidateResponse(target.Operation, target.Status, headers, body)
+			findings, err := g.validator.ValidateResponse(target.Operation, target.Status, namedHeaders, body)
 			if err != nil || len(findings) == 0 {
 				result.Source, result.OutboundMode, result.Err = ExampleResponse, mode, err
 				if err != nil {
 					return result
 				}
-				applied.Example = preferred.Example
-				return result.serve(target, headers, body, applied)
+				return result.serve(target, namedHeaders, body, named)
 			}
 		}
-		if body := examples.defaultBody(); body != nil {
-			return g.example(result, target, headers, body, mode, applied)
-		}
+	}
+	applied.setAppliedHeader(headers)
+	if body := examples.defaultBody(); body != nil {
+		return g.example(result, target, headers, body, mode, applied)
 	}
 	return g.generate(result, target, headers, applied)
 }

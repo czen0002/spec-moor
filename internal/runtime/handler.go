@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/czen/specmoor/internal/generator"
 	"github.com/czen/specmoor/internal/validation"
 )
 
@@ -15,12 +14,11 @@ const maxRequestBody = 10 << 20
 type handler struct{ holder *Holder }
 
 type Response struct {
-	Status            int
-	Headers           http.Header
-	Body              []byte
-	Problem           *validation.Problem
-	Err               error
-	AppliedPreference generator.Preference
+	Status  int
+	Headers http.Header
+	Body    []byte
+	Problem *validation.Problem
+	Err     error
 }
 
 func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,15 +57,12 @@ func writeResponse(w http.ResponseWriter, response Response) {
 	for name, values := range response.Headers {
 		w.Header()[name] = values
 	}
-	w.Header().Del("Preference-Applied")
 	if response.Problem != nil {
+		w.Header().Del("Preference-Applied")
 		w.Header().Set("Content-Type", validation.ProblemMediaType)
 		w.WriteHeader(response.Problem.Status)
 		_ = json.NewEncoder(w).Encode(response.Problem)
 		return
-	}
-	if preference := preferenceApplied(response.AppliedPreference); preference != "" {
-		w.Header().Set("Preference-Applied", preference)
 	}
 	if w.Header().Get("Content-Type") == "" {
 		w.Header()["Content-Type"] = nil

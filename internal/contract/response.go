@@ -90,7 +90,12 @@ func validResponseStatus(status int) bool {
 
 // ResponseAllowsBody reports whether this Operation and wire status permit a body.
 func (o Operation) ResponseAllowsBody(status int) bool {
-	return o.Method() != "HEAD" && status/100 != 1 && status != 204 && status != 205 && status != 304
+	return o.Method() != "HEAD" && StatusAllowsResponseBody(status)
+}
+
+// StatusAllowsResponseBody reports whether the status permits a response body.
+func StatusAllowsResponseBody(status int) bool {
+	return status/100 != 1 && status != 204 && status != 205 && status != 304
 }
 
 func responseKey(key string) string {

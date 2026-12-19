@@ -99,15 +99,15 @@ func (v *requestValidator) operationResponses(op *contract.Operation) (operation
 }
 
 func (v *requestValidator) ValidateResponse(op *contract.Operation, status int, headers http.Header, body []byte) ([]validation.Violation, error) {
-	return v.validateResponse(op, status, headers, &body)
+	return v.validateResponse(op, status, headers, &body, false)
 }
 
-func (v *requestValidator) ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header) ([]validation.Violation, error) {
-	return v.validateResponse(op, status, headers, nil)
+func (v *requestValidator) ValidateResponseMetadata(op *contract.Operation, status int, headers http.Header, deferContentLength bool) ([]validation.Violation, error) {
+	return v.validateResponse(op, status, headers, nil, deferContentLength)
 }
 
 // A nil body pointer means the payload is unavailable during Reconciliation.
-func (v *requestValidator) validateResponse(op *contract.Operation, status int, headers http.Header, body *[]byte) ([]validation.Violation, error) {
+func (v *requestValidator) validateResponse(op *contract.Operation, status int, headers http.Header, body *[]byte, deferContentLength bool) ([]validation.Violation, error) {
 	responses, err := v.operationResponses(op)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,11 @@ func (v *requestValidator) validateResponse(op *contract.Operation, status int, 
 	}
 	var findings []validation.Violation
 	for _, header := range response.headers {
-		headerFindings, err := v.checkResponseHeader(header, canonical[header.key])
+		values := canonical[header.key]
+		if deferContentLength && header.key == "Content-Length" && len(values) != 0 {
+			continue
+		}
+		headerFindings, err := v.checkResponseHeader(header, values)
 		if err != nil {
 			return nil, err
 		}

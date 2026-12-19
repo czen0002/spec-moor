@@ -179,6 +179,57 @@ rules:
 	}
 }
 
+func TestStartValidatesFallbackPreferenceAcknowledgements(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefer, constraint, applied, body, problem string
+		status                                           int
+		required, ignoreExamples                         bool
+	}{
+		{name: "ordinary example rejects invalid acknowledgement", prefer: "code=200", constraint: "code=201",
+			status: 500, problem: "response-contract-violation"},
+		{name: "ordinary example accepts required acknowledgement", prefer: "code=200", constraint: "code=200",
+			status: 200, required: true, applied: "code=200", body: `"rule"`},
+		{name: "named example accepts required acknowledgement", prefer: "code=200, example=sample", constraint: "code=200, example=sample",
+			status: 200, required: true, applied: "code=200, example=sample", body: `"example"`},
+		{name: "ordinary example drops unhonored named acknowledgement", prefer: "code=200, example=sample", constraint: "code=200",
+			status: 200, required: true, applied: "code=200", body: `"rule"`},
+		{name: "generated body accepts required acknowledgement", prefer: "code=200", constraint: "code=200",
+			status: 200, required: true, ignoreExamples: true, applied: "code=200", body: `"generated"`},
+		{name: "bodyless fallback accepts required acknowledgement", prefer: "code=204", constraint: "code=204",
+			status: 204, required: true, applied: "code=204"},
+		{name: "bodyless fallback rejects invalid acknowledgement", prefer: "code=204", constraint: "code=200",
+			status: 500, problem: "response-generation-failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := "          headers:\n            Preference-Applied:\n              schema: {type: string, const: '" + tc.constraint + "'}\n"
+			if tc.required {
+				header += "              required: true\n"
+			}
+			settings, c := startSettings, fallbackContract
+			if tc.prefer == "code=204" {
+				c = strings.Replace(c, "        '204': {description: Empty}\n", "        '204':\n          description: Empty\n"+header, 1)
+			} else {
+				c = strings.Replace(c, "          description: Sample\n", "          description: Sample\n"+header, 1)
+			}
+			c = strings.Replace(c, "              examples:", "              example: rule\n              examples:", 1)
+			if tc.ignoreExamples {
+				settings += "generation: {ignoreExamples: true}\n"
+				c = strings.Replace(c, "enum: [generated, example, rule]", "enum: [generated]", 1)
+			}
+			root := writeRuleService(t, settings, c, "version: 1\nrules: []\n")
+			resp, body := exchange(t, startService(t, root, nil), http.MethodGet, "/sample", http.Header{"Prefer": {tc.prefer}}, nil)
+			if got := resp.Header.Get("Preference-Applied"); resp.StatusCode != tc.status || got != tc.applied {
+				t.Fatalf("response = %d %q with Preference-Applied %q, want %d and %q", resp.StatusCode, body, got, tc.status, tc.applied)
+			}
+			if tc.problem != "" {
+				checkProblem(t, resp, body, tc.status, tc.problem)
+			} else if body != tc.body {
+				t.Fatalf("body = %q, want %q", body, tc.body)
+			}
+		})
+	}
+}
+
 func TestStartSelectsFinalFallbackStatuses(t *testing.T) {
 	const c = `openapi: 3.1.0
 info: {title: Informational responses, version: '1'}
@@ -284,6 +335,66 @@ rules:
 	})
 }
 
+func TestStartPreservesHeadContentLength(t *testing.T) {
+	const contract = `openapi: 3.1.0
+info: {title: HEAD response metadata, version: '1'}
+paths:
+  /sample:
+    head:
+      operationId: sampleHead
+      responses:
+        '200':
+          description: Representation metadata
+          headers:
+            Content-Length:
+              required: true
+              schema: {type: integer, const: 45}
+        '202': {description: Accepted}
+        '204': {description: No Content}
+        '205': {description: Reset Content}
+        '304': {description: Not Modified}
+`
+	root := writeRuleService(t, startSettings, contract, `version: 1
+rules:
+  - id: sample
+    operationId: sampleHead
+    response: {status: 200, headers: {Content-Length: '45'}}
+  - id: accepted
+    operationId: sampleHead
+    match: {query: {status: {exact: '202'}}}
+    response: {status: 202, headers: {Content-Length: invalid}}
+  - id: no-content
+    operationId: sampleHead
+    match: {query: {status: {exact: '204'}}}
+    response: {status: 204, headers: {Content-Length: '45'}}
+  - id: reset-content
+    operationId: sampleHead
+    match: {query: {status: {exact: '205'}}}
+    response: {status: 205, headers: {Content-Length: '45'}}
+  - id: not-modified
+    operationId: sampleHead
+    match: {query: {status: {exact: '304'}}}
+    response: {status: 304, headers: {Content-Length: '45'}}
+`)
+	address := startService(t, root, nil)
+	for _, tc := range []struct {
+		query, length string
+		status        int
+	}{
+		{"", "45", 200},
+		{"?status=202", "", 202},
+		{"?status=204", "", 204},
+		{"?status=205", "", 205},
+		{"?status=304", "", 304},
+	} {
+		resp, body := exchange(t, address, http.MethodHead, "/sample"+tc.query, nil, nil)
+		if resp.StatusCode != tc.status || resp.Header.Get("Content-Length") != tc.length || body != "" {
+			t.Errorf("HEAD /sample%s = %d %q with Content-Length %q, want %d and %q",
+				tc.query, resp.StatusCode, body, resp.Header.Get("Content-Length"), tc.status, tc.length)
+		}
+	}
+}
+
 func TestStartUsesRenderedLengthForRuleResponse(t *testing.T) {
 	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
           headers:
@@ -304,6 +415,50 @@ rules:
 	if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` || len(resp.Trailer) != 0 {
 		t.Fatalf("response = %d %q with Content-Length %d and trailers %v", resp.StatusCode, body, resp.ContentLength, resp.Trailer)
 	}
+}
+
+func TestStartDefersTemplateContentLengthUntilRendering(t *testing.T) {
+	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
+          headers:
+            Content-Length:
+              required: true
+              schema: {type: integer, const: 6}
+`, 1)
+	const rule = `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    response:
+      status: 200
+      headers: {Content-Type: application/json, Content-Length: '2'}
+      template: '{{toJson (.Request.Query "name")}}'
+`
+	t.Run("configured length", func(t *testing.T) {
+		root := writeRuleService(t, startSettings, c, rule)
+		address := startService(t, root, nil)
+		resp, body := exchange(t, address, http.MethodGet, "/sample?name=rule", nil, nil)
+		if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` {
+			t.Fatalf("response = %d %q with Content-Length %d", resp.StatusCode, body, resp.ContentLength)
+		}
+		resp, body = exchange(t, address, http.MethodGet, "/sample?name=too-long", nil, nil)
+		checkProblem(t, resp, body, 500, "response-contract-violation")
+	})
+	t.Run("missing required length", func(t *testing.T) {
+		withoutLength := strings.Replace(rule, ", Content-Length: '2'", "", 1)
+		root := writeRuleService(t, startSettings, c, withoutLength)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+			if event.Type == "listener-ready" {
+				cancel()
+			}
+		})
+		var conflict *application.ReconciliationConflictError
+		if !errors.As(err, &conflict) || conflict.Result.ConflictCount != 1 ||
+			conflict.Result.Violations[0].ParameterName != "Content-Length" {
+			t.Fatalf("Start error = %v, want missing Content-Length conflict", err)
+		}
+	})
 }
 
 func TestStartKeepsInboundAndOutboundPolicyIndependent(t *testing.T) {

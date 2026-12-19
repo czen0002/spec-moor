@@ -10,6 +10,7 @@ import (
 	"text/template"
 
 	"github.com/czen/specmoor/internal/config"
+	"github.com/czen/specmoor/internal/contract"
 )
 
 // ResponseSource identifies the configured source of a matched Rule response.
@@ -40,7 +41,7 @@ type compiledResponse struct {
 func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compiledResponse, error) {
 	response := compiledResponse{status: source.Status, headers: make(http.Header, len(source.Headers))}
 	for name, value := range source.Headers {
-		// The runtime owns preference acknowledgements and net/http frames the body.
+		// The generator owns preference acknowledgements and net/http frames the body.
 		switch name {
 		case "Preference-Applied", "Transfer-Encoding", "Trailer":
 			continue
@@ -82,7 +83,11 @@ func (r *Rule) ResponseHeaders(mediaType string) http.Header {
 	headers := r.response.headers.Clone()
 	allowsBody := r.allowsBody()
 	if !allowsBody {
-		headers.Del("Content-Length")
+		// HEAD can carry the length of the corresponding GET representation.
+		_, err := strconv.ParseUint(headers.Get("Content-Length"), 10, 63)
+		if err != nil || !contract.StatusAllowsResponseBody(r.Status()) {
+			headers.Del("Content-Length")
+		}
 	}
 	if mediaType == "" || !r.HasBody() || !allowsBody {
 		headers.Del("Content-Type")

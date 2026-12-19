@@ -61,7 +61,7 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 		if report != nil {
 			reportResponseWarnings(result, report)
 		}
-		return runtime.Response{Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err, AppliedPreference: result.AppliedPreference}
+		return runtime.Response{Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err}
 	}, service.Close)
 	result, err := service.Reconcile(nil, options.Mode)
 	if err != nil || !result.Passed() {
