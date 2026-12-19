@@ -14,11 +14,12 @@ type Server struct{ http.Server }
 
 func NewServer(holder *Holder) *Server {
 	return &Server{http.Server{
-		Handler:           handler{holder},
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		Handler:                      handler{holder},
+		DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout:            5 * time.Second,
+		ReadTimeout:                  30 * time.Second,
+		WriteTimeout:                 30 * time.Second,
+		IdleTimeout:                  60 * time.Second,
 	}}
 }
 

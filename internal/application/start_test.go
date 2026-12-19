@@ -101,6 +101,33 @@ rules:
 	}
 }
 
+func TestStartRoutesOptionsThroughContract(t *testing.T) {
+	root := writeRuleService(t, startSettings, fallbackContract, "version: 1\nrules: []\n")
+	address := startService(t, root, nil)
+	resp, body := exchange(t, address, http.MethodOptions, "/sample", nil, nil)
+	checkProblem(t, resp, body, http.StatusMethodNotAllowed, "method-not-allowed")
+	if got := resp.Header.Get("Allow"); got != http.MethodGet {
+		t.Errorf("OPTIONS /sample Allow = %q, want GET", got)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, "http://"+address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.URL.Path = "*"
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkProblem(t, resp, string(raw), http.StatusNotFound, "operation-not-found")
+}
+
 func TestStartRoutesBeforeReadingAndReusesBufferedBody(t *testing.T) {
 	for _, mode := range []string{"strict", "warning", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
