@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/config"
@@ -33,9 +34,10 @@ func ListLogs(ctx context.Context, options ListLogsOptions) ([]persistence.Entry
 	filter := persistence.ListOptions{
 		Operation: options.Operation, Limit: options.Limit, ViolationsOnly: options.ViolationsOnly,
 	}
-	if c != nil && filter.Operation != "" {
-		if operation, ok := c.ResolveOperation(filter.Operation); ok {
-			filter.Operation = operation.Anchor()
+	if method, path, ok := strings.Cut(filter.Operation, " "); ok && c != nil {
+		if operation, ok := c.OperationByMethodPath(method, path); ok {
+			filter.Operation = contract.OperationAnchor("", method, path)
+			filter.OperationAlias = operation.ID()
 		}
 	}
 	entries, err := persistence.List(ctx, historyPath(cfg.Directory), filter)

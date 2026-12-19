@@ -15,6 +15,7 @@ var ErrInvalidLimit = errors.New("history limit must be positive")
 
 type ListOptions struct {
 	Operation      string
+	OperationAlias string
 	Limit          int
 	ViolationsOnly bool
 }
@@ -59,9 +60,10 @@ SELECT id, timestamp, method, path, query, operation_anchor, matched_rule_id, re
         'specFile', spec_file, 'specLine', spec_line, 'specColumn', spec_column) ORDER BY v.id)
      FROM violations v WHERE v.request_id = requests.id)
 FROM requests
-WHERE (? = '' OR operation_anchor = ?)
+WHERE (? = '' OR operation_anchor IN (?, NULLIF(?, '')))
     AND (NOT ? OR EXISTS (SELECT 1 FROM violations v WHERE v.request_id = requests.id))
-ORDER BY id DESC LIMIT ?`, credentials), options.Operation, options.Operation, options.ViolationsOnly, options.Limit)
+ORDER BY id DESC LIMIT ?`, credentials),
+		options.Operation, options.Operation, options.OperationAlias, options.ViolationsOnly, options.Limit)
 	if err != nil {
 		return nil, err
 	}

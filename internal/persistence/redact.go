@@ -32,8 +32,7 @@ func (entry *Entry) ClassifyCredentials(c *contract.Contract) {
 		}
 	}
 	for field := range strings.SplitSeq(entry.Query, "&") {
-		key, _, _ := strings.Cut(field, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil && c.IsCredentialField("query", decoded) &&
+		if _, decoded, err := queryFieldKey(field); err == nil && c.IsCredentialField("query", decoded) &&
 			!slices.Contains(fields.Query, decoded) {
 			fields.Query = append(fields.Query, decoded)
 		}
@@ -53,13 +52,18 @@ func (entry *Entry) MaskCredentials(c *contract.Contract) {
 	}
 	query := strings.Split(entry.Query, "&")
 	for i, field := range query {
-		key, _, _ := strings.Cut(field, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil &&
+		if key, decoded, err := queryFieldKey(field); err == nil &&
 			(c.IsCredentialField("query", decoded) || slices.Contains(fields.Query, decoded)) {
 			query[i] = key + "=" + redacted
 		}
 	}
 	entry.Query = strings.Join(query, "&")
+}
+
+func queryFieldKey(field string) (string, string, error) {
+	key, _, _ := strings.Cut(field, "=")
+	decoded, err := url.QueryUnescape(key)
+	return key, decoded, err
 }
 
 func (entry *Entry) maskHeaders(headers http.Header, c *contract.Contract) {
@@ -90,7 +94,9 @@ const (
 	truncation = "...[truncated]"
 )
 
-// CaptureBody stores a UTF-8 prefix within the per-direction cap.
+// CaptureBody stores a bounded UTF-8 prefix for recognized text media types.
+// Missing, malformed, or oversized types are sniffed. Unknown declared types,
+// binary types, and bodies with invalid UTF-8 or NUL use a placeholder.
 func CaptureBody(body []byte, contentType string) *string {
 	if len(body) == 0 {
 		return nil
@@ -118,8 +124,9 @@ func CaptureBody(body []byte, contentType string) *string {
 
 func textBody(mediaType string) bool {
 	switch mediaType {
-	case "application/json", "application/xml", "application/yaml", "application/x-yaml",
-		"application/javascript", "application/x-www-form-urlencoded":
+	case "application/json", "application/json-seq", "application/ndjson", "application/x-ndjson",
+		"application/xml", "application/yaml", "application/x-yaml", "application/toml",
+		"application/javascript", "application/graphql", "application/sql", "application/x-www-form-urlencoded":
 		return true
 	}
 	return strings.HasPrefix(mediaType, "text/") || strings.HasSuffix(mediaType, "+json") ||

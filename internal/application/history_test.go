@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -292,11 +293,24 @@ rules:
 		}
 	}
 
-	headers.Set("Content-Type", "text/plain; charset=utf-8")
-	exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader("text é"))
-	entry = waitForHistory(t, root, 2)[0]
-	if entry.RequestBody == nil || *entry.RequestBody != "text é" {
-		t.Fatalf("UTF-8 text was not preserved: %+v", entry)
+	for i, tc := range []struct {
+		mediaType, body string
+	}{
+		{"text/plain; charset=utf-8", "text é"},
+		{"application/x-ndjson", "{\"name\":\"Ada\"}\n{\"name\":\"Lin\"}\n"},
+		{"application/graphql; charset=utf-8", "query { member { name } }"},
+		{"application/sql", "SELECT 'é';"},
+		{"application/json-seq", "\x1e{\"name\":\"Ada\"}\n"},
+		{"application/toml", "name = \"Ada\"\n"},
+	} {
+		headers.Set("Content-Type", tc.mediaType)
+		exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader(tc.body))
+		captured := waitForHistory(t, root, i+2)[0].RequestBody
+		if captured == nil {
+			t.Errorf("%s body was omitted", tc.mediaType)
+		} else if *captured != tc.body {
+			t.Errorf("%s body = %q, want %q", tc.mediaType, *captured, tc.body)
+		}
 	}
 }
 
@@ -390,6 +404,61 @@ func TestListLogsSupportsLimitAndOperationViolationFilters(t *testing.T) {
 	opts.Operation = "missing"
 	if entries, err := application.ListLogs(t.Context(), opts); err != nil || len(entries) != 0 {
 		t.Fatalf("history for absent Operation = %+v, %v", entries, err)
+	}
+}
+
+func TestListLogsFindsHistoricalMethodPathAfterOperationIDIsAdded(t *testing.T) {
+	const fallback = "POST /members"
+	prior := strings.Replace(ruleContract, "      operationId: createMember\n", "", 1)
+	root := writeRuleService(t, startSettings, prior, `version: 1
+rules:
+  - id: no-content
+    method: POST
+    path: /members
+    response: {status: 204}
+`)
+	headers := http.Header{"Content-Type": {"application/json"}}
+	send := func(t *testing.T, address string) {
+		t.Helper()
+		resp, _ := exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader(`{"name":"Ada"}`))
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("HTTP status = %d, want 204", resp.StatusCode)
+		}
+	}
+	t.Run("prior Contract", func(t *testing.T) {
+		send(t, startService(t, root, nil))
+		waitForHistory(t, root, 1)
+	})
+
+	if err := os.WriteFile(filepath.Join(root, "contract.yaml"), []byte(ruleContract), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	address := startService(t, root, nil)
+	send(t, address)
+	waitForHistory(t, root, 2)
+	exchange(t, address, http.MethodGet, "/missing", nil, nil)
+	waitForHistory(t, root, 3)
+
+	for _, tc := range []struct {
+		filter string
+		want   []string
+	}{
+		{fallback, []string{"createMember", fallback}},
+		{"post /members", []string{"createMember", fallback}},
+		{"createMember", []string{"createMember"}},
+		{"missing", nil},
+	} {
+		entries, err := application.ListLogs(t.Context(), application.ListLogsOptions{StartDir: root, Operation: tc.filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var anchors []string
+		for _, entry := range entries {
+			anchors = append(anchors, entry.OperationAnchor)
+		}
+		if !slices.Equal(anchors, tc.want) {
+			t.Errorf("anchors for %q = %q, want %q", tc.filter, anchors, tc.want)
+		}
 	}
 }
 
