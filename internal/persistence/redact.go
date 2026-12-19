@@ -95,18 +95,24 @@ const (
 )
 
 // CaptureBody stores a bounded UTF-8 prefix for textual bodies.
-// Ambiguous application types use Go's first-512-byte MIME sniffing. An
-// unrecognized binary format made entirely of text bytes may pass that check.
+// Unknown declared types require a textual charset on an application type.
+// shortcut: undeclared media relies on Go's 512-byte sniff, extend detection if a format needs its own signature.
 func CaptureBody(body []byte, contentType string) *string {
 	if len(body) == 0 {
 		return nil
 	}
-	mediaType, _, _ := mime.ParseMediaType(contentType)
+	mediaType, params, _ := mime.ParseMediaType(contentType)
 	detected, _, _ := mime.ParseMediaType(http.DetectContentType(body))
-	if mediaType == "" || len(mediaType) > 255 {
+	if contentType == "" {
 		mediaType = detected
 	}
-	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || !textBody(mediaType, detected) {
+	// Go also uses octet-stream as a fallback for text with control bytes, such as JSON text sequences.
+	binarySignature := detected != "application/octet-stream" && detected != "application/xml" && !strings.HasPrefix(detected, "text/")
+	if binarySignature || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 ||
+		len(mediaType) > 255 || !textBody(mediaType, params["charset"]) {
+		if mediaType == "" || len(mediaType) > 255 {
+			mediaType = detected
+		}
 		placeholder := fmt.Sprintf("<binary body: %d bytes, %s>", len(body), mediaType)
 		return &placeholder
 	}
@@ -122,21 +128,23 @@ func CaptureBody(body []byte, contentType string) *string {
 	return &text
 }
 
-func textBody(mediaType, detected string) bool {
+func textBody(mediaType, charset string) bool {
 	switch mediaType {
 	case "application/octet-stream", "application/msgpack", "application/x-msgpack", "application/cbor",
-		"application/protobuf", "application/x-protobuf", "application/pdf", "application/zip", "application/wasm":
+		"application/cbor-seq", "application/protobuf", "application/x-protobuf", "application/pdf", "application/zip", "application/wasm":
 		return false
-	case "application/json-seq": // JSON text sequences allow a record separator byte.
+	case "application/json", "application/json-seq", "application/ndjson", "application/x-ndjson",
+		"application/ecmascript", "application/javascript", "application/x-javascript", "application/graphql",
+		"application/sql", "application/toml", "application/yaml", "application/x-yaml", "application/xml",
+		"application/x-www-form-urlencoded", "message/rfc822":
 		return true
 	}
-	if strings.HasSuffix(mediaType, "+cbor") || strings.HasSuffix(mediaType, "+msgpack") || strings.HasSuffix(mediaType, "+zip") {
+	switch mediaType[strings.LastIndexByte(mediaType, '+')+1:] {
+	case "cbor", "cbor-seq", "msgpack", "zip":
 		return false
-	}
-	if strings.HasPrefix(mediaType, "text/") || strings.HasSuffix(mediaType, "+json") ||
-		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+yaml") {
+	case "json", "json-seq", "xml", "yaml":
 		return true
 	}
-	return strings.HasPrefix(mediaType, "application/") &&
-		(strings.HasPrefix(detected, "text/") || detected == "application/xml")
+	return strings.HasPrefix(mediaType, "text/") || strings.HasPrefix(mediaType, "application/") &&
+		(strings.EqualFold(charset, "utf-8") || strings.EqualFold(charset, "us-ascii"))
 }

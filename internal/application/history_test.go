@@ -294,24 +294,33 @@ rules:
 	}
 
 	for i, tc := range []struct {
-		mediaType, body string
+		mediaType, body, placeholder string
 	}{
-		{"text/plain; charset=utf-8", "text é"},
-		{"application/x-ndjson", "{\"name\":\"Ada\"}\n{\"name\":\"Lin\"}\n"},
-		{"application/graphql; charset=utf-8", "query { member { name } }"},
-		{"application/sql", "SELECT 'é';"},
-		{"application/json-seq", "\x1e{\"name\":\"Ada\"}\n"},
-		{"application/toml", "name = \"Ada\"\n"},
-		{"application/ecmascript", "export const name = \"Ada\";"},
-		{"application/vnd.service.source", "name = Ada"},
+		{"application/cbor-seq", ")", "<binary body: 1 bytes, application/cbor-seq>"},
+		{"application/vnd.service+cbor-seq; charset=utf-8", ")", "<binary body: 1 bytes, application/vnd.service+cbor-seq>"},
+		{"application/vnd.service.binary", "*", "<binary body: 1 bytes, application/vnd.service.binary>"},
+		{"text/plain", "%PDF-1.0\n%%EOF\n", "<binary body: 15 bytes, text/plain>"},
+		{"text/plain; charset=utf-8", "text é", ""},
+		{"application/x-ndjson", "{\"name\":\"Ada\"}\n{\"name\":\"Lin\"}\n", ""},
+		{"application/graphql; charset=utf-8", "query { member { name } }", ""},
+		{"application/sql", "SELECT 'é';", ""},
+		{"application/json-seq", "\x1e{\"name\":\"Ada\"}\n", ""},
+		{"application/toml", "name = \"Ada\"\n", ""},
+		{"application/ecmascript", "export const name = \"Ada\";", ""},
+		{"application/vnd.service.source; charset=utf-8", "name = Ada", ""},
+		{"message/rfc822", "From: ada@example.test\r\nSubject: Hello\r\n\r\nHello\r\n", ""},
 	} {
 		headers.Set("Content-Type", tc.mediaType)
 		exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader(tc.body))
 		captured := waitForHistory(t, root, i+2)[0].RequestBody
+		want := tc.body
+		if tc.placeholder != "" {
+			want = tc.placeholder
+		}
 		if captured == nil {
 			t.Errorf("%s body was omitted", tc.mediaType)
-		} else if *captured != tc.body {
-			t.Errorf("%s body = %q, want %q", tc.mediaType, *captured, tc.body)
+		} else if *captured != want {
+			t.Errorf("%s body = %q, want %q", tc.mediaType, *captured, want)
 		}
 	}
 }
