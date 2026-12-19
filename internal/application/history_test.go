@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ rules:
 		t.Fatalf("expected an inbound violation, got %+v", mixed.Violations)
 	}
 	finding := mixed.Violations[0]
-	if finding.Direction != "inbound" || finding.Pointer != "/name" || finding.Reason == "" ||
+	if finding.Direction != "inbound" || (finding.Pointer == nil || *finding.Pointer != "/name") || finding.Reason == "" ||
 		finding.SpecFile != "contract.yaml" || finding.SpecLine < 1 || finding.SpecColumn < 1 {
 		t.Fatalf("violation = %+v", finding)
 	}
@@ -76,6 +77,39 @@ rules:
 		t.Fatalf("mixed-mode failure entry = %+v", failed)
 	}
 
+}
+
+func TestHistoryDistinguishesWholeBodyPointerFromAbsentPointer(t *testing.T) {
+	c := strings.Replace(ruleContract, "operationId: createMember", `operationId: createMember
+      parameters:
+        - {name: trace, in: query, required: true, schema: {type: string}}`, 1)
+	root := writeRuleService(t, startSettings, c, historyRules)
+	headers := http.Header{"Content-Type": {"application/json"}}
+	resp, _ := exchange(t, startService(t, root, nil), http.MethodPost, "/members", headers, strings.NewReader("false"))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("HTTP status = %d, want 400", resp.StatusCode)
+	}
+	entry := waitForHistory(t, root, 1)[0]
+	if len(entry.Violations) != 2 {
+		t.Fatalf("history should retain body and parameter violations: %+v", entry.Violations)
+	}
+	for _, finding := range entry.Violations {
+		encoded, err := json.Marshal(finding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if finding.ParameterName == "trace" {
+			if _, present := fields["pointer"]; present {
+				t.Fatalf("parameter violation has a body pointer: %s", encoded)
+			}
+		} else if string(fields["pointer"]) != `""` {
+			t.Fatalf("whole-body violation needs the empty JSON Pointer: %s", encoded)
+		}
+	}
 }
 
 func TestHistoryDefaultsMaskCredentialsAndOmitEchoedBodies(t *testing.T) {
@@ -231,6 +265,67 @@ rules:
 	if entry.RequestBody == nil || *entry.RequestBody != "<binary body: 3 bytes, text/plain>" ||
 		entry.ResponseBody == nil || *entry.ResponseBody != "<binary body: 3 bytes, application/octet-stream>" {
 		t.Fatalf("body placeholders = %v and %v", entry.RequestBody, entry.ResponseBody)
+	}
+}
+
+func TestHistoryRepresentsPrintableBinaryMediaAndKeepsText(t *testing.T) {
+	settings := startSettings + "validation: {mode: disabled}\nhistory: {captureBodies: true}\n"
+	root := writeRuleService(t, settings, ruleContract, `version: 1
+rules:
+  - id: binary
+    operationId: createMember
+    response:
+      status: 200
+      headers: {Content-Type: application/msgpack}
+      template: '*'
+`)
+	address := startService(t, root, nil)
+	headers := http.Header{"Content-Type": {"application/msgpack"}}
+	resp, body := exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader("*"))
+	if resp.StatusCode != http.StatusOK || body != "*" {
+		t.Fatalf("HTTP response = %d %q, want MessagePack integer payload", resp.StatusCode, body)
+	}
+	entry := waitForHistory(t, root, 1)[0]
+	for _, captured := range []*string{entry.RequestBody, entry.ResponseBody} {
+		if captured == nil || *captured != "<binary body: 1 bytes, application/msgpack>" {
+			t.Fatalf("binary body must use its length and type placeholder: %+v", entry)
+		}
+	}
+
+	headers.Set("Content-Type", "text/plain; charset=utf-8")
+	exchange(t, address, http.MethodPost, "/members", headers, strings.NewReader("text é"))
+	entry = waitForHistory(t, root, 2)[0]
+	if entry.RequestBody == nil || *entry.RequestBody != "text é" {
+		t.Fatalf("UTF-8 text was not preserved: %+v", entry)
+	}
+}
+
+func TestHistoryMasksCredentialsDeclaredByEarlierAndCurrentContracts(t *testing.T) {
+	root := writeRuleService(t, startSettings+"history: {redactSensitive: false}\n", historyContract, historyRules)
+	headers := http.Header{
+		"Content-Type": {"application/json"}, "X-Contract-Key": {"former-header"},
+		"X-New-Key": {"current-header"}, "X-Track": {"safe"},
+	}
+	exchange(t, startService(t, root, nil), http.MethodPost,
+		"/members?query%2Fkey=former-query&query%2fkey=second&new%2Fkey=current-query&track=safe", headers,
+		strings.NewReader(`{"name":"Ada"}`))
+	raw := waitForHistory(t, root, 1)[0]
+	if raw.RequestHeaders.Get("X-Contract-Key") != "former-header" || raw.ResponseHeaders.Get("X-Contract-Key") != "private-reply" {
+		t.Fatal("redaction opt-out must preserve historical credential values")
+	}
+	revision := strings.NewReplacer("X-Contract-Key", "X-New-Key", "query/key", "new/key").Replace(historyContract)
+	if err := os.WriteFile(filepath.Join(root, "contract.yaml"), []byte(revision), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".specmoor", "service.yaml"), []byte(startSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	masked := waitForHistory(t, root, 1)[0]
+	if masked.Query != "query%2Fkey=[REDACTED]&query%2fkey=[REDACTED]&new%2Fkey=[REDACTED]&track=safe" ||
+		masked.RequestHeaders.Get("X-Contract-Key") != "[REDACTED]" ||
+		masked.ResponseHeaders.Get("X-Contract-Key") != "[REDACTED]" ||
+		masked.RequestHeaders.Get("X-New-Key") != "[REDACTED]" || masked.RequestHeaders.Get("X-Track") != "safe" {
+		t.Fatalf("history must mask earlier and current credential fields: %+v", masked)
 	}
 }
 

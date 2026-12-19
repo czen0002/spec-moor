@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,32 +15,63 @@ import (
 
 const redacted = "[REDACTED]"
 
-// MaskCredentials also suppresses fields that cannot be classified without a Contract.
+type credentialFields struct {
+	Headers []string `json:"headers,omitempty"`
+	Query   []string `json:"query,omitempty"`
+}
+
+// ClassifyCredentials keeps the names recognized by the Snapshot that served the request.
+func (entry *Entry) ClassifyCredentials(c *contract.Contract) {
+	fields := &credentialFields{}
+	for _, headers := range []http.Header{entry.RequestHeaders, entry.ResponseHeaders} {
+		for name := range headers {
+			if canonical := http.CanonicalHeaderKey(name); c.IsCredentialField("header", name) &&
+				!slices.Contains(fields.Headers, canonical) {
+				fields.Headers = append(fields.Headers, canonical)
+			}
+		}
+	}
+	for field := range strings.SplitSeq(entry.Query, "&") {
+		key, _, _ := strings.Cut(field, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && c.IsCredentialField("query", decoded) &&
+			!slices.Contains(fields.Query, decoded) {
+			fields.Query = append(fields.Query, decoded)
+		}
+	}
+	entry.credentials = fields
+}
+
+// MaskCredentials uses the original and current classifications, suppressing unclassified
+// metadata if either is unavailable.
 func (entry *Entry) MaskCredentials(c *contract.Contract) {
-	maskHeaders(entry.RequestHeaders, c)
-	maskHeaders(entry.ResponseHeaders, c)
-	if c == nil {
+	fields := entry.credentials
+	entry.maskHeaders(entry.RequestHeaders, c)
+	entry.maskHeaders(entry.ResponseHeaders, c)
+	if c == nil || fields == nil {
 		entry.Query = ""
 		return
 	}
-	fields := strings.Split(entry.Query, "&")
-	for i, field := range fields {
+	query := strings.Split(entry.Query, "&")
+	for i, field := range query {
 		key, _, _ := strings.Cut(field, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil && c.IsCredentialField("query", decoded) {
-			fields[i] = key + "=" + redacted
+		if decoded, err := url.QueryUnescape(key); err == nil &&
+			(c.IsCredentialField("query", decoded) || slices.Contains(fields.Query, decoded)) {
+			query[i] = key + "=" + redacted
 		}
 	}
-	entry.Query = strings.Join(fields, "&")
+	entry.Query = strings.Join(query, "&")
 }
 
-func maskHeaders(headers http.Header, c *contract.Contract) {
+func (entry *Entry) maskHeaders(headers http.Header, c *contract.Contract) {
 	for name, values := range headers {
+		mask := staticCredentialHeader(name) || c != nil && (c.IsCredentialField("header", name) ||
+			entry.credentials != nil && slices.Contains(entry.credentials.Headers, http.CanonicalHeaderKey(name)))
 		switch {
-		case staticCredentialHeader(name), c != nil && c.IsCredentialField("header", name):
+		case mask:
 			for i := range values {
 				values[i] = redacted
 			}
-		case c == nil:
+		case c == nil || entry.credentials == nil:
 			delete(headers, name)
 		}
 	}
@@ -68,7 +100,7 @@ func CaptureBody(body []byte, contentType string) *string {
 	if mediaType == "" || len(mediaType) > 255 {
 		mediaType = detected
 	}
-	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || !textBody(mediaType, detected) {
+	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || !textBody(mediaType) {
 		placeholder := fmt.Sprintf("<binary body: %d bytes, %s>", len(body), mediaType)
 		return &placeholder
 	}
@@ -84,14 +116,12 @@ func CaptureBody(body []byte, contentType string) *string {
 	return &text
 }
 
-func textBody(mediaType, detected string) bool {
+func textBody(mediaType string) bool {
 	switch mediaType {
-	case "application/json", "application/xml", "application/yaml", "application/x-www-form-urlencoded":
+	case "application/json", "application/xml", "application/yaml", "application/x-yaml",
+		"application/javascript", "application/x-www-form-urlencoded":
 		return true
-	case "application/octet-stream":
-		return false
 	}
 	return strings.HasPrefix(mediaType, "text/") || strings.HasSuffix(mediaType, "+json") ||
-		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+yaml") ||
-		(strings.HasPrefix(mediaType, "application/") && strings.HasPrefix(detected, "text/"))
+		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+yaml")
 }

@@ -36,6 +36,10 @@ type Response struct {
 
 func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	if h.history != nil {
+		h.history.users.RLock()
+		defer h.history.users.RUnlock()
+	}
 	snapshot, release, ok := h.holder.Acquire()
 	if !ok {
 		writeResponse(w, prepareResponse(Response{Problem: validation.ServiceUnavailableProblem()}, nil))

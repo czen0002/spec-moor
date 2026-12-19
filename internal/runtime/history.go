@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/czen/specmoor/internal/config"
@@ -11,12 +12,20 @@ import (
 )
 
 type History struct {
+	users         sync.RWMutex
 	Store         *persistence.Store
 	Policy        config.History
 	ReportFailure func()
 }
 
-func (h History) entry(c *contract.Contract, request *http.Request, body []byte, match contract.RequestMatch, response Response, started time.Time) persistence.Entry {
+// Close waits for handlers started before the Holder closed.
+func (h *History) Close() error {
+	h.users.Lock()
+	defer h.users.Unlock()
+	return h.Store.Close()
+}
+
+func (h *History) entry(c *contract.Contract, request *http.Request, body []byte, match contract.RequestMatch, response Response, started time.Time) persistence.Entry {
 	entry := persistence.Entry{
 		Timestamp: started, Method: request.Method, Path: request.URL.EscapedPath(), Query: request.URL.RawQuery,
 		MatchedRuleID: response.RuleID, ResponseSource: response.Source, StatusCode: response.Status,
@@ -35,6 +44,7 @@ func (h History) entry(c *contract.Contract, request *http.Request, body []byte,
 			entry.ResponseBody = persistence.CaptureBody(response.Body, response.Headers.Get("Content-Type"))
 		}
 	}
+	entry.ClassifyCredentials(c)
 	if h.Policy.RedactSensitive {
 		entry.MaskCredentials(c)
 	}
@@ -52,11 +62,8 @@ func (h History) entry(c *contract.Contract, request *http.Request, body []byte,
 	}
 	for _, v := range response.Violations {
 		finding := persistence.Violation{
-			Direction: v.Direction, Reason: v.Reason, ParameterName: v.ParameterName, ParameterLocation: v.ParameterLocation,
+			Direction: v.Direction, Reason: v.Reason, Pointer: v.Pointer, ParameterName: v.ParameterName, ParameterLocation: v.ParameterLocation,
 			SpecFile: v.SpecFile, SpecLine: v.SpecLine, SpecColumn: v.SpecColumn,
-		}
-		if v.Pointer != nil {
-			finding.Pointer = *v.Pointer
 		}
 		entry.Violations = append(entry.Violations, finding)
 		mode := response.OutboundMode

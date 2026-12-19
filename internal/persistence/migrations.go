@@ -44,6 +44,13 @@ CREATE INDEX idx_requests_validation_status ON requests(validation_status);
 PRAGMA user_version = 1;
 `
 
+const credentialSchema = `
+CREATE TABLE IF NOT EXISTS request_credentials (
+    request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+    fields_json TEXT NOT NULL
+);
+`
+
 func initialize(ctx context.Context, db *sql.DB, maxEntries int) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -62,6 +69,9 @@ func initialize(ctx context.Context, db *sql.DB, maxEntries int) error {
 	case 1:
 	default:
 		return fmt.Errorf("unsupported history schema version %d", version)
+	}
+	if _, err := tx.ExecContext(ctx, credentialSchema); err != nil {
+		return err
 	}
 	if err := prune(ctx, tx, maxEntries); err != nil {
 		return err

@@ -24,11 +24,19 @@ type Store struct {
 	maxEntries int
 }
 
-func OpenWriter(ctx context.Context, path string, maxEntries int) (*Store, error) {
+func OpenWriter(ctx context.Context, path string, maxEntries int, contractPaths ...string) (*Store, error) {
 	if maxEntries < 1 {
 		return nil, errors.New("history.maxEntries must be at least 1")
 	}
-	if err := prepareFiles(path); err != nil {
+	sources := make([]os.FileInfo, 0, len(contractPaths))
+	for _, source := range contractPaths {
+		info, err := os.Stat(source)
+		if err != nil {
+			return nil, fmt.Errorf("verify Contract source: %w", err)
+		}
+		sources = append(sources, info)
+	}
+	if err := prepareFiles(path, sources); err != nil {
 		return nil, err
 	}
 	db, err := open(path, url.Values{
@@ -48,7 +56,7 @@ func OpenWriter(ctx context.Context, path string, maxEntries int) (*Store, error
 		err = errors.New("could not migrate or prune local history")
 	}
 	if err == nil {
-		err = checkHistoryPaths(path)
+		err = checkHistoryPaths(path, sources...)
 	}
 	if err == nil {
 		for _, suffix := range []string{"-wal", "-shm"} {
@@ -71,8 +79,8 @@ func OpenWriter(ctx context.Context, path string, maxEntries int) (*Store, error
 	return &Store{db: db, maxEntries: maxEntries}, nil
 }
 
-func prepareFiles(path string) error {
-	if err := checkHistoryPaths(path); err != nil {
+func prepareFiles(path string, sources []os.FileInfo) error {
+	if err := checkHistoryPaths(path, sources...); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -90,19 +98,19 @@ func prepareFiles(path string) error {
 	return errors.Join(file.Chmod(0o600), file.Close())
 }
 
-func checkHistoryPaths(path string) error {
+func checkHistoryPaths(path string, sources ...os.FileInfo) error {
 	if err := checkHistoryPath(filepath.Dir(path), true); err != nil {
 		return err
 	}
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := checkHistoryPath(path+suffix, false); err != nil {
+		if err := checkHistoryPath(path+suffix, false, sources...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkHistoryPath(path string, directory bool) error {
+func checkHistoryPath(path string, directory bool, sources ...os.FileInfo) error {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -115,6 +123,11 @@ func checkHistoryPath(path string, directory bool) error {
 		return fmt.Errorf("history path %q must be a directory", path)
 	case !directory && !info.Mode().IsRegular():
 		return fmt.Errorf("history path %q must be a regular file", path)
+	}
+	for _, source := range sources {
+		if os.SameFile(info, source) {
+			return fmt.Errorf("history path %q aliases a Contract source", path)
+		}
 	}
 	return nil
 }
@@ -158,11 +171,28 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err != nil {
 		return err
 	}
+	if entry.credentials != nil {
+		fields, err := json.Marshal(entry.credentials)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO request_credentials (request_id, fields_json) VALUES (?, ?)", id, string(fields)); err != nil {
+			return err
+		}
+	}
 	for _, v := range entry.Violations {
+		// The v1 column reserves its empty default for absent pointers. "#" is the root URI fragment.
+		var pointer string
+		if v.Pointer != nil {
+			pointer = *v.Pointer
+			if pointer == "" {
+				pointer = "#"
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO violations (request_id, direction, pointer, parameter_name, parameter_location, reason, spec_file, spec_line, spec_column)
 VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), NULLIF(?, 0))`,
-			id, v.Direction, v.Pointer, v.ParameterName, v.ParameterLocation, v.Reason, v.SpecFile, v.SpecLine, v.SpecColumn); err != nil {
+			id, v.Direction, pointer, v.ParameterName, v.ParameterLocation, v.Reason, v.SpecFile, v.SpecLine, v.SpecColumn); err != nil {
 			return err
 		}
 	}

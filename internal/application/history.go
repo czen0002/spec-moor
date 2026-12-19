@@ -25,9 +25,6 @@ func ListLogs(ctx context.Context, options ListLogsOptions) ([]persistence.Entry
 	if err != nil {
 		return nil, err
 	}
-	if options.Limit < 0 {
-		return nil, errors.New("history limit must be positive")
-	}
 	var c *contract.Contract
 	if options.Operation != "" || cfg.History.RedactSensitive {
 		// A missing or invalid Contract still allows a conservatively masked read.
@@ -42,6 +39,9 @@ func ListLogs(ctx context.Context, options ListLogsOptions) ([]persistence.Entry
 		}
 	}
 	entries, err := persistence.List(ctx, historyPath(cfg.Directory), filter)
+	if errors.Is(err, persistence.ErrInvalidLimit) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("could not read local history")
 	}

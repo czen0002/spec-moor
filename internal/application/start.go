@@ -79,16 +79,15 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 		}
 		return &ReconciliationConflictError{Result: result}
 	}
-	store, err := persistence.OpenWriter(ctx, historyPath(service.Config.Directory), service.Config.History.MaxEntries)
+	store, err := persistence.OpenWriter(ctx, historyPath(service.Config.Directory), service.Config.History.MaxEntries, service.Contract.Sources().Paths()...)
 	if err != nil {
 		snapshot.Close()
 		return fmt.Errorf("open local history: %w", err)
 	}
-	defer store.Close()
+	history := &runtime.History{Store: store, Policy: service.Config.History}
+	defer history.Close()
 	holder.Swap(snapshot)
 	defer holder.Close()
-
-	history := &runtime.History{Store: store, Policy: service.Config.History}
 	if report != nil {
 		history.ReportFailure = func() { report(Event{Type: "history-write-failed"}) }
 	}

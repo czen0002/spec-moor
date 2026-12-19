@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,6 +117,118 @@ func TestHistoryWriteContentionKeepsHTTPComplete(t *testing.T) {
 	checkRows(t, db, 0, 0)
 	sendHistoryRequest(t, address, "recovered=1")
 	waitLatest(t, path, "recovered=1")
+}
+
+func TestListLogsSafelyReadsHistoryWithoutOriginalClassification(t *testing.T) {
+	root, path := configureHistoryService(t)
+	writeHistoryLimit(t, root, 1)
+	store, err := persistence.OpenWriter(t.Context(), path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Record(t.Context(), persistence.Entry{
+		Timestamp: time.Now(), Method: http.MethodGet, Path: "/probe", Query: "old-key=secret",
+		RequestHeaders: http.Header{"Authorization": {"secret"}, "X-Old-Key": {"secret"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Emulate a v1 database created before credential classification was recorded.
+	if _, err := historyDB(t, path).Exec("DROP TABLE request_credentials"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := application.ListLogs(t.Context(), application.ListLogsOptions{StartDir: root})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("read v1 history = %+v, %v", entries, err)
+	}
+	entry := entries[0]
+	if entry.RequestHeaders.Get("Authorization") != "[REDACTED]" || entry.RequestHeaders.Get("X-Old-Key") != "" || entry.Query != "" {
+		t.Fatal("v1 history exposed unclassified fields")
+	}
+}
+
+func TestHistoryDrainsAfterHTTPShutdownDeadline(t *testing.T) {
+	root, path := configureHistoryService(t)
+	writeHistoryLimit(t, root, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan string, 1)
+	active := make(chan struct{})
+	unblock := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(unblock) })
+	done := make(chan struct{})
+	var startErr error
+	go func() {
+		defer close(done)
+		startErr = application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+			switch event.Type {
+			case "listener-ready":
+				ready <- event.Address
+			case "contract-violation":
+				close(active)
+				<-unblock
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		finish()
+		cancel()
+		<-done
+	})
+
+	var address string
+	select {
+	case address = <-ready:
+	case <-done:
+		t.Fatalf("Start before listener-ready: %v", startErr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener was not ready")
+	}
+
+	client := &http.Client{Timeout: 14 * time.Second}
+	exchanged := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://" + address + "/probe?after=deadline")
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		exchanged <- err
+	}()
+	select {
+	case <-active:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request did not reach the Service")
+	}
+
+	cancel()
+	select {
+	case err := <-exchanged:
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("HTTP connection should close at the server deadline: %v", err)
+		}
+	case <-time.After(13 * time.Second):
+		t.Fatal("HTTP shutdown exceeded its deadline")
+	}
+	select {
+	case <-done:
+		t.Fatal("Start returned before the active handler could persist its history")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	finish()
+	select {
+	case <-done:
+		if !errors.Is(startErr, context.DeadlineExceeded) {
+			t.Fatalf("Service shutdown error = %v, want deadline exceeded", startErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Service did not finish after draining the active handler")
+	}
+	entries, err := persistence.List(t.Context(), path, persistence.ListOptions{})
+	if err != nil || len(entries) != 1 || entries[0].Query != "after=deadline" {
+		t.Fatalf("history after shutdown = %+v, %v", entries, err)
+	}
 }
 
 func TestHistoryPruneFailureRollsBackRequestAndViolations(t *testing.T) {
@@ -234,6 +348,61 @@ func TestHistoryWriterRejectsSymlinkedLocations(t *testing.T) {
 				if err != nil || string(data) != "read-only Contract" {
 					t.Fatal("history initialization changed the Contract")
 				}
+			}
+		})
+	}
+}
+
+func TestServiceRejectsHistoryFilesThatAliasContractSources(t *testing.T) {
+	for _, suffix := range []string{"direct", "", "-wal", "-shm", "-journal"} {
+		t.Run(suffix+" database", func(t *testing.T) {
+			root, path := configureHistoryService(t)
+			writeHistoryLimit(t, root, 1)
+			if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, "contract.yaml")
+			if suffix == "direct" {
+				if err := os.Rename(target, path); err != nil {
+					t.Fatal(err)
+				}
+				settings := "version: 1\ncontract: .local/history.db\nserver: {port: 0}\n"
+				if err := os.WriteFile(filepath.Join(root, ".specmoor", "service.yaml"), []byte(settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				target = path
+			} else if err := os.Link(target, path+suffix); err != nil {
+				t.Skipf("hard link setup unavailable: %v", err)
+			}
+			if err := os.Chmod(target, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err = application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+				if event.Type == "listener-ready" {
+					cancel()
+					t.Error("Service became ready with a history file aliasing its Contract")
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "aliases a Contract source") {
+				t.Errorf("Start error = %v, want a history file alias rejection", err)
+			}
+			after, err := os.Stat(target)
+			if err != nil || after.Mode() != before.Mode() {
+				t.Fatalf("opening history affected Contract permissions: %v", err)
+			}
+			if read, err := os.ReadFile(target); err != nil || string(read) != string(data) {
+				t.Fatal("opening history changed the Contract")
 			}
 		})
 	}

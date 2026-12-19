@@ -26,15 +26,16 @@ type Entry struct {
 	ResponseHeaders  http.Header            `json:"responseHeaders"`
 	ResponseBody     *string                `json:"responseBody,omitempty"`
 	Violations       []Violation            `json:"violations"`
+	credentials      *credentialFields
 }
 
 type Violation struct {
-	Direction         string `json:"direction"`
-	Reason            string `json:"reason"`
-	Pointer           string `json:"pointer,omitempty"`
-	ParameterName     string `json:"parameterName,omitempty"`
-	ParameterLocation string `json:"parameterLocation,omitempty"`
-	SpecFile          string `json:"specFile,omitempty"`
-	SpecLine          int    `json:"specLine,omitempty"`
-	SpecColumn        int    `json:"specColumn,omitempty"`
+	Direction         string  `json:"direction"`
+	Reason            string  `json:"reason"`
+	Pointer           *string `json:"pointer,omitempty"`
+	ParameterName     string  `json:"parameterName,omitempty"`
+	ParameterLocation string  `json:"parameterLocation,omitempty"`
+	SpecFile          string  `json:"specFile,omitempty"`
+	SpecLine          int     `json:"specLine,omitempty"`
+	SpecColumn        int     `json:"specColumn,omitempty"`
 }
