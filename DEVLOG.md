@@ -1,5 +1,17 @@
 # Development log
 
+## 1.7.0 (2026-12-19)
+
+Completed Milestone 1 ticket 08, Compare captured Contract revisions (`2a2279b`).
+
+- Compare captured local Contracts in memory. Skip semantic comparison when the digests match, reject non-local references and keep reports stable after files change on disk.
+- Combine structural changes with backward-compatibility findings. Attribute shared schema and enum changes to every affected Operation and sort the report deterministically.
+- Report original file, line and column coordinates for each side where the changed element exists. Retain the previous method and path of removed Operations for Orphaned Rule suggestions.
+
+The pinned comparison parser can reject OpenAPI 3.1 references to boolean schemas inside an external file, such as `parts.yaml#/flag` when `flag` is `true`. In that case semantic comparison returns an error.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The Windows amd64 zero-CGO cross-build passed. Native Windows testing remains pending.
+
 ## 1.6.0 (2026-12-17)
 
 Completed Milestone 1 ticket 07, Reconcile Rules before activation (`3a33606`).
