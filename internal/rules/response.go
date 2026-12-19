@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -39,6 +40,11 @@ type compiledResponse struct {
 func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compiledResponse, error) {
 	response := compiledResponse{status: source.Status, headers: make(http.Header, len(source.Headers))}
 	for name, value := range source.Headers {
+		// The runtime owns preference acknowledgements and net/http frames the body.
+		switch name {
+		case "Preference-Applied", "Transfer-Encoding", "Trailer":
+			continue
+		}
 		response.headers.Set(name, value)
 	}
 	switch {
@@ -68,13 +74,17 @@ func (r *Rule) Source() ResponseSource { return r.response.source }
 func (r *Rule) MediaType() string      { return r.response.headers.Get("Content-Type") }
 
 func (r *Rule) allowsBody() bool {
-	return r.HasBody() && (r.operation == nil || r.operation.ResponseAllowsBody(r.Status()))
+	return r.operation == nil || r.operation.ResponseAllowsBody(r.Status())
 }
 
 // ResponseHeaders returns the wire headers for the negotiated representation.
 func (r *Rule) ResponseHeaders(mediaType string) http.Header {
 	headers := r.response.headers.Clone()
-	if mediaType == "" || !r.allowsBody() {
+	allowsBody := r.allowsBody()
+	if !allowsBody {
+		headers.Del("Content-Length")
+	}
+	if mediaType == "" || !r.HasBody() || !allowsBody {
 		headers.Del("Content-Type")
 	} else {
 		headers.Set("Content-Type", mediaType)
@@ -89,25 +99,28 @@ func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, 
 	if !r.allowsBody() {
 		return headers, nil, nil
 	}
+	var body []byte
 	switch response.source {
 	case InlineResponse:
 		parsed, _, _ := mime.ParseMediaType(mediaType)
 		if parsed == "application/json" || strings.HasSuffix(parsed, "+json") {
-			return headers, bytes.Clone(response.inline.JSON), nil
-		}
-		if response.inline.Text == nil {
+			body = bytes.Clone(response.inline.JSON)
+		} else if response.inline.Text == nil {
 			return nil, nil, ErrInlineBodyMediaType
+		} else {
+			body = []byte(*response.inline.Text)
 		}
-		return headers, []byte(*response.inline.Text), nil
 	case FixtureResponse:
-		return headers, bytes.Clone(response.fixture), nil
+		body = bytes.Clone(response.fixture)
 	case TemplateResponse:
 		var output bytes.Buffer
 		if err := response.template.Execute(&output, struct{ Request *Request }{request}); err != nil {
 			return nil, nil, ErrTemplateRender
 		}
-		return headers, output.Bytes(), nil
-	default:
-		return headers, nil, nil
+		body = output.Bytes()
 	}
+	if _, configured := headers["Content-Length"]; configured {
+		headers.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	return headers, body, nil
 }

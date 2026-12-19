@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -166,6 +167,75 @@ func TestServerGracefullyDrainsActiveRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not finish draining")
 	}
+}
+
+func TestServerCancelsActiveRequestAtShutdownDeadline(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	cancelled := make(chan time.Time, 1)
+	finish, drained := make(chan struct{}), make(chan struct{})
+	allowFinish := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(allowFinish)
+
+	holder := &runtime.Holder{}
+	t.Cleanup(holder.Close)
+	holder.Swap(runtime.NewSnapshot(testContract(t, "sample"), func(r *http.Request, _ contract.RequestMatch, _ []byte, _ generator.Preference) runtime.Response {
+		close(entered)
+		<-r.Context().Done()
+		cancelled <- time.Now()
+		<-finish
+		return runtime.Response{Status: http.StatusOK}
+	}, func() { close(drained) }))
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := runtime.NewServer(holder).Run(ctx, listener, nil)
+		holder.Close()
+		done <- err
+	}()
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String()+"/sample", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			response.Body.Close()
+		}
+	}()
+	waitSignal(t, entered, "handler entry")
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("server returned %v, want shutdown deadline exceeded", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("server did not return at the shutdown deadline")
+	}
+	select {
+	case at := <-cancelled:
+		if elapsed := at.Sub(started); elapsed < 10*time.Second {
+			t.Fatalf("handler cancelled after %s, want a 10s grace period", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not cancel the active handler")
+	}
+	select {
+	case <-drained:
+		t.Fatal("Snapshot released with a cancelled handler still active")
+	default:
+	}
+	allowFinish()
+	waitSignal(t, drained, "Snapshot release")
 }
 
 func testContract(t *testing.T, id string) *contract.Contract {

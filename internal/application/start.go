@@ -28,6 +28,8 @@ type Event struct {
 	GenerationSeed  int64                  `json:"generationSeed,omitempty"`
 	OperationAnchor string                 `json:"operationAnchor,omitempty"`
 	Violations      []validation.Violation `json:"violations,omitempty"`
+	Warnings        []string               `json:"warnings,omitempty"`
+	Reconciliation  *reconciliation.Result `json:"reconciliation,omitempty"`
 }
 
 // ReconciliationConflictError means a candidate was ineligible for activation.
@@ -80,6 +82,9 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 	server := runtime.NewServer(holder)
 	return server.Run(ctx, listener, func() {
 		if report != nil {
+			if len(service.Warnings) != 0 || len(result.Violations) != 0 || len(result.MigrationHints) != 0 {
+				report(Event{Type: "startup-diagnostics", Warnings: service.Warnings, Reconciliation: &result})
+			}
 			report(Event{Type: "listener-ready", Address: listener.Addr().String(), GenerationSeed: service.EffectiveGenerationSeed()})
 		}
 	})

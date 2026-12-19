@@ -26,7 +26,7 @@ func parsePrefer(lines []string) generator.Preference {
 			switch key {
 			case "code":
 				code, _ := strconv.Atoi(value)
-				if preferred.Code == 0 && len(value) == 3 && code >= 100 && code <= 599 {
+				if preferred.Code == 0 && len(value) == 3 && code >= 200 && code <= 599 {
 					preferred.Code = code
 				}
 			case "example":

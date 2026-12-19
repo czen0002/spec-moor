@@ -35,7 +35,7 @@ func (o Operation) ResponseDeclaration(status int) ResponseDeclaration {
 }
 
 // SelectResponse chooses the wire status. A zero Rule or preferred status
-// indicates that the caller did not supply it.
+// indicates that the caller did not supply it. Automatic selection skips 1xx statuses.
 func (o Operation) SelectResponse(ruleStatus, preferredStatus int) (ResponseSelection, bool) {
 	if ruleStatus != 0 {
 		if !validResponseStatus(ruleStatus) {
@@ -43,14 +43,14 @@ func (o Operation) SelectResponse(ruleStatus, preferredStatus int) (ResponseSele
 		}
 		return o.responseSelection(ruleStatus), true
 	}
-	if preferred := o.ResponseDeclaration(preferredStatus); preferred.Key != "" && preferred.Key != "default" {
+	if preferred := o.ResponseDeclaration(preferredStatus); preferredStatus >= 200 && preferred.Key != "" && preferred.Key != "default" {
 		return ResponseSelection{Status: preferredStatus, Declaration: preferred}, true
 	}
 	var success, concrete int
 	if o.responses != nil {
 		for key := range *o.responses {
 			status, err := strconv.Atoi(key)
-			if err != nil || !validResponseStatus(status) || key != strconv.Itoa(status) {
+			if err != nil || !validResponseStatus(status) || status/100 == 1 || key != strconv.Itoa(status) {
 				continue
 			}
 			if concrete == 0 || status < concrete {

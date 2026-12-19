@@ -35,6 +35,44 @@ rules:
 	}
 }
 
+func TestStartReportsAdvisoryDiagnostics(t *testing.T) {
+	root := writeRuleService(t, startSettings+"operations: {missing: {validationMode: warning}}\n", fallbackContract, `version: 1
+rules:
+  - id: first
+    operationId: sample
+    validationMode: warning
+    match: {headers: {Authorization: {exact: private-credential}}}
+    response: {status: 200, headers: {Content-Type: application/json}, body: private-payload}
+  - id: second
+    operationId: sample
+    match: {headers: {Authorization: {exact: private-credential}}}
+    response: {status: 200, headers: {Content-Type: application/json}, body: rule}
+`)
+	events := make(chan application.Event, 1)
+	startService(t, root, func(event application.Event) {
+		if event.Type == "startup-diagnostics" {
+			events <- event
+		}
+	})
+	select {
+	case event := <-events:
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"unresolved Operation override", "identical matchers", `"severity":"advisory"`} {
+			if !strings.Contains(string(encoded), want) {
+				t.Errorf("startup diagnostic omitted %q: %s", want, encoded)
+			}
+		}
+		if strings.Contains(string(encoded), "private-") {
+			t.Error("startup diagnostics exposed a credential or payload")
+		}
+	default:
+		t.Fatal("Start did not publish advisory diagnostics before readiness")
+	}
+}
+
 func TestStartRejectsConflictingCandidateBeforeBinding(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -138,6 +176,133 @@ rules:
 		if tc.status == 204 && resp.Header.Get("Content-Type") != "" {
 			t.Errorf("bodyless response sent Content-Type %q", resp.Header.Get("Content-Type"))
 		}
+	}
+}
+
+func TestStartSelectsFinalFallbackStatuses(t *testing.T) {
+	const c = `openapi: 3.1.0
+info: {title: Informational responses, version: '1'}
+paths:
+  /success:
+    get:
+      operationId: sample
+      responses:
+        '103': {description: Early Hints}
+        '200': {description: OK}
+  /failure:
+    get:
+      responses:
+        '103': {description: Early Hints}
+        '404': {description: Not Found}
+  /only-hints:
+    get:
+      responses:
+        '103': {description: Early Hints}
+`
+	root := writeRuleService(t, startSettings, c, `version: 1
+rules:
+  - id: explicit-hints
+    operationId: sample
+    match: {query: {hints: {exists: true}}}
+    response: {status: 103}
+`)
+	address := startService(t, root, nil)
+	for _, tc := range []struct {
+		path, prefer, applied string
+		status                int
+	}{
+		{"/success", "code=103", "", 200},
+		{"/success", "code=103, code=200", "code=200", 200},
+		{"/failure", "", "", 404},
+		{"/only-hints", "code=103", "", 500},
+		{"/success?hints", "", "", 500},
+	} {
+		t.Run(tc.path+" "+tc.prefer, func(t *testing.T) {
+			resp, body := exchange(t, address, http.MethodGet, tc.path, http.Header{"Prefer": {tc.prefer}}, nil)
+			if got := resp.Header.Get("Preference-Applied"); resp.StatusCode != tc.status || got != tc.applied {
+				t.Errorf("status = %d, Preference-Applied = %q, want %d and %q", resp.StatusCode, got, tc.status, tc.applied)
+			}
+			if tc.status == 500 {
+				checkProblem(t, resp, body, 500, "response-generation-failed")
+			}
+		})
+	}
+}
+
+func TestStartValidatesRuleWithoutConfiguredPreferenceAcknowledgement(t *testing.T) {
+	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
+          headers:
+            Preference-Applied:
+              required: true
+              schema: {type: string}
+`, 1)
+	const rule = `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    response:
+      status: 200
+      headers: {Content-Type: application/json, Preference-Applied: code=418}
+      body: rule
+`
+	t.Run("strict Reconciliation", func(t *testing.T) {
+		root := writeRuleService(t, startSettings, c, rule)
+		var conflict *application.ReconciliationConflictError
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+			if event.Type == "listener-ready" {
+				cancel()
+			}
+		})
+		if !errors.As(err, &conflict) || conflict.Result.ConflictCount != 1 ||
+			conflict.Result.Violations[0].ParameterName != "Preference-Applied" {
+			t.Fatalf("Start error = %v, want missing Preference-Applied conflict", err)
+		}
+	})
+
+	t.Run("warning response", func(t *testing.T) {
+		root := writeRuleService(t, startSettings+"validation: {mode: warning}\n", c, rule)
+		warnings := make(chan application.Event, 1)
+		address := startService(t, root, func(event application.Event) {
+			if event.Type == "contract-violation" {
+				warnings <- event
+			}
+		})
+		resp, body := exchange(t, address, http.MethodGet, "/sample", http.Header{"Prefer": {"code=200"}}, nil)
+		if resp.StatusCode != 200 || body != `"rule"` || resp.Header.Get("Preference-Applied") != "" {
+			t.Fatalf("Rule response = %d %s %s", resp.StatusCode, resp.Header, body)
+		}
+		select {
+		case event := <-warnings:
+			if len(event.Violations) != 1 || event.Violations[0].ParameterName != "Preference-Applied" {
+				t.Fatalf("outbound warning = %+v", event)
+			}
+		default:
+			t.Fatal("outbound validation produced no warning for the missing header")
+		}
+	})
+}
+
+func TestStartUsesRenderedLengthForRuleResponse(t *testing.T) {
+	c := strings.Replace(fallbackContract, "          description: Sample\n", `          description: Sample
+          headers:
+            Content-Length:
+              required: true
+              schema: {type: integer, const: 6}
+`, 1)
+	root := writeRuleService(t, startSettings, c, `version: 1
+rules:
+  - id: configured
+    operationId: sample
+    response:
+      status: 200
+      headers: {Content-Type: application/json, Content-Length: '2', Transfer-Encoding: chunked, Trailer: X-Rule-Trailer}
+      body: rule
+`)
+	resp, body := exchange(t, startService(t, root, nil), http.MethodGet, "/sample", nil, nil)
+	if resp.StatusCode != 200 || resp.ContentLength != 6 || body != `"rule"` || len(resp.Trailer) != 0 {
+		t.Fatalf("response = %d %q with Content-Length %d and trailers %v", resp.StatusCode, body, resp.ContentLength, resp.Trailer)
 	}
 }
 
