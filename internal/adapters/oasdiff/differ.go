@@ -59,6 +59,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	checkedOperations := make(map[diff.Endpoint][]int)
 	findings := checker.CheckBackwardCompatibilityUntilLevel(checker.NewConfig(checker.GetAllChecks()), delta, sources, checker.INFO)
 	checkedContract := make([]int, len(findings))
+	var baseSecurity, revisionSecurity map[string][]string
 	for i, finding := range findings {
 		checkedContract[i] = i
 		change := specdiff.Change{
@@ -77,6 +78,18 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			change.OperationAnchors = append(change.OperationAnchors, contract.OperationAnchor(finding.GetOperationId(), method, path))
 			change.BaseOperationAnchors = operationAnchors(before.Spec.Paths.Value(operation.Path), method, operation.Path)
 			change.RevisionOperationAnchors = operationAnchors(after.Spec.Paths.Value(path), method, path)
+		} else if component, ok := finding.(checker.ComponentChange); ok && component.Component == checker.ComponentSecuritySchemes && len(component.Args) > 0 {
+			if scheme, ok := component.Args[0].(string); ok {
+				if baseSecurity == nil {
+					baseSecurity = securitySchemeAnchors(before.Spec)
+					revisionSecurity = securitySchemeAnchors(after.Spec)
+				}
+				change.BaseOperationAnchors = baseSecurity[scheme]
+				change.RevisionOperationAnchors = revisionSecurity[scheme]
+				if len(change.BaseOperationAnchors)+len(change.RevisionOperationAnchors) > 0 {
+					change.OperationAnchors = sharedAnchors(change.BaseOperationAnchors, change.RevisionOperationAnchors)
+				}
+			}
 		}
 		if change.Breaking {
 			report.BreakingCount++
@@ -121,7 +134,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 		baseAnchors := []string{contract.OperationAnchor(methods.Base.OperationID, operation.Method, operation.Path)}
 		revisionAnchors := []string{contract.OperationAnchor(methods.Revision.OperationID, operation.Method, path)}
 		start := len(report.Changes)
-		changes := structuralChanges{report: &report, baseAnchors: baseAnchors, revisionAnchors: revisionAnchors,
+		changes := structuralChanges{report: &report, anchors: revisionAnchors, baseAnchors: baseAnchors, revisionAnchors: revisionAnchors,
 			findingIndexes: checkedOperations[operation], checkerFindings: findings,
 			baseNodes: baseNodes, revisionNodes: revisionNodes}
 		changes.appendStructural(methods)
@@ -133,7 +146,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			})
 		}
 	}
-	changes := structuralChanges{report: &report, revisionAnchors: []string{}, findingIndexes: checkedContract,
+	changes := structuralChanges{report: &report, anchors: []string{}, findingIndexes: checkedContract,
 		baseNodes: baseNodes, revisionNodes: revisionNodes}
 	if paths := delta.PathsDiff; paths != nil {
 		for _, path := range paths.Added {
@@ -156,9 +169,9 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			for method, operation := range item.Base.Operations() {
 				pathChanges.baseAnchors = append(pathChanges.baseAnchors, contract.OperationAnchor(operation.OperationID, method, path))
 			}
-			slices.Sort(pathChanges.baseAnchors)
-			slices.Sort(pathChanges.revisionAnchors)
-			pathChanges.revisionAnchors = slices.Compact(pathChanges.revisionAnchors)
+			pathChanges.baseAnchors = sortedAnchors(pathChanges.baseAnchors)
+			pathChanges.revisionAnchors = sortedAnchors(pathChanges.revisionAnchors)
+			pathChanges.anchors = sharedAnchors(pathChanges.baseAnchors, pathChanges.revisionAnchors)
 			pathChanges.appendFieldChanges(item, "Path", item.Base.Origin, item.Revision.Origin)
 		}
 	}
@@ -180,10 +193,60 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	// Repeated references can yield identical structural rows for one Operation.
 	structural := report.Changes[len(findings):]
 	slices.SortFunc(structural, compareChanges)
-	structural = slices.CompactFunc(structural, func(a, b specdiff.Change) bool { return compareChanges(a, b) == 0 })
-	report.Changes = report.Changes[:len(findings)+len(structural)]
+	unique := structural[:0]
+	for _, change := range structural {
+		if len(unique) > 0 && compareChanges(unique[len(unique)-1], change) == 0 {
+			previous := &unique[len(unique)-1]
+			previous.BaseOperationAnchors = sharedAnchors(previous.BaseOperationAnchors, change.BaseOperationAnchors)
+			previous.RevisionOperationAnchors = sharedAnchors(previous.RevisionOperationAnchors, change.RevisionOperationAnchors)
+			continue
+		}
+		unique = append(unique, change)
+	}
+	report.Changes = report.Changes[:len(findings)+len(unique)]
 	slices.SortFunc(report.Changes, compareChanges)
 	return report, nil
+}
+
+func securitySchemeAnchors(spec *openapi3.T) map[string][]string {
+	anchors := make(map[string][]string)
+	if spec.Components == nil {
+		return anchors
+	}
+	for path, item := range spec.Paths.Map() {
+		for method, operation := range item.Operations() {
+			requirements := spec.Security
+			if operation.Security != nil {
+				requirements = *operation.Security
+			}
+			for _, requirement := range requirements {
+				for scheme := range requirement {
+					if spec.Components.SecuritySchemes[scheme] != nil {
+						anchors[scheme] = append(anchors[scheme], contract.OperationAnchor(operation.OperationID, method, path))
+					}
+				}
+			}
+		}
+	}
+	for scheme, operations := range anchors {
+		anchors[scheme] = sortedAnchors(operations)
+	}
+	return anchors
+}
+
+func sharedAnchors(base, revision []string) []string {
+	if len(base) == 0 {
+		return revision
+	}
+	if len(revision) == 0 {
+		return base
+	}
+	return sortedAnchors(slices.Concat(base, revision))
+}
+
+func sortedAnchors(anchors []string) []string {
+	slices.Sort(anchors)
+	return slices.Compact(anchors)
 }
 
 func operationAnchors(item *openapi3.PathItem, method, path string) []string {

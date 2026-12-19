@@ -345,11 +345,103 @@ rules:
 	for _, impact := range report.ImpactedRules {
 		var codes []string
 		for _, i := range impact.ChangeIndexes {
-			codes = append(codes, report.Changes[i].Code)
+			change := report.Changes[i]
+			codes = append(codes, change.Code)
+			if change.Code == "path-summary-changed" && !slices.Equal(change.OperationAnchors, []string{"readStatus", "updateStatus"}) {
+				t.Errorf("shared Path Item anchors = %v, want readStatus and updateStatus", change.OperationAnchors)
+			}
 		}
 		slices.Sort(codes)
 		if !slices.Equal(codes, want[impact.RuleID]) {
 			t.Errorf("changes for %s = %v, want %v", impact.RuleID, codes, want[impact.RuleID])
 		}
+	}
+}
+
+func TestDiffReportsSharedPathChangesAfterRemovingBothOperations(t *testing.T) {
+	const contract = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+paths:
+  /a: {$ref: './revision-path.yaml'}
+  /b: {$ref: './revision-path.yaml'}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", contract, `version: 1
+rules:
+  - id: read-a
+    method: GET
+    path: /a
+    response: {status: 204}
+  - id: read-b
+    method: GET
+    path: /b
+    response: {status: 204}
+`)
+	writeGenerationFile(t, root, "revision-path.yaml", "summary: After\n")
+	writeGenerationFile(t, root, "base.yaml", strings.ReplaceAll(contract, "revision-path.yaml", "base-path.yaml"))
+	writeGenerationFile(t, root, "base-path.yaml", `summary: Before
+get:
+  responses:
+    '204': {description: Empty}
+`)
+	service := loadPreparedRuleService(t, root)
+	report, err := service.Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var anchors [][]string
+	for _, change := range report.Changes {
+		if change.Code == "path-summary-changed" {
+			anchors = append(anchors, change.OperationAnchors)
+		}
+	}
+	if len(anchors) != 2 || !slices.Equal(anchors[0], []string{"GET /a"}) || !slices.Equal(anchors[1], []string{"GET /b"}) {
+		t.Fatalf("expected separate shared summary rows for GET /a and GET /b, got %v", anchors)
+	}
+}
+
+func TestDiffAttributesSharedSecuritySchemeChangesToOperationsThatUseIt(t *testing.T) {
+	const revision = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+security:
+  - sharedKey: []
+components:
+  securitySchemes:
+    sharedKey: {type: apiKey, in: header, name: X-Current-Key}
+    unusedKey: {type: apiKey, in: header, name: X-Current-Unused}
+paths:
+  /a:
+    get:
+      operationId: readProtected
+      responses:
+        '204': {description: Empty}
+  /b:
+    get:
+      operationId: readPublic
+      security: []
+      responses:
+        '204': {description: Empty}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: protected
+    operationId: readProtected
+    response: {status: 204}
+  - id: public
+    operationId: readPublic
+    response: {status: 204}
+`)
+	writeGenerationFile(t, root, "base.yaml", strings.ReplaceAll(revision, "X-Current-", "X-Previous-"))
+	service := loadPreparedRuleService(t, root)
+	report, err := service.Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ImpactedRules) != 1 || report.ImpactedRules[0].RuleID != "protected" ||
+		len(report.ImpactedRules[0].ChangeIndexes) != 1 {
+		t.Fatalf("expected one security scheme change to affect only the protected Rule, got %+v", report)
+	}
+	change := report.Changes[report.ImpactedRules[0].ChangeIndexes[0]]
+	if change.Code != "api-security-component-api-key-name-changed" || !slices.Equal(change.OperationAnchors, []string{"readProtected"}) {
+		t.Fatalf("unexpected security scheme change %+v", change)
 	}
 }

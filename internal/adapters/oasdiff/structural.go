@@ -14,6 +14,7 @@ import (
 // structuralChanges keeps checker findings paired with their report entries until sorting.
 type structuralChanges struct {
 	report                   *specdiff.Report
+	anchors                  []string
 	baseAnchors              []string
 	revisionAnchors          []string
 	findingIndexes           []int
@@ -361,8 +362,12 @@ func (changes structuralChanges) add(code, summary string, before, after *specdi
 			return
 		}
 	}
+	changes.appendRow(code, summary, before, after)
+}
+
+func (changes structuralChanges) appendRow(code, summary string, before, after *specdiff.SourceLocation) {
 	changes.report.Changes = append(changes.report.Changes, specdiff.Change{
-		Code: code, Summary: summary, OperationAnchors: changes.revisionAnchors,
+		Code: code, Summary: summary, OperationAnchors: changes.anchors,
 		BaseOperationAnchors: changes.baseAnchors, RevisionOperationAnchors: changes.revisionAnchors,
 		BaseLocation: before, RevisionLocation: after,
 	})
@@ -428,10 +433,6 @@ func (changes structuralChanges) enumValue(changed *openapi3.Schema, other *open
 		if added {
 			before, after = after, before
 		}
-		changes.report.Changes = append(changes.report.Changes, specdiff.Change{
-			Code: "schema-enum-value-" + action, Summary: fmt.Sprintf("Schema enum value %q %s", name, action),
-			OperationAnchors: changes.revisionAnchors, BaseLocation: before, RevisionLocation: after,
-			BaseOperationAnchors: changes.baseAnchors, RevisionOperationAnchors: changes.revisionAnchors,
-		})
+		changes.appendRow("schema-enum-value-"+action, fmt.Sprintf("Schema enum value %q %s", name, action), before, after)
 	}
 }

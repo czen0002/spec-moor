@@ -263,6 +263,61 @@ components:
 	}
 }
 
+func TestGitBaselineUsesThePinnedContractDirectoryLink(t *testing.T) {
+	repo := initBaselineRepo(t)
+	const committed = `openapi: 3.1.0
+info: {title: Baseline, version: v1}
+paths: {}
+components:
+  schemas:
+    Status: {$ref: './status.json'}
+`
+	writeBaselineFile(t, filepath.Join(repo, "api-v1", "contract.yaml"), committed)
+	writeBaselineFile(t, filepath.Join(repo, "api-v1", "status.json"), `{"const":"committed"}`)
+	writeBaselineFile(t, filepath.Join(repo, "api-v2", "contract.yaml"), baselineContract)
+	testgit.Run(t, repo, "add", ".")
+	stageBaselineSymlink(t, repo, "api", "api-v1")
+	testgit.Run(t, repo, "commit", "-qm", "baseline")
+
+	otherRepo := initBaselineRepo(t)
+	writeBaselineFile(t, filepath.Join(otherRepo, "contract.yaml"), baselineContract)
+	testgit.Run(t, otherRepo, "add", ".")
+	testgit.Run(t, otherRepo, "commit", "-qm", "unrelated")
+
+	alias := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(repo, alias); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	link := filepath.Join(repo, "api")
+	for name, target := range map[string]string{
+		"retargeted": "api-v2",
+		"external":   otherRepo,
+		"missing":    "missing",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(link); err != nil {
+					t.Error(err)
+				}
+			})
+			baseline, err := specdiff.LoadBaseline(filepath.Join(alias, "api", "contract.yaml"), "", libopenapi.Loader{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources := baseline.Contract.Sources()
+			wantRoot := filepath.Join(repo, "api", "contract.yaml")
+			wantSchema := filepath.Join(repo, "api", "status.json")
+			got, ok := sources.Bytes(wantSchema)
+			if sources.Root() != wantRoot || !ok || string(got) != `{"const":"committed"}` {
+				t.Fatalf("expected the pinned Contract and reference under api, got %v with schema %q", sources.Paths(), got)
+			}
+		})
+	}
+}
+
 func stageBaselineSymlink(t *testing.T, repo, name, target string) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "link-target")

@@ -59,7 +59,7 @@ func loadGitBaseline(candidatePath, ref string, loader baselineLoader) (Baseline
 	if err != nil {
 		return Baseline{}, err
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(candidate))
+	dir, candidate, err := gitDiscoveryPath(candidate)
 	if err != nil {
 		return Baseline{}, err
 	}
@@ -73,13 +73,43 @@ func loadGitBaseline(candidatePath, ref string, loader baselineLoader) (Baseline
 		return Baseline{}, fmt.Errorf("resolve Git ref %q to a commit: %w", ref, err)
 	}
 	commit := strings.TrimSpace(string(output))
-	c, err := loader.LoadFrom(filepath.Join(dir, filepath.Base(candidate)), func(path string) ([]byte, error) {
+	c, err := loader.LoadFrom(candidate, func(path string) ([]byte, error) {
 		return readGitBaselineFile(repo, commit, path)
 	})
 	if err != nil {
 		return Baseline{}, err
 	}
 	return Baseline{Contract: c, Identity: commit}, nil
+}
+
+func gitDiscoveryPath(candidate string) (dir, file string, err error) {
+	volume := filepath.VolumeName(candidate)
+	separator := string(filepath.Separator)
+	dir = volume + separator
+	pending := strings.TrimPrefix(candidate[len(volume):], separator)
+	for {
+		name, rest, more := strings.Cut(pending, separator)
+		if !more {
+			return dir, filepath.Join(dir, name), nil
+		}
+		next := filepath.Join(dir, name)
+		if info, err := os.Lstat(next); err != nil || !info.IsDir() {
+			// Below a working tree root, leave unresolved components for the pinned commit.
+			for parent := dir; ; parent = filepath.Dir(parent) {
+				if _, err := os.Lstat(filepath.Join(parent, ".git")); !errors.Is(err, fs.ErrNotExist) {
+					return dir, filepath.Join(dir, pending), nil
+				}
+				if filepath.Dir(parent) == parent {
+					break
+				}
+			}
+			next, err = filepath.EvalSymlinks(next)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		dir, pending = next, rest
+	}
 }
 
 func readGitBaselineFile(repo, commit, file string) ([]byte, error) {
