@@ -4,10 +4,11 @@ import "slices"
 
 // Contract is an immutable index of Operations and the source files they were loaded from.
 type Contract struct {
-	sources      SourceBundle
-	byID         map[string]Operation
-	byMethodPath map[string]Operation
-	paths        []operationPath
+	sources         SourceBundle
+	byID            map[string]Operation
+	byMethodPath    map[string]Operation
+	paths           []operationPath
+	securitySchemes []SecurityScheme
 }
 
 // OperationDefinition is the information used to index a Contract Operation.

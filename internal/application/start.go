@@ -11,6 +11,7 @@ import (
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
+	"github.com/czen/specmoor/internal/persistence"
 	"github.com/czen/specmoor/internal/reconciliation"
 	"github.com/czen/specmoor/internal/runtime"
 	"github.com/czen/specmoor/internal/validation"
@@ -61,7 +62,14 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 		if report != nil {
 			reportResponseWarnings(result, report)
 		}
-		return runtime.Response{Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err}
+		source := string(result.FallbackSource)
+		if result.RuleID != "" {
+			source = "rule"
+		}
+		return runtime.Response{
+			Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err,
+			RuleID: result.RuleID, Source: source, InboundMode: result.InboundMode, OutboundMode: result.OutboundMode, Violations: result.Violations,
+		}
 	}, service.Close)
 	result, err := service.Reconcile(nil, options.Mode)
 	if err != nil || !result.Passed() {
@@ -71,15 +79,26 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 		}
 		return &ReconciliationConflictError{Result: result}
 	}
+	store, err := persistence.OpenWriter(ctx, historyPath(service.Config.Directory), service.Config.History.MaxEntries)
+	if err != nil {
+		snapshot.Close()
+		return fmt.Errorf("open local history: %w", err)
+	}
+	defer store.Close()
 	holder.Swap(snapshot)
 	defer holder.Close()
+
+	history := &runtime.History{Store: store, Policy: service.Config.History}
+	if report != nil {
+		history.ReportFailure = func() { report(Event{Type: "history-write-failed"}) }
+	}
 
 	address := net.JoinHostPort(service.Config.Server.Host, strconv.Itoa(service.Config.Server.Port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for Service: %w", err)
 	}
-	server := runtime.NewServer(holder)
+	server := runtime.NewServer(holder, history)
 	return server.Run(ctx, listener, func() {
 		if report != nil {
 			if len(service.Warnings) != 0 || len(result.Violations) != 0 || len(result.MigrationHints) != 0 {

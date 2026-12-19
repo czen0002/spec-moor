@@ -139,7 +139,7 @@ func (g Generator) example(result Result, target Target, headers http.Header, bo
 }
 
 func (g Generator) generate(result Result, target Target, headers http.Header, applied Preference) Result {
-	result.Source, result.OutboundMode = GeneratedResponse, config.Strict
+	result.Source = GeneratedResponse
 	var finalViolations []validation.Violation
 	for attempt := 0; attempt <= g.config.MaxRetries; attempt++ {
 		var candidate []byte
@@ -153,6 +153,7 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 			}
 		}
 		target.setContentLength(headers, candidate)
+		result.OutboundMode = config.Strict
 		finalViolations, result.Err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
 		if result.Err == nil && len(finalViolations) == 0 {
 			return result.serve(target, headers, candidate, applied)

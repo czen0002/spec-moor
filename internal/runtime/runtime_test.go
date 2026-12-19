@@ -24,7 +24,7 @@ func TestHolderKeepsDisplacedSnapshotUntilLastLease(t *testing.T) {
 		t.Fatal("empty Holder leased a Snapshot")
 	}
 	empty := httptest.NewRecorder()
-	runtime.NewServer(&holder).Handler.ServeHTTP(empty, httptest.NewRequest(http.MethodGet, "/", nil))
+	runtime.NewServer(&holder, nil).Handler.ServeHTTP(empty, httptest.NewRequest(http.MethodGet, "/", nil))
 	if empty.Code != 503 || !strings.Contains(empty.Body.String(), "https://specmoor.dev/problems/service-unavailable") {
 		t.Fatalf("empty Holder response = %d %s", empty.Code, empty.Body)
 	}
@@ -102,7 +102,7 @@ func TestServerGracefullyDrainsActiveRequest(t *testing.T) {
 		return runtime.Response{Status: 200, Body: []byte("drained")}
 	}, func() { released.Add(1) }))
 
-	server := runtime.NewServer(holder)
+	server := runtime.NewServer(holder, nil)
 	if server.ReadHeaderTimeout != 5*time.Second || server.ReadTimeout != 30*time.Second ||
 		server.WriteTimeout != 30*time.Second || server.IdleTimeout != 60*time.Second {
 		t.Fatalf("unexpected server timeouts %v %v %v %v", server.ReadHeaderTimeout, server.ReadTimeout, server.WriteTimeout, server.IdleTimeout)
@@ -200,7 +200,7 @@ func TestServerCancelsActiveRequestAtShutdownDeadline(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		err := runtime.NewServer(holder).Run(ctx, listener, nil)
+		err := runtime.NewServer(holder, nil).Run(ctx, listener, nil)
 		holder.Close()
 		done <- err
 	}()

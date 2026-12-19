@@ -690,8 +690,13 @@ paths:
 			if got := resp.Header.Get("Preference-Applied"); got != "" {
 				t.Errorf("generation failure reported Preference-Applied %q", got)
 			}
+			waitForHistory(t, root, 1)
 			resp, body = exchange(t, address, "GET", "/xml", nil, nil)
 			checkProblem(t, resp, body, 501, "unsupported-response-media-type")
+			entry := waitForHistory(t, root, 2)[0]
+			if entry.InboundMode == nil || string(*entry.InboundMode) != mode || entry.OutboundMode != nil {
+				t.Fatalf("unsupported synthesis evaluated outbound validation: %+v", entry)
+			}
 		})
 	}
 }

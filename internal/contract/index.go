@@ -10,10 +10,15 @@ import (
 )
 
 func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths ...string) (*Contract, error) {
+	return NewWithSecuritySchemes(sources, definitions, declaredPaths, nil)
+}
+
+func NewWithSecuritySchemes(sources SourceBundle, definitions []OperationDefinition, declaredPaths []string, schemes []SecurityScheme) (*Contract, error) {
 	c := &Contract{
-		sources:      sources,
-		byID:         make(map[string]Operation),
-		byMethodPath: make(map[string]Operation, len(definitions)),
+		securitySchemes: slices.Clone(schemes),
+		sources:         sources,
+		byID:            make(map[string]Operation),
+		byMethodPath:    make(map[string]Operation, len(definitions)),
 	}
 	paths := make(map[string][]string, len(declaredPaths))
 	for _, path := range declaredPaths {
@@ -62,6 +67,17 @@ func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths 
 	}
 	slices.SortStableFunc(c.paths, compareOperationPaths)
 	return c, nil
+}
+
+// IsCredentialField checks all declared API keys, including those unused by an Operation.
+func (c *Contract) IsCredentialField(location, name string) bool {
+	for _, scheme := range c.securitySchemes {
+		if scheme.Type == "apiKey" && scheme.In == location &&
+			(scheme.Name == name || (location == "header" && strings.EqualFold(scheme.Name, name))) {
+			return true
+		}
+	}
+	return false
 }
 
 // Operations iterates over every Operation in unspecified order.

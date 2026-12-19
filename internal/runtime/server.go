@@ -12,9 +12,9 @@ const shutdownTimeout = 10 * time.Second
 
 type Server struct{ http.Server }
 
-func NewServer(holder *Holder) *Server {
+func NewServer(holder *Holder, history *History) *Server {
 	return &Server{http.Server{
-		Handler:                      handler{holder},
+		Handler:                      handler{holder: holder, history: history},
 		DisableGeneralOptionsHandler: true,
 		ReadHeaderTimeout:            5 * time.Second,
 		ReadTimeout:                  30 * time.Second,

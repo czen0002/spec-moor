@@ -131,7 +131,15 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 			}
 		}
 	}
-	c, err := contract.New(sources.bundle(root), definitions, declaredPaths...)
+	var schemes []contract.SecurityScheme
+	if components := model.Model.Components; components != nil && components.SecuritySchemes != nil {
+		for _, scheme := range components.SecuritySchemes.FromOldest() {
+			if scheme != nil {
+				schemes = append(schemes, securityScheme(scheme))
+			}
+		}
+	}
+	c, err := contract.NewWithSecuritySchemes(sources.bundle(root), definitions, declaredPaths, schemes)
 	if err == nil && compile != nil {
 		compile(doc, &model.Model, sources)
 		retained = true
@@ -174,10 +182,14 @@ func securityAlternative(model *v3.Document, requirement *base.SecurityRequireme
 		var scheme contract.SecurityScheme
 		if model.Components != nil && model.Components.SecuritySchemes != nil {
 			if defined := model.Components.SecuritySchemes.GetOrZero(name); defined != nil {
-				scheme = contract.SecurityScheme{Type: defined.Type, Scheme: defined.Scheme, In: defined.In, Name: defined.Name}
+				scheme = securityScheme(defined)
 			}
 		}
 		schemes = append(schemes, scheme)
 	}
 	return schemes
+}
+
+func securityScheme(scheme *v3.SecurityScheme) contract.SecurityScheme {
+	return contract.SecurityScheme{Type: scheme.Type, Scheme: scheme.Scheme, In: scheme.In, Name: scheme.Name}
 }
