@@ -87,7 +87,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 				change.BaseOperationAnchors = baseSecurity[scheme]
 				change.RevisionOperationAnchors = revisionSecurity[scheme]
 				if len(change.BaseOperationAnchors)+len(change.RevisionOperationAnchors) > 0 {
-					change.OperationAnchors = sharedAnchors(change.BaseOperationAnchors, change.RevisionOperationAnchors)
+					change.OperationAnchors = unionAnchors(change.BaseOperationAnchors, change.RevisionOperationAnchors)
 				}
 			}
 		}
@@ -160,19 +160,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 			}
 		}
 		for path, item := range paths.Modified {
-			pathChanges := changes
-			pathChanges.revisionAnchors = make([]string, 0, len(item.Revision.Operations()))
-			for method, operation := range item.Revision.Operations() {
-				revisionPath := revisionOperationPath(paths, after.Spec.Paths, diff.Endpoint{Method: method, Path: path})
-				pathChanges.revisionAnchors = append(pathChanges.revisionAnchors, contract.OperationAnchor(operation.OperationID, method, revisionPath))
-			}
-			for method, operation := range item.Base.Operations() {
-				pathChanges.baseAnchors = append(pathChanges.baseAnchors, contract.OperationAnchor(operation.OperationID, method, path))
-			}
-			pathChanges.baseAnchors = sortedAnchors(pathChanges.baseAnchors)
-			pathChanges.revisionAnchors = sortedAnchors(pathChanges.revisionAnchors)
-			pathChanges.anchors = sharedAnchors(pathChanges.baseAnchors, pathChanges.revisionAnchors)
-			pathChanges.appendFieldChanges(item, "Path", item.Base.Origin, item.Revision.Origin)
+			changes.appendPath(paths, path, item)
 		}
 	}
 	changes.appendContract(delta, before.Spec, after.Spec)
@@ -197,8 +185,8 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	for _, change := range structural {
 		if len(unique) > 0 && compareChanges(unique[len(unique)-1], change) == 0 {
 			previous := &unique[len(unique)-1]
-			previous.BaseOperationAnchors = sharedAnchors(previous.BaseOperationAnchors, change.BaseOperationAnchors)
-			previous.RevisionOperationAnchors = sharedAnchors(previous.RevisionOperationAnchors, change.RevisionOperationAnchors)
+			previous.BaseOperationAnchors = unionAnchors(previous.BaseOperationAnchors, change.BaseOperationAnchors)
+			previous.RevisionOperationAnchors = unionAnchors(previous.RevisionOperationAnchors, change.RevisionOperationAnchors)
 			continue
 		}
 		unique = append(unique, change)
@@ -234,7 +222,7 @@ func securitySchemeAnchors(spec *openapi3.T) map[string][]string {
 	return anchors
 }
 
-func sharedAnchors(base, revision []string) []string {
+func unionAnchors(base, revision []string) []string {
 	if len(base) == 0 {
 		return revision
 	}

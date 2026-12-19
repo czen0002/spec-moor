@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/specdiff"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oasdiff/oasdiff/checker"
@@ -53,6 +54,38 @@ func diffFieldName(field reflect.StructField) string {
 	return name
 }
 
+func (changes structuralChanges) appendPath(paths *diff.PathsDiff, path string, item *diff.PathDiff) {
+	pathChanges, serverChanges := changes, changes
+	pathChanges.revisionAnchors = make([]string, 0, len(item.Revision.Operations()))
+	serverChanges.revisionAnchors = []string{}
+	for method, operation := range item.Revision.Operations() {
+		revisionPath := revisionOperationPath(paths, paths.Revision, diff.Endpoint{Method: method, Path: path})
+		anchor := contract.OperationAnchor(operation.OperationID, method, revisionPath)
+		pathChanges.revisionAnchors = append(pathChanges.revisionAnchors, anchor)
+		if len(item.Revision.Servers) != 0 && inheritsServers(operation) {
+			serverChanges.revisionAnchors = append(serverChanges.revisionAnchors, anchor)
+		}
+	}
+	for method, operation := range item.Base.Operations() {
+		anchor := contract.OperationAnchor(operation.OperationID, method, path)
+		pathChanges.baseAnchors = append(pathChanges.baseAnchors, anchor)
+		if len(item.Base.Servers) != 0 && inheritsServers(operation) {
+			serverChanges.baseAnchors = append(serverChanges.baseAnchors, anchor)
+		}
+	}
+	pathChanges.baseAnchors = sortedAnchors(pathChanges.baseAnchors)
+	pathChanges.revisionAnchors = sortedAnchors(pathChanges.revisionAnchors)
+	pathChanges.anchors = unionAnchors(pathChanges.baseAnchors, pathChanges.revisionAnchors)
+	pathChanges.appendFieldChanges(item, "Path", item.Base.Origin, item.Revision.Origin)
+	if servers := item.ServersDiff; servers != nil {
+		serverChanges.baseAnchors = sortedAnchors(serverChanges.baseAnchors)
+		serverChanges.revisionAnchors = sortedAnchors(serverChanges.revisionAnchors)
+		serverChanges.anchors = unionAnchors(serverChanges.baseAnchors, serverChanges.revisionAnchors)
+		serverChanges.appendCollectionChanges(reflect.ValueOf(servers), "path-servers", "Path servers",
+			originFieldLocation(item.Base.Origin, "servers"), originFieldLocation(item.Revision.Origin, "servers"), nil)
+	}
+}
+
 func (changes structuralChanges) appendContract(delta *diff.Diff, base, revision *openapi3.T) {
 	changes.appendFieldChanges(delta, "Contract", base.Origin, revision.Origin)
 	if info := delta.InfoDiff; info != nil && !info.Added && !info.Deleted {
@@ -64,9 +97,16 @@ func (changes structuralChanges) appendContract(delta *diff.Diff, base, revision
 		}
 	}
 	if servers := delta.ServersDiff; servers != nil {
-		for url, server := range servers.Modified {
-			changes.appendFieldChanges(server, "Contract server", serverOrigin(base.Servers, url), serverOrigin(revision.Servers, url))
-		}
+		serverChanges := changes
+		serverChanges.baseAnchors = contractServerInheritors(base)
+		serverChanges.revisionAnchors = contractServerInheritors(revision)
+		serverChanges.anchors = unionAnchors(serverChanges.baseAnchors, serverChanges.revisionAnchors)
+		serverChanges.appendCollectionChanges(reflect.ValueOf(servers), "contract-servers", "Contract servers",
+			originFieldLocation(base.Origin, "servers"), originFieldLocation(revision.Origin, "servers"),
+			func(url string, server any) bool {
+				serverChanges.appendFieldChanges(server, "Contract server", serverOrigin(base.Servers, url), serverOrigin(revision.Servers, url))
+				return true
+			})
 	}
 	if delta.ComponentsDiff != nil {
 		changes.appendComponentChanges(delta.ComponentsDiff, base.Components, revision.Components)
@@ -107,6 +147,25 @@ func (changes structuralChanges) appendComponentChanges(delta *diff.ComponentsDi
 				originFieldLocation(base.Origin, name), originFieldLocation(revision.Origin, name), projectMember)
 		}
 	}
+}
+
+func contractServerInheritors(spec *openapi3.T) []string {
+	anchors := []string{}
+	for path, item := range spec.Paths.Map() {
+		if len(item.Servers) != 0 {
+			continue
+		}
+		for method, operation := range item.Operations() {
+			if inheritsServers(operation) {
+				anchors = append(anchors, contract.OperationAnchor(operation.OperationID, method, path))
+			}
+		}
+	}
+	return sortedAnchors(anchors)
+}
+
+func inheritsServers(operation *openapi3.Operation) bool {
+	return operation.Servers == nil || len(*operation.Servers) == 0
 }
 
 func serverOrigin(servers openapi3.Servers, url string) *openapi3.Origin {
@@ -265,6 +324,14 @@ func (changes structuralChanges) appendFieldChanges(node any, kind string, base,
 			if d.SchemaAdded || d.SchemaDeleted {
 				reportField(name)
 			}
+		case *diff.ServersDiff:
+			switch node.(type) {
+			case *diff.Diff, *diff.PathDiff:
+				// Shared servers are reported with their inheriting Operations.
+			default:
+				changes.appendCollectionChanges(field, codePrefix+name, kind+" "+name,
+					originFieldLocation(base, name), originFieldLocation(revision, name), nil)
+			}
 		default:
 			before, after := originFieldLocation(base, name), originFieldLocation(revision, name)
 			changes.appendCollectionChanges(field, codePrefix+name, kind+" "+name, before, after, nil)
@@ -296,8 +363,8 @@ func (changes structuralChanges) appendCollectionChanges(field reflect.Value, co
 		case "deleted":
 			action = "removed"
 		case "modified":
-			if memberKey != "" && len(changes.revisionAnchors) == 0 {
-				continue // The Contract projection reports fields of modified tags and servers.
+			if memberKey == "name" && len(changes.revisionAnchors) == 0 {
+				continue // The Contract projection reports fields of modified tags.
 			}
 			if projectMember == nil {
 				switch field.Interface().(type) {

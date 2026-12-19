@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/czen/specmoor/internal/specdiff"
 	"github.com/czen/specmoor/internal/testgit"
 )
 
@@ -376,9 +377,18 @@ rules:
     path: /b
     response: {status: 204}
 `)
-	writeGenerationFile(t, root, "revision-path.yaml", "summary: After\n")
+	writeGenerationFile(t, root, "revision-path.yaml", `summary: After
+servers:
+  - url: 'https://{region}.example.com'
+    variables:
+      region: {default: current}
+`)
 	writeGenerationFile(t, root, "base.yaml", strings.ReplaceAll(contract, "revision-path.yaml", "base-path.yaml"))
 	writeGenerationFile(t, root, "base-path.yaml", `summary: Before
+servers:
+  - url: 'https://{region}.example.com'
+    variables:
+      region: {default: previous}
 get:
   responses:
     '204': {description: Empty}
@@ -388,14 +398,19 @@ get:
 	if err != nil {
 		t.Fatal(err)
 	}
-	var anchors [][]string
-	for _, change := range report.Changes {
-		if change.Code == "path-summary-changed" {
-			anchors = append(anchors, change.OperationAnchors)
+	for _, code := range []string{"path-summary-changed", "path-servers-changed"} {
+		var anchors [][]string
+		for _, change := range report.Changes {
+			if change.Code == code {
+				anchors = append(anchors, change.OperationAnchors)
+				if !slices.Equal(change.BaseOperationAnchors, change.OperationAnchors) || len(change.RevisionOperationAnchors) != 0 {
+					t.Errorf("expected only baseline Operations for %s, got %+v", code, change)
+				}
+			}
 		}
-	}
-	if len(anchors) != 2 || !slices.Equal(anchors[0], []string{"GET /a"}) || !slices.Equal(anchors[1], []string{"GET /b"}) {
-		t.Fatalf("expected separate shared summary rows for GET /a and GET /b, got %v", anchors)
+		if len(anchors) != 2 || !slices.Equal(anchors[0], []string{"GET /a"}) || !slices.Equal(anchors[1], []string{"GET /b"}) {
+			t.Errorf("expected separate %s rows for GET /a and GET /b, got %v", code, anchors)
+		}
 	}
 }
 
@@ -443,5 +458,121 @@ rules:
 	change := report.Changes[report.ImpactedRules[0].ChangeIndexes[0]]
 	if change.Code != "api-security-component-api-key-name-changed" || !slices.Equal(change.OperationAnchors, []string{"readProtected"}) {
 		t.Fatalf("unexpected security scheme change %+v", change)
+	}
+}
+
+func TestDiffAttributesContractServerChangesToInheritingRules(t *testing.T) {
+	const revision = `openapi: 3.1.0
+info: {title: Current, version: v1}
+servers:
+  - url: 'https://{region}.example.com'
+    variables:
+      region: {default: current}
+paths:
+  /status:
+    get:
+      operationId: readStatus
+      responses:
+        '204': {description: Empty}
+    post:
+      operationId: updateStatus
+      servers: [{url: 'https://operation.example.com'}]
+      responses:
+        '204': {description: Empty}
+  /local:
+    servers: [{url: 'https://path.example.com'}]
+    get:
+      operationId: readLocal
+      responses:
+        '204': {description: Empty}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: read-status
+    operationId: readStatus
+    response: {status: 204}
+  - id: update-status
+    operationId: updateStatus
+    response: {status: 204}
+  - id: read-local
+    operationId: readLocal
+    response: {status: 204}
+`)
+	baseline := strings.NewReplacer("Current", "Previous", "default: current", "default: previous").Replace(revision)
+	writeGenerationFile(t, root, "base.yaml", baseline)
+	report, err := loadPreparedRuleService(t, root).Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ImpactedRules) != 1 || report.ImpactedRules[0].RuleID != "read-status" ||
+		len(report.ImpactedRules[0].ChangeIndexes) != 1 {
+		t.Fatalf("expected only read-status to be affected by the server change, got %+v", report)
+	}
+	change := report.Changes[report.ImpactedRules[0].ChangeIndexes[0]]
+	if change.Code != "contract-server-variables-changed" || !slices.Equal(change.OperationAnchors, []string{"readStatus"}) {
+		t.Fatalf("expected the Contract server change to affect readStatus, got %+v", change)
+	}
+	if !slices.ContainsFunc(report.Changes, func(change specdiff.Change) bool {
+		return change.Code == "contract-title-changed" && len(change.OperationAnchors) == 0
+	}) {
+		t.Errorf("expected an unattributed Contract title change, got %+v", report.Changes)
+	}
+}
+
+func TestDiffAttributesPathServerChangesToInheritingRules(t *testing.T) {
+	const revision = `openapi: 3.1.0
+info: {title: Service report, version: v1}
+paths:
+  /status:
+    summary: Current
+    servers:
+      - url: 'https://{region}.example.com'
+        variables:
+          region: {default: current}
+    get:
+      operationId: readStatus
+      responses:
+        '204': {description: Empty}
+    post:
+      operationId: updateStatus
+      servers: [{url: 'https://operation.example.com'}]
+      responses:
+        '204': {description: Empty}
+`
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
+rules:
+  - id: read-status
+    operationId: readStatus
+    response: {status: 204}
+  - id: update-status
+    operationId: updateStatus
+    response: {status: 204}
+`)
+	baseline := strings.NewReplacer("Current", "Previous", "default: current", "default: previous").Replace(revision)
+	writeGenerationFile(t, root, "base.yaml", baseline)
+	report, err := loadPreparedRuleService(t, root).Diff(filepath.Join(root, "base.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"read-status":   {"path-servers-changed", "path-summary-changed"},
+		"update-status": {"path-summary-changed"},
+	}
+	if len(report.ImpactedRules) != len(want) {
+		t.Fatalf("expected both Rules to be affected by the Path Item summary, got %+v", report)
+	}
+	for _, impact := range report.ImpactedRules {
+		var codes []string
+		for _, i := range impact.ChangeIndexes {
+			change := report.Changes[i]
+			codes = append(codes, change.Code)
+			if change.Code == "path-servers-changed" && !slices.Equal(change.OperationAnchors, []string{"readStatus"}) {
+				t.Errorf("expected the Path Item server change to affect readStatus, got %+v", change)
+			}
+		}
+		slices.Sort(codes)
+		if !slices.Equal(codes, want[impact.RuleID]) {
+			t.Errorf("changes for %s = %v, want %v", impact.RuleID, codes, want[impact.RuleID])
+		}
 	}
 }
