@@ -108,6 +108,18 @@ func CaptureBody(body []byte, contentType string) *string {
 	}
 	// Go also uses octet-stream as a fallback for text with control bytes, such as JSON text sequences.
 	binarySignature := detected != "application/octet-stream" && detected != "application/xml" && !strings.HasPrefix(detected, "text/")
+	if contentType != "" {
+		switch detected {
+		case "image/bmp", "image/gif", "audio/mpeg", "font/otf", "font/collection", "font/woff", "font/woff2", "application/vnd.ms-fontobject":
+			// Short printable signatures need a binary control byte to override declared text.
+			binarySignature = slices.ContainsFunc(body, func(b byte) bool {
+				return b < ' ' && b != '\t' && b != '\n' && b != '\r' && b != '\f'
+			})
+		case "application/pdf":
+			binarySignature = len(body) >= 9 && body[5] >= '0' && body[5] <= '9' && body[6] == '.' &&
+				body[7] >= '0' && body[7] <= '9' && (body[8] == '\n' || body[8] == '\r')
+		}
+	}
 	if binarySignature || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 ||
 		len(mediaType) > 255 || !textBody(mediaType, params["charset"]) {
 		if mediaType == "" || len(mediaType) > 255 {

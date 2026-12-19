@@ -300,6 +300,7 @@ rules:
 		{"application/vnd.service+cbor-seq; charset=utf-8", ")", "<binary body: 1 bytes, application/vnd.service+cbor-seq>"},
 		{"application/vnd.service.binary", "*", "<binary body: 1 bytes, application/vnd.service.binary>"},
 		{"text/plain", "%PDF-1.0\n%%EOF\n", "<binary body: 15 bytes, text/plain>"},
+		{"text/plain", "BMI is 22", ""},
 		{"text/plain; charset=utf-8", "text é", ""},
 		{"application/x-ndjson", "{\"name\":\"Ada\"}\n{\"name\":\"Lin\"}\n", ""},
 		{"application/graphql; charset=utf-8", "query { member { name } }", ""},
