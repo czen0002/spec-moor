@@ -1,5 +1,16 @@
 # Development log
 
+## 1.11.0 (2026-12-20)
+
+Completed Milestone 1 ticket 12, Reload a Service while preserving its active Snapshot (`2e8c9db`).
+
+- Keep serving the active Snapshot and its pinned Fixture bytes when a reload fails. After a successful swap, let in-flight requests finish on their original Snapshot.
+- Compare captured Contract revisions and run Reconciliation even when the Contract is unchanged or semantic diff is unavailable.
+- Watch active and newly discovered dependencies so repairing a missing file alone can trigger recovery. Recheck inputs before activation, coalesce edits during evaluation and join reload work before shutdown.
+- Preserve explicit startup flags, including zero and false. Warn when server or history settings change and apply them on restart.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. Linux and Windows amd64 zero-CGO cross-builds passed. Native Linux and Windows testing remains pending.
+
 ## 1.10.0 (2026-12-20)
 
 Completed Milestone 1 ticket 11, Record and read bounded local history (`39923aa`).
