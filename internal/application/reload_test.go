@@ -359,8 +359,39 @@ func TestStartReloadsContractReferenceWithDifferentCase(t *testing.T) {
 	events := make(chan application.Event, 8)
 	address := startService(t, root, reloadReporter(events))
 	checkReloadResponse(t, address, `"active"`)
-	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, changed]\n")
+	writeReloadFilePreservingMetadata(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [denied]\n")
+	awaitReload(t, events, "reload-rejected")
+	checkReloadResponse(t, address, `"active"`)
+}
+
+func TestStartReloadsRuleThroughSymlinkAndParent(t *testing.T) {
+	root := reloadServiceFiles(t)
+	if err := os.MkdirAll(filepath.Join(root, "nested", "branch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/branch", filepath.Join(root, "bridge")); err != nil {
+		t.Fatal(err)
+	}
+	ruleFile := filepath.Join(root, ".specmoor", "rules", "items.yaml")
+	target := filepath.Join(root, "nested", "items.yaml")
+	rule, err := os.ReadFile(ruleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ruleFile, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../bridge/../items.yaml", ruleFile); err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, second]\n")
+	replaceReloadFile(t, filepath.Join(root, ".specmoor", "fixtures", "second.json"), `"second"`)
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	checkReloadResponse(t, address, `"active"`)
+	writeReloadFilePreservingMetadata(t, target, strings.ReplaceAll(string(rule), "status.json", "second.json"))
 	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"second"`)
 }
 
 func TestStartReloadsAfterContractAncestorReplacement(t *testing.T) {
@@ -463,17 +494,24 @@ func checkFixtureParentReload(t *testing.T, inLinkTarget bool) {
 	events := make(chan application.Event, 8)
 	address := startService(t, root, reloadReporter(events))
 	checkReloadResponse(t, address, `"active"`)
-	info, err := os.Stat(target)
+	writeReloadFilePreservingMetadata(t, target, `"second"`)
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"second"`)
+}
+
+func writeReloadFilePreservingMetadata(t *testing.T, path, content string) {
+	t.Helper()
+	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Preserve the file identity, size and timestamp so metadata polling cannot catch the edit.
-	if err := os.WriteFile(target, []byte(`"second"`), 0o600); err != nil {
+	if int64(len(content)) != info.Size() {
+		t.Fatalf("test edit changes file size from %d to %d", info.Size(), len(content))
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(target, info.ModTime(), info.ModTime()); err != nil {
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	awaitReload(t, events, "reload-accepted")
-	checkReloadResponse(t, address, `"second"`)
 }

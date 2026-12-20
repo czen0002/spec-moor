@@ -23,12 +23,11 @@ func (p watchPlan) addDependency(dependency inputs.Path) {
 		p.addFixture(dependency)
 		return
 	}
-	name := filepath.Clean(dependency.Name)
-	p.addAliases(name, make(map[string]bool))
-	if dependency.Suffix != "" {
+	name := p.addAliases(dependency.Name)
+	if name != "" && dependency.Suffix != "" {
 		if dir, info := existingDirectory(name); info != nil {
 			p.addDirectory(dir, inputs.Path{Name: dir}, info)
-			p.targets[dir] = dependency.Suffix
+			p.targets[strings.ToLower(dir)] = dependency.Suffix
 		}
 	}
 }
@@ -89,24 +88,52 @@ func (p watchPlan) addFixture(dependency inputs.Path) {
 	}
 }
 
-func (p watchPlan) addAliases(name string, seen map[string]bool) {
-	p.addParent(name)
-	// Track symlinks and their targets, including targets that don't exist yet.
-	for path := name; path != filepath.Dir(path); path = filepath.Dir(path) {
-		target, err := os.Readlink(path)
-		if err != nil || seen[path] {
+func (p watchPlan) addAliases(path string) string {
+	volume := filepath.VolumeName(path)
+	dir := volume + string(os.PathSeparator)
+	parts := strings.Split(filepath.ToSlash(path[len(volume):]), "/")
+	links := 0
+	for len(parts) > 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
 			continue
 		}
-		seen[path] = true
-		p.addParent(path)
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
+		next := filepath.Join(dir, part)
+		info, err := os.Lstat(next)
+		if err != nil || !info.IsDir() || len(parts) == 0 {
+			p.addParent(next)
 		}
-		suffix, err := filepath.Rel(path, name)
-		if err == nil {
-			p.addAliases(filepath.Join(target, suffix), seen)
+		if err != nil {
+			return ""
 		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			if !info.IsDir() && len(parts) != 0 {
+				return ""
+			}
+			dir = next
+			continue
+		}
+		// Resolve the link before interpreting any following parent component.
+		target, err := os.Readlink(next)
+		links++
+		if err != nil || target == "" || links > 64 {
+			return ""
+		}
+		if targetVolume := filepath.VolumeName(target); targetVolume != "" {
+			volume = targetVolume
+			dir = volume + string(os.PathSeparator)
+			target = target[len(volume):]
+		} else if os.IsPathSeparator(target[0]) {
+			dir = volume + string(os.PathSeparator)
+		}
+		parts = append(strings.Split(filepath.ToSlash(target), "/"), parts...)
 	}
+	return dir
 }
 
 func (p watchPlan) addParent(name string) {
@@ -123,6 +150,8 @@ func (p watchPlan) addDirectory(dir string, input inputs.Path, info os.FileInfo)
 }
 
 func (p watchPlan) addTarget(name string) {
+	// Native events may use the filesystem's spelling of a case-insensitive path.
+	name = strings.ToLower(name)
 	if _, found := p.targets[name]; !found {
 		p.targets[name] = ""
 	}

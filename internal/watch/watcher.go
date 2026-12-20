@@ -4,6 +4,7 @@ package watch
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 )
 
 type Watcher struct {
+	add      func(*fsnotify.Watcher, string) error
 	source   *fsnotify.Watcher
 	changed  chan struct{}
 	done     chan struct{}
@@ -22,11 +24,12 @@ type Watcher struct {
 	targets  map[string]string
 	observed map[inputs.Path]observation
 	watched  map[string]os.FileInfo
+	retry    *watchPlan
 	rescan   atomic.Bool
 }
 
 func New() (*Watcher, error) {
-	w := &Watcher{changed: make(chan struct{}, 1)}
+	w := &Watcher{add: (*fsnotify.Watcher).Add, changed: make(chan struct{}, 1)}
 	err := w.replace(watchPlan{})
 	if err != nil {
 		return nil, err
@@ -75,22 +78,27 @@ func (w *Watcher) relevant(name string) bool {
 	name = filepath.Clean(name)
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if _, ok := w.targets[name]; ok {
+	if _, ok := w.targets[strings.ToLower(name)]; ok {
 		return true
 	}
-	suffix := w.targets[filepath.Dir(name)]
+	suffix := w.targets[strings.ToLower(filepath.Dir(name))]
 	return suffix != "" && strings.HasSuffix(name, suffix) && !strings.HasPrefix(filepath.Base(name), ".#")
 }
 
-// InputsChanged checks for changes directory notifications can miss, including
-// ancestor moves and path spellings that differ from native event names.
+// InputsChanged checks for changes directory notifications can miss and retries
+// a failed registration on the coordinator's polling interval.
 func (w *Watcher) InputsChanged() bool {
 	for path, previous := range w.observed {
 		if !previous.same(observe(path)) {
 			return true
 		}
 	}
-	return false
+	if w.retry == nil || w.replace(*w.retry) != nil {
+		return false
+	}
+	w.setTargets(w.retry.targets)
+	w.retry = nil
+	return true
 }
 
 // Update installs the new watch set. Only the reload coordinator calls it.
@@ -109,13 +117,21 @@ func (w *Watcher) Update(paths []inputs.Path) error {
 	w.observed = observed
 
 	var err error
-	if w.rescan.Swap(false) || !w.sameWatches(plan.directories) {
+	if w.rescan.Swap(false) || w.retry != nil || !w.sameWatches(plan.directories) {
 		err = w.replace(plan)
 	}
-	w.mu.Lock()
-	w.targets = plan.targets
-	w.mu.Unlock()
+	w.retry = nil
+	if err != nil {
+		w.retry = &plan
+	}
+	w.setTargets(plan.targets)
 	return err
+}
+
+func (w *Watcher) setTargets(targets map[string]string) {
+	w.mu.Lock()
+	w.targets = maps.Clone(targets)
+	w.mu.Unlock()
 }
 
 func (w *Watcher) sameWatches(directories map[string]watchDirectory) bool {
@@ -142,7 +158,7 @@ func (w *Watcher) replace(plan watchPlan) error {
 	var failures []error
 	for dir, directory := range plan.directories {
 		for info := directory.info; info != nil && watched[dir] == nil; {
-			err := source.Add(dir)
+			err := w.add(source, dir)
 			if err == nil {
 				watched[dir] = info
 				break
@@ -163,11 +179,16 @@ func (w *Watcher) replace(plan watchPlan) error {
 			}
 		}
 	}
+	if err := errors.Join(failures...); err != nil {
+		source.Close()
+		<-done
+		return err
+	}
 	// Keep the previous watcher alive until its replacement is registered.
 	if w.source != nil {
 		w.source.Close()
 		<-w.done
 	}
 	w.source, w.done, w.watched = source, done, watched
-	return errors.Join(failures...)
+	return nil
 }

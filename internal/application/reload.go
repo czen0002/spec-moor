@@ -11,6 +11,7 @@ import (
 	"github.com/czen/specmoor/internal/inputs"
 	"github.com/czen/specmoor/internal/reconciliation"
 	"github.com/czen/specmoor/internal/runtime"
+	"github.com/czen/specmoor/internal/specdiff"
 )
 
 const reloadDebounce = 150 * time.Millisecond
@@ -163,17 +164,7 @@ func (r *reloadCoordinator) evaluate(capture *inputs.Capture) (*Service, Event) 
 		if err != nil {
 			event.Warnings = append(event.Warnings, "semantic diff unavailable for the captured Contracts")
 		} else {
-			changes := make([]ReloadChange, 0, len(diff.Changes))
-			for _, change := range diff.Changes {
-				changes = append(changes, ReloadChange{
-					Code: change.Code, Breaking: change.Breaking, OperationAnchors: change.OperationAnchors,
-					BaseLocation: change.BaseLocation, RevisionLocation: change.RevisionLocation,
-				})
-			}
-			event.Diff = &ReloadDiff{
-				BreakingCount: diff.BreakingCount, Changes: changes,
-				ImpactedRules: reconciliation.ImpactedRules(active.Contract(), candidate.ruleEngine, diff),
-			}
+			event.Diff = projectReloadDiff(diff, reconciliation.ImpactedRules(active.Contract(), candidate.ruleEngine, diff))
 		}
 	}
 	result, err := candidate.Reconcile(active.Contract(), r.mode)
@@ -188,4 +179,15 @@ func (r *reloadCoordinator) evaluate(capture *inputs.Capture) (*Service, Event) 
 		event.Type = "reload-accepted"
 	}
 	return candidate, event
+}
+
+func projectReloadDiff(diff specdiff.Report, impacted []reconciliation.RuleImpact) *ReloadDiff {
+	changes := make([]ReloadChange, 0, len(diff.Changes))
+	for _, change := range diff.Changes {
+		changes = append(changes, ReloadChange{
+			Code: change.Code, Breaking: change.Breaking, OperationAnchors: change.OperationAnchors,
+			BaseLocation: change.BaseLocation, RevisionLocation: change.RevisionLocation,
+		})
+	}
+	return &ReloadDiff{BreakingCount: diff.BreakingCount, Changes: changes, ImpactedRules: impacted}
 }

@@ -1,8 +1,10 @@
 package watch
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,4 +55,106 @@ func TestWatcherRequestsRescanAfterOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitChange()
+}
+
+func TestWatcherSignalsWhenMissingSymlinkTargetIsCreated(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	if err := os.MkdirAll(filepath.Join(nested, "branch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/branch", filepath.Join(root, "bridge")); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias.yaml")
+	if err := os.Symlink("bridge/../status.yaml", alias); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watcher.Close)
+	if err := watcher.Update([]inputs.Path{{Name: alias}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "status.yaml"), []byte("repaired"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-watcher.Changed():
+	case <-time.After(time.Second):
+		t.Fatal("watcher did not report creation at the symlink target")
+	}
+}
+
+func TestWatcherKeepsActiveCoverageDuringRegistrationFailure(t *testing.T) {
+	active := filepath.Join(t.TempDir(), "active.yaml")
+	attempted := filepath.Join(t.TempDir(), "attempted.yaml")
+	for _, path := range []string{active, attempted} {
+		if err := os.WriteFile(path, []byte("before"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watcher, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watcher.Close)
+	if err := watcher.Update([]inputs.Path{{Name: active}}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := true
+	watcher.add = func(source *fsnotify.Watcher, dir string) error {
+		if blocked {
+			return syscall.ENOSPC
+		}
+		return source.Add(dir)
+	}
+	dependencies := []inputs.Path{{Name: active}, {Name: attempted}}
+	if err := watcher.Update(dependencies); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("registration error = %v, want ENOSPC", err)
+	}
+	if watcher.InputsChanged() {
+		t.Fatal("unchanged inputs triggered another evaluation during registration failure")
+	}
+	if err := os.WriteFile(active, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-watcher.Changed():
+	case <-time.After(time.Second):
+		t.Fatal("registration failure dropped native coverage for the active file")
+	}
+	if err := watcher.Update(dependencies); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("registration error = %v, want ENOSPC", err)
+	}
+	if err := os.WriteFile(attempted, []byte("repair"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !watcher.InputsChanged() {
+		t.Fatal("registration failure dropped fallback coverage for the attempted file")
+	}
+	if err := watcher.Update(dependencies); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("registration error = %v, want ENOSPC", err)
+	}
+	blocked = false
+	if !watcher.InputsChanged() {
+		t.Fatal("successful registration did not request another evaluation")
+	}
+	if watcher.InputsChanged() {
+		t.Fatal("successful registration requested more than one evaluation")
+	}
+	select {
+	case <-watcher.Changed():
+	default:
+	}
+	if err := os.WriteFile(attempted, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-watcher.Changed():
+	case <-time.After(time.Second):
+		t.Fatal("watcher did not report a change to the newly registered input")
+	}
 }
