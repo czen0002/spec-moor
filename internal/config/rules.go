@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/czen/specmoor/internal/inputs"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -123,8 +124,16 @@ type bodyPredicateYAML struct {
 
 // LoadRules reads rules/*.yaml in lexical order from the Service directory.
 func LoadRules(directory string) ([]Rule, error) {
+	return LoadRuleInputs(directory, nil)
+}
+
+func LoadRuleInputs(directory string, capture *inputs.Capture) ([]Rule, error) {
 	dir := filepath.Join(directory, "rules")
-	entries, err := os.ReadDir(dir)
+	names, err := ruleNames(dir)
+	capture.Record(inputs.Path{Name: dir, Suffix: ".yaml"}, []byte(strings.Join(names, "\x00")), err, func() ([]byte, error) {
+		names, err := ruleNames(dir)
+		return []byte(strings.Join(names, "\x00")), err
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -134,12 +143,13 @@ func LoadRules(directory string) ([]Rule, error) {
 
 	var rules []Rule
 	ids := make(map[string]string)
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" {
-			continue
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		data, err := capture.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("load Rules %q: %w", path, err)
 		}
-		path := filepath.Join(dir, entry.Name())
-		fileRules, err := readRules(path)
+		fileRules, err := readRules(path, data)
 		if err != nil {
 			return nil, fmt.Errorf("load Rules %q: %w", path, err)
 		}
@@ -154,11 +164,22 @@ func LoadRules(directory string) ([]Rule, error) {
 	return rules, nil
 }
 
-func readRules(path string) ([]Rule, error) {
-	data, err := os.ReadFile(path)
+func ruleNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && filepath.Ext(name) == ".yaml" && !strings.HasPrefix(name, ".#") {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func readRules(path string, data []byte) ([]Rule, error) {
 	var file ruleFile
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)

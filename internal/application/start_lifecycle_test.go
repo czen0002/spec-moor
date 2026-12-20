@@ -9,6 +9,8 @@ import (
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/inputs"
+	"github.com/czen/specmoor/internal/watch"
 )
 
 func TestCandidateReleasesCompiledContractOnStartupFailure(t *testing.T) {
@@ -45,8 +47,8 @@ paths:
 			}
 
 			releases := 0
-			compile := func(path string) (*contract.Contract, libopenapi.CompiledContract, func(), error) {
-				compiled, validator, release, err := (libopenapi.Loader{}).Compile(path)
+			compile := func(path string, capture *inputs.Capture) (*contract.Contract, libopenapi.CompiledContract, func(), error) {
+				compiled, validator, release, err := (libopenapi.Loader{}).CompileInputs(path, capture)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -58,7 +60,7 @@ paths:
 					release()
 				}, err
 			}
-			err := start(t.Context(), StartOptions{ConfigDir: dir}, func(Event) { t.Error("failed candidate emitted an event") }, compile)
+			err := start(t.Context(), StartOptions{ConfigDir: dir}, func(Event) { t.Error("failed candidate emitted an event") }, compile, func() (reloadWatcher, error) { return watch.New() })
 			if err == nil || !strings.Contains(err.Error(), tc.want) || releases != 1 {
 				t.Fatalf("startup failed with %v and %d releases, want %q and one release", err, releases, tc.want)
 			}

@@ -10,6 +10,7 @@ import (
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
+	"github.com/czen/specmoor/internal/inputs"
 	"github.com/czen/specmoor/internal/rules"
 	"github.com/czen/specmoor/internal/validation"
 )
@@ -26,18 +27,18 @@ type Service struct {
 	release        func()
 }
 
-type compileContract func(string) (*contract.Contract, libopenapi.CompiledContract, func(), error)
+type compileContract func(string, *inputs.Capture) (*contract.Contract, libopenapi.CompiledContract, func(), error)
 
 func LoadService(startDir, configDir string) (*Service, error) {
-	return loadService(startDir, configDir, (libopenapi.Loader{}).Compile)
-}
-
-func loadService(startDir, configDir string, compile compileContract) (*Service, error) {
 	cfg, err := config.LoadService(startDir, configDir)
 	if err != nil {
 		return nil, err
 	}
-	c, validator, release, err := compile(cfg.Contract)
+	return compileService(cfg, (libopenapi.Loader{}).CompileInputs, nil)
+}
+
+func compileService(cfg config.Service, compile compileContract, capture *inputs.Capture) (*Service, error) {
+	c, validator, release, err := compile(cfg.Contract, capture)
 	if err != nil {
 		if release != nil {
 			release()
@@ -67,7 +68,7 @@ func loadService(startDir, configDir string, compile compileContract) (*Service,
 		aliases[anchor] = key
 		service.OperationModes[anchor] = cfg.Operations[key].ValidationMode
 	}
-	service.ruleEngine, err = rules.Load(cfg.Directory, c)
+	service.ruleEngine, err = rules.LoadInputs(cfg.Directory, c, capture)
 	if err != nil {
 		service.Close()
 		return nil, err

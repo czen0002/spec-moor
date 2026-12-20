@@ -746,11 +746,16 @@ const startSettings = "version: 1\ncontract: ../contract.yaml\nserver: {port: 0}
 
 func startService(t *testing.T, root string, report func(application.Event)) string {
 	t.Helper()
+	return startServiceWithOptions(t, application.StartOptions{StartDir: root}, report)
+}
+
+func startServiceWithOptions(t *testing.T, options application.StartOptions, report func(application.Event)) string {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- application.Start(ctx, application.StartOptions{StartDir: root}, func(event application.Event) {
+		done <- application.Start(ctx, options, func(event application.Event) {
 			if event.Type == "listener-ready" {
 				ready <- event.Address
 			}

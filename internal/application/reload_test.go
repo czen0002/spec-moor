@@ -1,0 +1,350 @@
+package application_test
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/czen/specmoor/internal/application"
+	"github.com/czen/specmoor/internal/config"
+)
+
+const reloadContract = `openapi: 3.1.0
+info: {title: Reload, version: '1'}
+paths:
+  /items:
+    get:
+      operationId: items
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./status.yaml
+`
+
+func TestStartReloadsAfterReconciliationRejectsChangedFixture(t *testing.T) {
+	root := reloadServiceFiles(t)
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	checkReloadResponse(t, address, `"active"`)
+	old := holdReloadRequest(t, address)
+	replaceReloadFile(t, filepath.Join(root, ".specmoor", "fixtures", "status.json"), `"repaired"`)
+	rejected := awaitReload(t, events, "reload-rejected")
+	if rejected.Reconciliation == nil || rejected.Reconciliation.ConflictCount != 1 {
+		t.Fatalf("reload diagnostic = %+v, want one conflict", rejected)
+	}
+	checkReloadResponse(t, address, `"active"`)
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, repaired]\n")
+	accepted := awaitReload(t, events, "reload-accepted")
+	if accepted.Diff == nil || len(accepted.Diff.ImpactedRules) != 1 || accepted.Diff.ImpactedRules[0].RuleID != "status" {
+		t.Fatalf("reload diff = %+v, want impact on the status Rule", accepted.Diff)
+	}
+	checkReloadResponse(t, address, `"repaired"`)
+	old()
+}
+
+func holdReloadRequest(t *testing.T, address string) func() {
+	t.Helper()
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET /items HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: 1\r\nConnection: close\r\n\r\n", address); err != nil {
+		t.Fatal(err)
+	}
+	stream := bufio.NewReader(conn)
+	response, err := http.ReadResponse(stream, nil)
+	if err != nil || response.StatusCode != http.StatusContinue {
+		t.Fatalf("waiting for request body: response = %v, err = %v", response, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := io.WriteString(conn, "x"); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK || string(body) != `"active"` {
+			t.Fatalf("in-flight request returned %d %s, err = %v", response.StatusCode, body, err)
+		}
+	}
+}
+
+func TestStartRecoversWhenNewContractDependencyIsRepaired(t *testing.T) {
+	for _, defect := range []string{"missing", "malformed"} {
+		t.Run(defect, func(t *testing.T) {
+			root := reloadServiceFiles(t)
+			dependency := filepath.Join(root, "new", "nested", "status.yaml")
+			if defect == "malformed" {
+				if err := os.MkdirAll(filepath.Dir(dependency), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				replaceReloadFile(t, dependency, "not: [valid")
+			}
+			events := make(chan application.Event, 8)
+			address := startService(t, root, reloadReporter(events))
+
+			replaceReloadFile(t, filepath.Join(root, "contract.yaml"), strings.ReplaceAll(reloadContract, "./status.yaml", "./new/nested/status.yaml"))
+			rejected := awaitReload(t, events, "reload-rejected")
+			if rejected.Reason != "contract-load-failed" {
+				t.Fatalf("rejection reason = %q", rejected.Reason)
+			}
+			checkReloadResponse(t, address, `"active"`)
+
+			if defect == "missing" {
+				// The rejected Contract no longer references the active schema.
+				replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, old-only]\n")
+				awaitReload(t, events, "reload-rejected")
+				checkReloadResponse(t, address, `"active"`)
+			}
+			if err := os.MkdirAll(filepath.Dir(dependency), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			replaceReloadFile(t, dependency, "type: string\nenum: [active]\n")
+			awaitReload(t, events, "reload-accepted")
+			checkReloadResponse(t, address, `"active"`)
+		})
+	}
+}
+
+func TestStartRecoversWhenMissingFixtureRootAndTargetAreCreated(t *testing.T) {
+	root := reloadServiceFiles(t)
+	dir := filepath.Join(root, ".specmoor", "fixtures")
+	rulePath := filepath.Join(root, ".specmoor", "rules", "items.yaml")
+	rule, err := os.ReadFile(rulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rulePath); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	replaceReloadFile(t, rulePath, string(rule))
+	awaitReload(t, events, "reload-rejected")
+
+	nested := filepath.Join(dir, "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/missing.json", filepath.Join(dir, "status.json")); err != nil {
+		t.Fatal(err)
+	}
+	awaitReload(t, events, "reload-rejected")
+	replaceReloadFile(t, filepath.Join(nested, "missing.json"), `"active"`)
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"active"`)
+}
+
+func TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced(t *testing.T) {
+	root := reloadServiceFiles(t)
+	dir := filepath.Join(root, ".specmoor", "fixtures")
+	nested := filepath.Join(dir, "nested")
+	target := filepath.Join(nested, "data.json")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "status.json"), target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/data.json", filepath.Join(dir, "status.json")); err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, changed]\n")
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+
+	if err := os.Rename(nested, nested+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, target, `"changed"`)
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"changed"`)
+
+	replaceReloadFile(t, target, `"active"`)
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"active"`)
+}
+
+func TestStartReconcilesWhenSemanticDiffIsUnavailable(t *testing.T) {
+	root := reloadServiceFiles(t)
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	// The Contract loader accepts a numeric info.version, which the diff parser rejects.
+	divergent := strings.Replace(reloadContract, "version: '1'", "version: 2", 1)
+	replaceReloadFile(t, filepath.Join(root, "contract.yaml"), divergent)
+	accepted := awaitReload(t, events, "reload-accepted")
+	if accepted.Reconciliation == nil || !accepted.Reconciliation.Passed() ||
+		!strings.Contains(strings.Join(accepted.Warnings, "\n"), "semantic diff unavailable") {
+		t.Fatalf("reload event = %+v, want successful Reconciliation and a diff warning", accepted)
+	}
+	checkReloadResponse(t, address, `"active"`)
+}
+
+func TestStartKeepsExplicitFlagsAndStartupSettingsAcrossReloads(t *testing.T) {
+	const initial = `version: 1
+contract: ../contract.yaml
+server: {host: "192.0.2.1", port: 9211}
+generation: {seed: 7, ignoreExamples: true}
+history: {maxEntries: 2}
+`
+	contract := strings.Replace(fallbackContract, "              examples:", "              example: example\n              examples:", 1)
+	root := writeRuleService(t, initial, contract, "version: 1\nrules: []\n")
+	var seed int64
+	port, host, ignore := 0, "127.0.0.1", false
+	events := make(chan application.Event, 8)
+	ready := make(chan int64, 1)
+	address := startServiceWithOptions(t, application.StartOptions{
+		StartDir: root, Host: &host, Port: &port, Seed: &seed, IgnoreExamples: &ignore, Mode: config.Warning,
+	}, func(event application.Event) {
+		if event.Type == "listener-ready" {
+			ready <- event.GenerationSeed
+		}
+		reloadReporter(events)(event)
+	})
+	baseSeed := <-ready
+	if baseSeed == 0 || baseSeed == 7 {
+		t.Fatalf("startup seed = %d, want process fallback", baseSeed)
+	}
+	checkExample := func() {
+		t.Helper()
+		response, body := exchange(t, address, "GET", "/sample", nil, nil)
+		if response.StatusCode != http.StatusOK || body != `"example"` {
+			t.Fatalf("response = HTTP %d %s, want the Contract example", response.StatusCode, body)
+		}
+	}
+	checkExample()
+
+	path := filepath.Join(root, ".specmoor", "service.yaml")
+	replaceReloadFile(t, path, initial+"validation: {mode: disabled}\n")
+	accepted := awaitReload(t, events, "reload-accepted")
+	if len(accepted.Warnings) != 0 || accepted.GenerationSeed != baseSeed {
+		t.Fatalf("reload with unchanged restart settings = %+v", accepted)
+	}
+	response, body := exchange(t, address, "GET", "/sample", http.Header{"Accept": {"text/xml"}}, nil)
+	if response.StatusCode != http.StatusOK || body != `"example"` {
+		t.Fatalf("warning mode after reload = HTTP %d %s", response.StatusCode, body)
+	}
+
+	updated := strings.NewReplacer("192.0.2.1", "192.0.2.2", "9211", "9212", "seed: 7", "seed: 22",
+		"maxEntries: 2", "maxEntries: 50, captureBodies: true").Replace(initial)
+	replaceReloadFile(t, path, updated)
+	accepted = awaitReload(t, events, "reload-accepted")
+	if accepted.GenerationSeed != baseSeed || len(accepted.Warnings) != 2 ||
+		!strings.Contains(accepted.Warnings[0], "server") || !strings.Contains(accepted.Warnings[1], "history") {
+		t.Fatalf("reload with changed restart settings = %+v", accepted)
+	}
+	checkExample()
+	for deadline := time.Now().Add(time.Second); ; {
+		logs, err := application.ListLogs(t.Context(), application.ListLogsOptions{StartDir: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logs) > 2 {
+			t.Fatalf("history exceeded startup retention limit: %d", len(logs))
+		}
+		if len(logs) == 2 {
+			for _, entry := range logs {
+				if entry.RequestBody != nil || entry.ResponseBody != nil || entry.InboundMode == nil || *entry.InboundMode != config.Warning {
+					t.Fatalf("history settings or mode changed during reload: %+v", entry)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("history did not record two requests")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func reloadServiceFiles(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"contract.yaml":          reloadContract,
+		"status.yaml":            "type: string\nenum: [active]\n",
+		".specmoor/service.yaml": startSettings,
+		".specmoor/rules/items.yaml": `version: 1
+rules:
+  - id: status
+    operationId: items
+    response: {status: 200, fixture: status.json, headers: {Content-Type: application/json}}
+`,
+		".specmoor/fixtures/status.json": `"active"`,
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func reloadReporter(events chan<- application.Event) func(application.Event) {
+	return func(event application.Event) {
+		switch event.Type {
+		case "reload-accepted", "reload-rejected":
+			events <- event
+		}
+	}
+}
+
+func awaitReload(t *testing.T, events <-chan application.Event, kind string) application.Event {
+	t.Helper()
+	select {
+	case event := <-events:
+		if event.Type != kind {
+			t.Fatalf("event = %+v, want %s", event, kind)
+		}
+		return event
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", kind)
+		return application.Event{}
+	}
+}
+
+func checkReloadResponse(t *testing.T, address, want string) {
+	t.Helper()
+	response, body := exchange(t, address, "GET", "/items", nil, nil)
+	if response.StatusCode != 200 || body != want {
+		t.Fatalf("Service responded with HTTP %d %s, want HTTP 200 %s", response.StatusCode, body, want)
+	}
+}
+
+func replaceReloadFile(t *testing.T, path, content string) {
+	t.Helper()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}

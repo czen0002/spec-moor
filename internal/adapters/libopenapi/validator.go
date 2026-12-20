@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
+	"github.com/czen/specmoor/internal/inputs"
 	"github.com/czen/specmoor/internal/validation"
 	"github.com/pb33f/jsonschema/v6"
 	parser "github.com/pb33f/libopenapi"
@@ -30,9 +32,21 @@ type CompiledContract interface {
 
 // Compile loads a Contract and retains its private validator and parser state.
 func (l Loader) Compile(path string) (*contract.Contract, CompiledContract, func(), error) {
+	return l.CompileInputs(path, nil)
+}
+
+func (l Loader) CompileInputs(path string, capture *inputs.Capture) (*contract.Contract, CompiledContract, func(), error) {
+	read := func(path string) ([]byte, fs.FileInfo, error) {
+		data, info, err := readSource(path)
+		capture.Record(inputs.Path{Name: path}, data, err, func() ([]byte, error) {
+			data, _, err := readSource(path)
+			return data, err
+		})
+		return data, info, err
+	}
 	var adapter *requestValidator
 	var release func()
-	c, err := l.load(path, readSource, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
+	c, err := l.load(path, read, func(doc parser.Document, model *v3.Document, sources *sourceReader) {
 		modelView := *model
 		modelView.Servers = nil
 		// Directional checks use the decoded body to keep undeclared headers and

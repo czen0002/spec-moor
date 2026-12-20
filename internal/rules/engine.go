@@ -7,6 +7,7 @@ import (
 
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/inputs"
 )
 
 // Engine owns the compiled Rules of one candidate Snapshot.
@@ -46,12 +47,16 @@ func (r *Rule) Operation() (contract.Operation, bool) {
 
 // Load compiles all Rule files for the given Contract.
 func Load(directory string, c *contract.Contract) (*Engine, error) {
-	definitions, err := config.LoadRules(directory)
+	return LoadInputs(directory, c, nil)
+}
+
+func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture) (*Engine, error) {
+	definitions, err := config.LoadRuleInputs(directory, capture)
 	if err != nil {
 		return nil, err
 	}
 	engine := &Engine{byOperation: make(map[contract.Operation][]*Rule)}
-	fixtures := fixtureLoader{directory: directory}
+	fixtures := fixtureLoader{directory: directory, capture: capture}
 	defer fixtures.close()
 	for _, definition := range definitions {
 		predicates, err := compilePredicates(definition.Predicates)

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/czen/specmoor/internal/inputs"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -66,12 +66,20 @@ type OperationOverride struct {
 
 // LoadService reads service.yaml from the explicit configuration directory or discovers it from startDir.
 func LoadService(startDir, explicitDir string) (Service, error) {
+	return LoadServiceInputs(startDir, explicitDir, nil)
+}
+
+func LoadServiceInputs(startDir, explicitDir string, capture *inputs.Capture) (Service, error) {
 	dir, err := serviceDirectory(startDir, explicitDir)
 	if err != nil {
 		return Service{}, err
 	}
 	path := filepath.Join(dir, "service.yaml")
-	service, err := readService(path)
+	data, err := capture.ReadFile(path)
+	if err != nil {
+		return Service{}, fmt.Errorf("load Service configuration %q: %w", path, err)
+	}
+	service, err := readService(data)
 	if err != nil {
 		return Service{}, fmt.Errorf("load Service configuration %q: %w", path, err)
 	}
@@ -83,12 +91,7 @@ func LoadService(startDir, explicitDir string) (Service, error) {
 	return service, nil
 }
 
-func readService(path string) (Service, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Service{}, err
-	}
-
+func readService(data []byte) (Service, error) {
 	service := Service{
 		Server:     Server{Host: "127.0.0.1", Port: 8080},
 		Validation: Validation{Mode: Strict, Security: "presence"},

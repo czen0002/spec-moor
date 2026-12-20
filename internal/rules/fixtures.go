@@ -6,11 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/czen/specmoor/internal/inputs"
 )
 
 // fixtureLoader pins each referenced file once while compiling a Snapshot.
 type fixtureLoader struct {
 	directory string
+	capture   *inputs.Capture
 	root      *os.Root
 	byPath    map[string][]byte
 	files     []pinnedFixture
@@ -21,9 +24,19 @@ type pinnedFixture struct {
 	data []byte
 }
 
-func (f *fixtureLoader) pin(path string) ([]byte, error) {
+func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 	if !filepath.IsLocal(path) {
 		return nil, fmt.Errorf("Fixture %q must be relative to the Fixture root", path)
+	}
+	if f.capture != nil {
+		defer func() {
+			root := filepath.Join(f.directory, "fixtures")
+			f.capture.Record(inputs.Path{Name: filepath.Join(root, path), Boundary: root}, data, err, func() ([]byte, error) {
+				check := fixtureLoader{directory: f.directory}
+				defer check.close()
+				return check.pin(path)
+			})
+		}()
 	}
 	if f.root == nil {
 		root, err := openFixtureRoot(f.directory)

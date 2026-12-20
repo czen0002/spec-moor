@@ -10,10 +10,13 @@ import (
 
 const shutdownTimeout = 10 * time.Second
 
-type Server struct{ http.Server }
+type Server struct {
+	http.Server
+	BeforeDrain func()
+}
 
 func NewServer(holder *Holder, history *History) *Server {
-	return &Server{http.Server{
+	return &Server{Server: http.Server{
 		Handler:                      handler{holder: holder, history: history},
 		DisableGeneralOptionsHandler: true,
 		ReadHeaderTimeout:            5 * time.Second,
@@ -43,6 +46,9 @@ func (s *Server) Run(ctx context.Context, listener net.Listener, ready func()) e
 	select {
 	case serveErr = <-done:
 	case <-ctx.Done():
+	}
+	if s.BeforeDrain != nil {
+		s.BeforeDrain()
 	}
 	drainCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
