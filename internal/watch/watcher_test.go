@@ -88,6 +88,35 @@ func TestWatcherSignalsWhenMissingSymlinkTargetIsCreated(t *testing.T) {
 	}
 }
 
+func TestWatcherRegistersVolumeRootForTopLevelDependencies(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.VolumeName(temp) + string(os.PathSeparator)
+	dependency := filepath.Join(root, filepath.Base(filepath.Dir(temp)))
+	for _, path := range []string{dependency + ".yaml", filepath.Join(dependency, "contract.yaml")} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			watcher, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(watcher.Close)
+			var attempts []string
+			watcher.add = func(_ *fsnotify.Watcher, dir string) error {
+				attempts = append(attempts, dir)
+				if len(attempts) > 1 {
+					t.Fatal("watch registration retried past the volume root")
+				}
+				return os.ErrPermission
+			}
+			if err := watcher.Update([]inputs.Path{{Name: path}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(attempts) != 1 || attempts[0] != root {
+				t.Fatalf("watch registration attempted %v, want [%s]", attempts, root)
+			}
+		})
+	}
+}
+
 func TestWatcherKeepsActiveCoverageDuringRegistrationFailure(t *testing.T) {
 	active := filepath.Join(t.TempDir(), "active.yaml")
 	attempted := filepath.Join(t.TempDir(), "attempted.yaml")

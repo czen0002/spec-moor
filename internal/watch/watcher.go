@@ -78,10 +78,10 @@ func (w *Watcher) relevant(name string) bool {
 	name = filepath.Clean(name)
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if _, ok := w.targets[strings.ToLower(name)]; ok {
+	if _, ok := w.targets[eventPathKey(name)]; ok {
 		return true
 	}
-	suffix := w.targets[strings.ToLower(filepath.Dir(name))]
+	suffix := w.targets[eventPathKey(filepath.Dir(name))]
 	return suffix != "" && strings.HasSuffix(name, suffix) && !strings.HasPrefix(filepath.Base(name), ".#")
 }
 

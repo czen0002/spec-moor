@@ -349,19 +349,35 @@ func replaceReloadFile(t *testing.T, path, content string) {
 	}
 }
 
-func TestStartReloadsContractReferenceWithDifferentCase(t *testing.T) {
-	root := reloadServiceFiles(t)
-	want := filepath.Join(root, "STATUS.yaml")
-	if _, err := os.Stat(want); err != nil {
-		t.Skip("case-sensitive filesystem")
+func TestStartReloadsContractReferenceWithAlternateSpelling(t *testing.T) {
+	for _, test := range []struct {
+		name, stored, reference string
+	}{
+		{"case", "status.yaml", "STATUS.yaml"},
+		{"Unicode normalization", "café.yaml", "cafe\u0301.yaml"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := reloadServiceFiles(t)
+			stored := filepath.Join(root, test.stored)
+			if stored != filepath.Join(root, "status.yaml") {
+				if err := os.Rename(filepath.Join(root, "status.yaml"), stored); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, test.reference)); os.IsNotExist(err) {
+				t.Skip("filesystem distinguishes the alternate spelling")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			replaceReloadFile(t, filepath.Join(root, "contract.yaml"), strings.ReplaceAll(reloadContract, "./status.yaml", "./"+test.reference))
+			events := make(chan application.Event, 8)
+			address := startService(t, root, reloadReporter(events))
+			checkReloadResponse(t, address, `"active"`)
+			writeReloadFilePreservingMetadata(t, stored, "type: string\nenum: [denied]\n")
+			awaitReload(t, events, "reload-rejected")
+			checkReloadResponse(t, address, `"active"`)
+		})
 	}
-	replaceReloadFile(t, filepath.Join(root, "contract.yaml"), strings.ReplaceAll(reloadContract, "./status.yaml", "./STATUS.yaml"))
-	events := make(chan application.Event, 8)
-	address := startService(t, root, reloadReporter(events))
-	checkReloadResponse(t, address, `"active"`)
-	writeReloadFilePreservingMetadata(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [denied]\n")
-	awaitReload(t, events, "reload-rejected")
-	checkReloadResponse(t, address, `"active"`)
 }
 
 func TestStartReloadsRuleThroughSymlinkAndParent(t *testing.T) {

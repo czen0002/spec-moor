@@ -3,9 +3,11 @@ package watch
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/czen/specmoor/internal/inputs"
+	"golang.org/x/text/unicode/norm"
 )
 
 type watchPlan struct {
@@ -27,7 +29,7 @@ func (p watchPlan) addDependency(dependency inputs.Path) {
 	if name != "" && dependency.Suffix != "" {
 		if dir, info := existingDirectory(name); info != nil {
 			p.addDirectory(dir, inputs.Path{Name: dir}, info)
-			p.targets[strings.ToLower(dir)] = dependency.Suffix
+			p.targets[eventPathKey(dir)] = dependency.Suffix
 		}
 	}
 }
@@ -150,11 +152,18 @@ func (p watchPlan) addDirectory(dir string, input inputs.Path, info os.FileInfo)
 }
 
 func (p watchPlan) addTarget(name string) {
-	// Native events may use the filesystem's spelling of a case-insensitive path.
-	name = strings.ToLower(name)
+	name = eventPathKey(name)
 	if _, found := p.targets[name]; !found {
 		p.targets[name] = ""
 	}
+}
+
+func eventPathKey(name string) string {
+	// macOS filesystems may report a canonically equivalent Unicode spelling.
+	if runtime.GOOS == "darwin" {
+		name = norm.NFD.String(name)
+	}
+	return strings.ToLower(name)
 }
 
 func nearestParent(name string) (dir, child string, info os.FileInfo) {
@@ -169,8 +178,7 @@ func nearestParent(name string) (dir, child string, info os.FileInfo) {
 
 func existingDirectory(path string) (string, os.FileInfo) {
 	resolved, err := filepath.EvalSymlinks(path)
-	// Watching a volume root can register unrelated files on macOS.
-	if err != nil || resolved == filepath.Dir(resolved) {
+	if err != nil {
 		return "", nil
 	}
 	info, err := os.Stat(resolved)
