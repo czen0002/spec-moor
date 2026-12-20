@@ -1,5 +1,16 @@
 # Development log
 
+## 1.10.0 (2026-12-20)
+
+Completed Milestone 1 ticket 11, Record and read bounded local history (`39923aa`).
+
+- Record requests and Contract Violations in SQLite WAL. Preserve each direction's validation mode and the combined validation status. Read history through `ListLogs` while the Service runs.
+- Mask known credentials and omit bodies by default. Opt-in capture keeps up to 64 KiB per direction and uses placeholders for binary payloads. Captured bodies can contain credentials echoed by a Rule.
+- Write the HTTP response and release the Snapshot lease before persisting history. Give the write and pruning transaction one 500 ms budget. Roll back on failure and report a safe diagnostic.
+- Enforce `history.maxEntries` before the Service starts listening and on every successful write. Remove associated violations when pruning requests.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0. Linux and Windows amd64 zero-CGO cross-builds passed. Native Linux and Windows testing remains pending.
+
 ## 1.9.0 (2026-12-19)
 
 Completed Milestone 1 ticket 10, Start a Service and serve through a Snapshot (`0a72193`).
