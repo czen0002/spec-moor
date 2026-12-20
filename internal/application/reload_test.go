@@ -348,3 +348,132 @@ func replaceReloadFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartReloadsContractReferenceWithDifferentCase(t *testing.T) {
+	root := reloadServiceFiles(t)
+	want := filepath.Join(root, "STATUS.yaml")
+	if _, err := os.Stat(want); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	replaceReloadFile(t, filepath.Join(root, "contract.yaml"), strings.ReplaceAll(reloadContract, "./status.yaml", "./STATUS.yaml"))
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	checkReloadResponse(t, address, `"active"`)
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, changed]\n")
+	awaitReload(t, events, "reload-accepted")
+}
+
+func TestStartReloadsAfterContractAncestorReplacement(t *testing.T) {
+	root := reloadServiceFiles(t)
+	deep := filepath.Join(root, "contract-sources", "deep")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, filepath.Join(deep, "contract.yaml"), reloadContract)
+	replaceReloadFile(t, filepath.Join(deep, "status.yaml"), "type: string\nenum: [active]\n")
+	replaceReloadFile(t, filepath.Join(root, ".specmoor", "service.yaml"), strings.ReplaceAll(startSettings, "../contract.yaml", "../contract-sources/deep/contract.yaml"))
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	checkReloadResponse(t, address, `"active"`)
+	if err := os.Rename(filepath.Dir(deep), filepath.Dir(deep)+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, filepath.Join(deep, "contract.yaml"), reloadContract)
+	replaceReloadFile(t, filepath.Join(deep, "status.yaml"), "type: string\nenum: [active, changed]\n")
+	awaitReload(t, events, "reload-accepted")
+}
+
+func TestStartRecoversWhenContractDirectoryPermissionsAreRepaired(t *testing.T) {
+	root := reloadServiceFiles(t)
+	dir := filepath.Join(root, "inaccessible")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contractFile := filepath.Join(dir, "contract.yaml")
+	replaceReloadFile(t, contractFile, reloadContract)
+	replaceReloadFile(t, filepath.Join(dir, "status.yaml"), "type: string\nenum: [active]\n")
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := os.ReadFile(contractFile); err == nil {
+		t.Skip("directory remains accessible")
+	}
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	replaceReloadFile(t, filepath.Join(root, ".specmoor", "service.yaml"), strings.ReplaceAll(startSettings, "../contract.yaml", "../inaccessible/contract.yaml"))
+	rejected := awaitReload(t, events, "reload-rejected")
+	if rejected.Reason != "contract-load-failed" {
+		t.Fatalf("rejection reason = %q", rejected.Reason)
+	}
+	checkReloadResponse(t, address, `"active"`)
+	select {
+	case event := <-events:
+		t.Fatalf("unchanged permissions triggered another reload: %+v", event)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, old-only]\n")
+	awaitReload(t, events, "reload-rejected")
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	awaitReload(t, events, "reload-accepted")
+}
+
+func TestStartReloadsFixtureResolvedThroughSymlinkAndParent(t *testing.T) {
+	for _, inLinkTarget := range []bool{false, true} {
+		name := "parent component in Rule"
+		if inLinkTarget {
+			name = "parent component in symlink target"
+		}
+		t.Run(name, func(t *testing.T) {
+			checkFixtureParentReload(t, inLinkTarget)
+		})
+	}
+}
+
+func checkFixtureParentReload(t *testing.T, inLinkTarget bool) {
+	root := reloadServiceFiles(t)
+	dir := filepath.Join(root, ".specmoor", "fixtures")
+	if err := os.MkdirAll(filepath.Join(dir, "nested", "branch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/branch", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	fixture := "alias/../status.json"
+	if inLinkTarget {
+		fixture = "status-link.json"
+		if err := os.Symlink("alias/../status.json", filepath.Join(dir, fixture)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(dir, "nested", "status.json")
+	replaceReloadFile(t, target, `"active"`)
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, second]\n")
+	ruleFile := filepath.Join(root, ".specmoor", "rules", "items.yaml")
+	rule, err := os.ReadFile(ruleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceReloadFile(t, ruleFile, strings.ReplaceAll(string(rule), "fixture: status.json", "fixture: "+fixture))
+	events := make(chan application.Event, 8)
+	address := startService(t, root, reloadReporter(events))
+	checkReloadResponse(t, address, `"active"`)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Preserve the file identity, size and timestamp so metadata polling cannot catch the edit.
+	if err := os.WriteFile(target, []byte(`"second"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(target, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"second"`)
+}

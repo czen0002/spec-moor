@@ -24,8 +24,9 @@ func (c *Capture) ReadFile(path string) ([]byte, error) {
 }
 
 type Path struct {
+	// Name is absolute unless Boundary is set, when it is the original relative Fixture path.
 	Name string
-	// Boundary confines directory registration for Fixtures.
+	// Boundary confines file access for Fixtures.
 	Boundary string
 	// Suffix selects direct child files when Name is a directory listing.
 	Suffix string

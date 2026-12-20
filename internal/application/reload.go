@@ -17,6 +17,7 @@ const reloadDebounce = 150 * time.Millisecond
 
 type reloadWatcher interface {
 	Changed() <-chan struct{}
+	InputsChanged() bool
 	Update([]inputs.Path) error
 	Close()
 }
@@ -34,12 +35,18 @@ type reloadCoordinator struct {
 
 func (r *reloadCoordinator) run(ctx context.Context) {
 	events := r.watcher.Changed()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	pending := false
 	for {
 		if !pending {
 			select {
 			case <-ctx.Done():
 				return
+			case <-ticker.C:
+				if !r.watcher.InputsChanged() {
+					continue
+				}
 			case _, ok := <-events:
 				if !ok {
 					return

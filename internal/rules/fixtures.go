@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,7 +30,7 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 	if f.capture != nil {
 		defer func() {
 			root := filepath.Join(f.directory, "fixtures")
-			f.capture.Record(inputs.Path{Name: filepath.Join(root, path), Boundary: root}, data, err, func() ([]byte, error) {
+			f.capture.Record(inputs.Path{Name: path, Boundary: root}, data, err, func() ([]byte, error) {
 				check := fixtureLoader{directory: f.directory}
 				defer check.close()
 				return check.pin(path)
@@ -39,7 +38,7 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 		}()
 	}
 	if f.root == nil {
-		root, err := openFixtureRoot(f.directory)
+		root, err := inputs.OpenFixtureRoot(filepath.Join(f.directory, "fixtures"))
 		if err != nil {
 			return nil, fmt.Errorf("open Fixture root: %w", err)
 		}
@@ -83,29 +82,6 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 	f.files = append(f.files, pinnedFixture{info: info, data: contents})
 	f.byPath[path] = contents
 	return contents, nil
-}
-
-func openFixtureRoot(directory string) (*os.Root, error) {
-	path := filepath.Join(directory, "fixtures")
-	expected, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !expected.IsDir() {
-		return nil, errors.New("fixtures must be a directory inside the Service configuration directory")
-	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return nil, err
-	}
-	// OpenRoot follows the final path component on its own. Check that it
-	// opened the same directory that Lstat observed without following links.
-	actual, err := root.Stat(".")
-	if err != nil || !os.SameFile(expected, actual) {
-		root.Close()
-		return nil, errors.New("the Fixture root changed during loading")
-	}
-	return root, nil
 }
 
 func (f *fixtureLoader) close() {

@@ -91,52 +91,14 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 		}
 		defer watcher.Close()
 	}
-	var capture *inputs.Capture
-	var cfg config.Service
-	var service *Service
-	var result reconciliation.Result
 	generation := options.generationOverrides()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if watcher != nil {
-			capture = new(inputs.Capture)
-		}
-		var err error
-		cfg, err = config.LoadServiceInputs(options.StartDir, options.ConfigDir, capture)
-		if err != nil {
-			return err
-		}
-		// Discovery selects a Service once, even if its configuration is replaced.
-		options.ConfigDir = cfg.Directory
-		settings := cfg
-		settings.Generation = generation(settings.Generation)
-		service, err = compileService(settings, compile, capture)
-		if err != nil {
-			return err
-		}
-		result, err = service.Reconcile(nil, options.Mode)
-		if err != nil || !result.Passed() {
-			service.Close()
-			if err != nil {
-				return err
-			}
-			return &ReconciliationConflictError{Result: result}
-		}
-		if watcher == nil {
-			break
-		}
-		if err := watcher.Update(capture.Paths()); err != nil {
-			service.Close()
-			return fmt.Errorf("register Service watches: %w", err)
-		}
-		if capture.Current() {
-			break
-		}
-		service.Close()
+	prepared, err := prepareStartupService(ctx, options, compile, generation, watcher)
+	if err != nil {
+		return err
 	}
 
+	service, result := prepared.service, prepared.reconciliation
+	cfg := service.Config
 	snapshot := serviceSnapshot(service, options.Mode, report)
 	holder := &runtime.Holder{}
 	store, err := persistence.OpenWriter(ctx, historyPath(cfg.Directory), cfg.History.MaxEntries, service.Contract.Sources().Paths()...)
@@ -176,7 +138,7 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 			reloadCtx, cancel := context.WithCancel(ctx)
 			coordinator := reloadCoordinator{
 				startup: cfg, generation: generation, mode: options.Mode, compile: compile, report: report,
-				watcher: watcher, holder: holder, activePaths: capture.Paths(),
+				watcher: watcher, holder: holder, activePaths: prepared.capture.Paths(),
 			}
 			done := make(chan struct{})
 			go func() {
@@ -189,6 +151,54 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 			}
 		}
 	})
+}
+
+type startupService struct {
+	service        *Service
+	reconciliation reconciliation.Result
+	capture        *inputs.Capture
+}
+
+func prepareStartupService(ctx context.Context, options StartOptions, compile compileContract, generation func(config.Generation) config.Generation, watcher reloadWatcher) (startupService, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return startupService{}, err
+		}
+		var capture *inputs.Capture
+		if watcher != nil {
+			capture = new(inputs.Capture)
+		}
+		cfg, err := config.LoadServiceInputs(options.StartDir, options.ConfigDir, capture)
+		if err != nil {
+			return startupService{}, err
+		}
+		// Discovery selects a Service once, even if its configuration is replaced.
+		options.ConfigDir = cfg.Directory
+		cfg.Generation = generation(cfg.Generation)
+		service, err := compileService(cfg, compile, capture)
+		if err != nil {
+			return startupService{}, err
+		}
+		result, err := service.Reconcile(nil, options.Mode)
+		if err != nil || !result.Passed() {
+			service.Close()
+			if err != nil {
+				return startupService{}, err
+			}
+			return startupService{}, &ReconciliationConflictError{Result: result}
+		}
+		if watcher == nil {
+			return startupService{service, result, capture}, nil
+		}
+		if err := watcher.Update(capture.Paths()); err != nil {
+			service.Close()
+			return startupService{}, fmt.Errorf("register Service watches: %w", err)
+		}
+		if capture.Current() {
+			return startupService{service, result, capture}, nil
+		}
+		service.Close()
+	}
 }
 
 func (options StartOptions) generationOverrides() func(config.Generation) config.Generation {

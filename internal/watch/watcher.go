@@ -15,18 +15,19 @@ import (
 )
 
 type Watcher struct {
-	source  *fsnotify.Watcher
-	changed chan struct{}
-	done    chan struct{}
-	mu      sync.RWMutex
-	targets map[string]string
-	watched map[string]os.FileInfo
-	rescan  atomic.Bool
+	source   *fsnotify.Watcher
+	changed  chan struct{}
+	done     chan struct{}
+	mu       sync.RWMutex
+	targets  map[string]string
+	observed map[inputs.Path]observation
+	watched  map[string]os.FileInfo
+	rescan   atomic.Bool
 }
 
 func New() (*Watcher, error) {
 	w := &Watcher{changed: make(chan struct{}, 1)}
-	err := w.replace(nil)
+	err := w.replace(watchPlan{})
 	if err != nil {
 		return nil, err
 	}
@@ -81,34 +82,55 @@ func (w *Watcher) relevant(name string) bool {
 	return suffix != "" && strings.HasSuffix(name, suffix) && !strings.HasPrefix(filepath.Base(name), ".#")
 }
 
-// Update installs the new watch set. Only the reload coordinator calls it.
-func (w *Watcher) Update(paths []inputs.Path) error {
-	directories := make(map[string]os.FileInfo)
-	targets := make(map[string]string)
-	for _, dependency := range paths {
-		addDependency(dependency, directories, targets)
-	}
-
-	w.mu.Lock()
-	w.targets = targets
-	w.mu.Unlock()
-
-	if !w.rescan.Swap(false) && len(directories) == len(w.watched) && len(directories) == len(w.source.WatchList()) {
-		same := true
-		for dir, info := range directories {
-			if previous := w.watched[dir]; previous == nil || !os.SameFile(previous, info) {
-				same = false
-				break
-			}
-		}
-		if same {
-			return nil
+// InputsChanged checks for changes directory notifications can miss, including
+// ancestor moves and path spellings that differ from native event names.
+func (w *Watcher) InputsChanged() bool {
+	for path, previous := range w.observed {
+		if !previous.same(observe(path)) {
+			return true
 		}
 	}
-	return w.replace(directories)
+	return false
 }
 
-func (w *Watcher) replace(directories map[string]os.FileInfo) error {
+// Update installs the new watch set. Only the reload coordinator calls it.
+func (w *Watcher) Update(paths []inputs.Path) error {
+	plan := watchPlan{make(map[string]watchDirectory), make(map[string]string)}
+	observed := make(map[inputs.Path]observation, len(paths))
+	for _, dependency := range paths {
+		if _, found := observed[dependency]; !found {
+			observed[dependency] = observe(dependency)
+			plan.addDependency(dependency)
+		}
+	}
+	for _, directory := range plan.directories {
+		observed[directory.input] = observation{info: directory.info}
+	}
+	w.observed = observed
+
+	var err error
+	if w.rescan.Swap(false) || !w.sameWatches(plan.directories) {
+		err = w.replace(plan)
+	}
+	w.mu.Lock()
+	w.targets = plan.targets
+	w.mu.Unlock()
+	return err
+}
+
+func (w *Watcher) sameWatches(directories map[string]watchDirectory) bool {
+	if len(directories) != len(w.watched) || len(directories) != len(w.source.WatchList()) {
+		return false
+	}
+	for dir, directory := range directories {
+		if previous := w.watched[dir]; previous == nil || !os.SameFile(previous, directory.info) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *Watcher) replace(plan watchPlan) error {
 	source, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -116,124 +138,36 @@ func (w *Watcher) replace(directories map[string]os.FileInfo) error {
 	done := make(chan struct{})
 	go w.receive(source.Events, source.Errors, done)
 
+	watched := make(map[string]os.FileInfo)
 	var failures []error
-	for dir := range directories {
-		if err := source.Add(dir); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				w.signal()
-			} else {
-				failures = append(failures, err)
+	for dir, directory := range plan.directories {
+		for info := directory.info; info != nil && watched[dir] == nil; {
+			err := source.Add(dir)
+			if err == nil {
+				watched[dir] = info
+				break
 			}
-			delete(directories, dir)
+			if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, fs.ErrNotExist) {
+				failures = append(failures, err)
+				break
+			}
+			if directory.input.Boundary != "" {
+				// Fixture ancestors are already in the plan.
+				break
+			}
+			var child string
+			dir, child, info = nearestParent(dir)
+			if info != nil {
+				plan.addTarget(dir)
+				plan.addTarget(child)
+			}
 		}
 	}
-	if len(failures) != 0 {
-		source.Close()
-		<-done
-		return errors.Join(failures...)
-	}
-	// A renamed directory can leave child watches attached to the previous inode.
 	// Keep the previous watcher alive until its replacement is registered.
 	if w.source != nil {
 		w.source.Close()
 		<-w.done
 	}
-	w.source, w.done, w.watched = source, done, directories
-	return nil
-}
-
-func addDependency(dependency inputs.Path, dirs map[string]os.FileInfo, targets map[string]string) {
-	name := filepath.Clean(dependency.Name)
-	boundary := dependency.Boundary
-	if boundary != "" {
-		addParent(boundary, "", dirs, targets)
-		if info, err := os.Lstat(boundary); err != nil || !info.IsDir() {
-			return
-		}
-		relative, err := filepath.Rel(boundary, name)
-		if err != nil || !filepath.IsLocal(relative) {
-			return
-		}
-		boundary, err = filepath.EvalSymlinks(boundary)
-		if err != nil {
-			return
-		}
-		name = filepath.Join(boundary, relative)
-	}
-	addAliases(name, boundary, dirs, targets, make(map[string]bool))
-	if dependency.Suffix != "" {
-		if resolved, info := existingDirectory(name, boundary); info != nil {
-			dirs[resolved] = info
-			targets[resolved] = dependency.Suffix
-		}
-	}
-}
-
-func addAliases(name, boundary string, dirs map[string]os.FileInfo, targets map[string]string, seen map[string]bool) {
-	addParent(name, boundary, dirs, targets)
-	// Walking the lexical paths also registers the links themselves. Readlink
-	// lets us track an allowable target while it is still missing.
-	for path := name; path != boundary && path != filepath.Dir(path); path = filepath.Dir(path) {
-		target, err := os.Readlink(path)
-		if err != nil || seen[path] {
-			continue
-		}
-		seen[path] = true
-		addParent(path, boundary, dirs, targets)
-		if filepath.IsAbs(target) {
-			if boundary != "" {
-				continue
-			}
-		} else {
-			target = filepath.Join(filepath.Dir(path), target)
-		}
-		suffix, err := filepath.Rel(path, name)
-		if err != nil {
-			continue
-		}
-		alternate := filepath.Join(target, suffix)
-		if boundary != "" {
-			relative, err := filepath.Rel(boundary, alternate)
-			if err != nil || !filepath.IsLocal(relative) {
-				continue
-			}
-		}
-		addAliases(alternate, boundary, dirs, targets, seen)
-	}
-}
-
-func addParent(name, boundary string, dirs map[string]os.FileInfo, targets map[string]string) {
-	for dir := filepath.Dir(name); dir != name; dir = filepath.Dir(name) {
-		if resolved, info := existingDirectory(dir, boundary); info != nil {
-			dirs[resolved] = info
-			eventPath := filepath.Join(resolved, filepath.Base(name))
-			if _, found := targets[eventPath]; !found {
-				targets[eventPath] = ""
-			}
-			// Detect removal of the watched directory itself.
-			if _, found := targets[resolved]; !found {
-				targets[resolved] = ""
-			}
-			break
-		}
-		name = dir
-	}
-}
-
-func existingDirectory(path, boundary string) (string, os.FileInfo) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", nil
-	}
-	if boundary != "" {
-		relative, err := filepath.Rel(boundary, resolved)
-		if err != nil || !filepath.IsLocal(relative) {
-			return "", nil
-		}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", nil
-	}
-	return resolved, info
+	w.source, w.done, w.watched = source, done, watched
+	return errors.Join(failures...)
 }

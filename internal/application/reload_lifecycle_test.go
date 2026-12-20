@@ -21,6 +21,7 @@ type registrationProbe struct {
 }
 
 func (p registrationProbe) Changed() <-chan struct{} { return p.events }
+func (p registrationProbe) InputsChanged() bool      { return false }
 func (p registrationProbe) Close()                   {}
 func (p registrationProbe) Update([]inputs.Path) error {
 	p.update()
