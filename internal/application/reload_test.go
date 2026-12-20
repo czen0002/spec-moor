@@ -355,6 +355,8 @@ func TestStartReloadsContractReferenceWithAlternateSpelling(t *testing.T) {
 	}{
 		{"case", "status.yaml", "STATUS.yaml"},
 		{"Unicode normalization", "café.yaml", "cafe\u0301.yaml"},
+		{"Unicode case expansion", "straße.yaml", "STRASSE.yaml"},
+		{"Unicode final sigma", "σ.yaml", "ς.yaml"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := reloadServiceFiles(t)

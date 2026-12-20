@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/czen/specmoor/internal/inputs"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -158,10 +159,13 @@ func (p watchPlan) addTarget(name string) {
 	}
 }
 
+var eventPathFold = cases.Fold()
+
 func eventPathKey(name string) string {
-	// macOS filesystems may report a canonically equivalent Unicode spelling.
 	if runtime.GOOS == "darwin" {
-		name = norm.NFD.String(name)
+		// Case folding may denormalize a filename.
+		name = eventPathFold.String(norm.NFD.String(name))
+		return norm.NFD.String(name)
 	}
 	return strings.ToLower(name)
 }
