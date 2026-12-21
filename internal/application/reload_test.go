@@ -187,6 +187,12 @@ func TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced(t *testing.T) {
 	replaceReloadFile(t, target, `"active"`)
 	awaitReload(t, events, "reload-accepted")
 	checkReloadResponse(t, address, `"active"`)
+
+	if err := os.WriteFile(target, []byte(`"changed"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"changed"`)
 }
 
 func TestStartReconcilesWhenSemanticDiffIsUnavailable(t *testing.T) {

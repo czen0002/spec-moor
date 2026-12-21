@@ -103,7 +103,17 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 	}
 	model, err := doc.BuildV3Model()
 	if rolodex := doc.GetRolodex(); rolodex != nil && rolodex.GetRootIndex() != nil {
-		if refErr := rootFile.resolvePointerReferences(context.Background(), rolodex.GetRootIndex()); refErr != nil {
+		rootIndex := rolodex.GetRootIndex()
+		// A reference mapped while indexing an external file can point to the root
+		// before its index exists. The schema compiler needs that index to use the capture.
+		for _, external := range rolodex.GetIndexes() {
+			for _, ref := range external.GetMappedReferences() {
+				if ref.Index == nil && ref.RemoteLocation == rootIndex.GetSpecAbsolutePath() {
+					ref.Index = rootIndex
+				}
+			}
+		}
+		if refErr := rootFile.resolvePointerReferences(context.Background(), rootIndex); refErr != nil {
 			sources.readErrors[root] = refErr
 		}
 	}

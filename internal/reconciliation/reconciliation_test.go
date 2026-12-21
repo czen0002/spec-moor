@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/reconciliation"
@@ -43,6 +44,45 @@ rules:
 	result, err := reconciliation.Evaluate(candidate, baseline, engine, nil, nil, config.Disabled)
 	if err != nil || !result.Passed() || len(result.OrphanedRules) != 0 || len(result.MigrationHints) != 0 {
 		t.Fatalf("Reconciliation = %+v, %v", result, err)
+	}
+}
+
+func TestReconcileMigratedContractBindings(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		t.Run(version, func(t *testing.T) {
+			dir := filepath.Join("../../testdata/contracts", version)
+			loader := libopenapi.Loader{}
+			baseline, err := loader.Load(filepath.Join(dir, "v1", "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate, validator, release, err := loader.Compile(filepath.Join(dir, "v2", "contract.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+			engine := loadRules(t, candidate, `version: 1
+rules:
+  - id: stable-id
+    operationId: listMembers
+    response: {status: 200, body: 'directory'}
+  - id: old-summary
+    method: get
+    path: /summary
+    response: {status: 200, body: 'summary'}
+`)
+			result, err := reconciliation.Evaluate(candidate, baseline, engine, validator, nil, config.Strict)
+			if err != nil || result.ConflictCount != 1 || len(result.OrphanedRules) != 1 ||
+				len(result.Violations) != 0 || len(result.MigrationHints) != 0 {
+				t.Fatalf("Reconciliation = %+v, %v", result, err)
+			}
+			orphan := result.OrphanedRules[0]
+			want := []string{"sampleFormats", "samplePattern", "listMembers"}
+			if orphan.RuleID != "old-summary" || orphan.OperationAnchor != "GET /summary" ||
+				!slices.Equal(orphan.SuggestedOperationAnchors, want) {
+				t.Fatalf("Orphaned Rule = %+v, want old-summary and suggestions %v", orphan, want)
+			}
+		})
 	}
 }
 

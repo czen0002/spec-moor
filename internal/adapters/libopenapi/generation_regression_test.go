@@ -1,6 +1,7 @@
 package libopenapi_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -37,8 +38,23 @@ func TestFallbackGenerationRegressionAcrossTwentySeeds(t *testing.T) {
 						settings := config.Generation{Seed: seed, IgnoreExamples: true, MaxRetries: retries}
 						g := generator.New(settings, adapter, adapter)
 						result := g.Respond(&op, nil, config.Strict, generator.Preference{})
-						return result, result.Problem == nil && result.Err == nil &&
+						ok := result.Problem == nil && result.Err == nil &&
 							result.Status == http.StatusOK && result.Source == generator.GeneratedResponse
+						if ok {
+							switch schema {
+							case "Bounds":
+								var value int
+								if err := json.Unmarshal(result.Body, &value); err != nil || value <= 2 || value > 6 {
+									t.Errorf("seed %d generated %s, want an integer in (2, 6]", seed, result.Body)
+								}
+							case "Member":
+								var member map[string]json.RawMessage
+								if err := json.Unmarshal(result.Body, &member); err != nil || member["secret"] != nil {
+									t.Errorf("seed %d generated %s, want a Member without secret", seed, result.Body)
+								}
+							}
+						}
+						return result, ok
 					}
 					first, final := 0, 0
 					for seed := int64(1); seed <= trials; seed++ {
