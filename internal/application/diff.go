@@ -1,6 +1,7 @@
 package application
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
@@ -40,7 +41,11 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 	}
 	diff, err := (oasdiff.Differ{}).Compare(baseline.Contract.Sources(), revision)
 	if err != nil {
-		return DiffReport{}, &diffEngineError{base: baseline.Identity, revision: revision.Root(), err: err}
+		message := fmt.Sprintf("could not compare captured Contracts %q and %q", baseline.Identity, revision.Root())
+		if baseline.FromGit && errors.Is(err, specdiff.ErrBaselineParse) {
+			message = fmt.Sprintf("could not parse Git baseline Contract at commit %q (%s)", baseline.Identity, specdiff.FileBaselineHint)
+		}
+		return DiffReport{}, &diffEngineError{message: message, err: err}
 	}
 	result, err := s.Reconcile(baseline.Contract, "")
 	if err != nil {
@@ -55,12 +60,10 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 }
 
 type diffEngineError struct {
-	base, revision string
-	err            error
+	message string
+	err     error
 }
 
-func (e *diffEngineError) Error() string {
-	return fmt.Sprintf("could not compare captured Contracts %q and %q", e.base, e.revision)
-}
+func (e *diffEngineError) Error() string { return e.message }
 
 func (e *diffEngineError) Unwrap() error { return e.err }

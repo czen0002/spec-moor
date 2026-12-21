@@ -29,7 +29,7 @@ func (Differ) Compare(base, revision contract.SourceBundle) (specdiff.Report, er
 	}
 	before, err := loadBundle(base)
 	if err != nil {
-		return report, fmt.Errorf("compare baseline Contract %q: %w", base.Root(), err)
+		return report, fmt.Errorf("%w %q: %w", specdiff.ErrBaselineParse, base.Root(), err)
 	}
 	after, err := loadBundle(revision)
 	if err != nil {

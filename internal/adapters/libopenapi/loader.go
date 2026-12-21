@@ -153,7 +153,7 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 	if model.Model.Info != nil {
 		title = model.Model.Info.Title
 	}
-	c, err := contract.NewWithSecuritySchemes(sources.bundle(root), definitions, declaredPaths, schemes, title)
+	c, err := contract.NewWithMetadata(sources.bundle(root), definitions, declaredPaths, schemes, title)
 	if err == nil && compile != nil {
 		compile(doc, &model.Model, sources)
 		retained = true

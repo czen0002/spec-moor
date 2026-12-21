@@ -698,13 +698,25 @@ func TestDiffWithParserDivergence(t *testing.T) {
 	testgit.Run(t, dir, "add", "openapi")
 	testgit.Run(t, dir, "commit", "-qm", "Commit original Contract")
 	path := filepath.Join(dir, "openapi", "api.yaml")
-	write(t, path, strings.Replace(read(t, path), "version: 1.0.0", "version: 8273146", 1))
+	original := read(t, path)
+	write(t, path, strings.Replace(original, "version: 1.0.0", "version: 8273146", 1))
 	runCLI(t, dir, 0, "validate")
 
 	out, diag := runCLI(t, dir, 2, "diff", "--format", "json")
 	if out != "" || !strings.Contains(diag, "could not compare captured Contracts") ||
-		!strings.Contains(diag, testgit.Run(t, dir, "rev-parse", "HEAD")) || strings.Contains(diag, "8273146") {
-		t.Fatalf("diff parser disagreement: stdout=%s stderr=%s", out, diag)
+		!strings.Contains(diag, testgit.Run(t, dir, "rev-parse", "HEAD")) ||
+		strings.Contains(diag, "--base <file-path>") || strings.Contains(diag, "8273146") {
+		t.Fatalf("revision parser disagreement: stdout=%s stderr=%s", out, diag)
+	}
+
+	testgit.Run(t, dir, "add", "openapi/api.yaml")
+	testgit.Run(t, dir, "commit", "-qm", "Commit Contract with numeric info.version")
+	write(t, path, original)
+	out, diag = runCLI(t, dir, 2, "diff", "--format", "json")
+	if out != "" || !strings.Contains(diag, "Git baseline Contract") ||
+		!strings.Contains(diag, testgit.Run(t, dir, "rev-parse", "HEAD")) ||
+		!strings.Contains(diag, "--base <file-path>") || strings.Contains(diag, "8273146") {
+		t.Fatalf("Git baseline parser disagreement: stdout=%s stderr=%s", out, diag)
 	}
 }
 
