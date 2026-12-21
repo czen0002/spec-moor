@@ -1,5 +1,16 @@
 # Development log
 
+## 1.13.0 (2026-12-21)
+
+Completed Milestone 1 ticket 14, Verify the five CLI commands end to end (`14ef2f5`).
+
+- Implement `init`, `start`, `validate`, `diff` and `logs`. Verify the version flag, exit codes, typed JSON output and separation of command results from diagnostics.
+- Initialize a Service without modifying the Contract or its referenced files. Preserve explicit startup flags across reloads.
+- Verify that narrowing a response enum in a referenced schema leaves the active Snapshot serving requests. A fresh start, validation and diff each report the same Reconciliation conflict.
+- Check masked query credentials, default omission of request and response bodies, and history filters. Suggest a file baseline when Git cannot supply a readable Contract.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0.
+
 ## 1.12.0 (2026-12-21)
 
 Completed Milestone 1 ticket 13, Verify production parity and retire the spike (`6bb631a`).
