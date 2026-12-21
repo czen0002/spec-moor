@@ -1,5 +1,16 @@
 # Development log
 
+## 1.12.0 (2026-12-21)
+
+Completed Milestone 1 ticket 13, Verify production parity and retire the spike (`6bb631a`).
+
+- Fix inbound validation when an external schema references the root Contract. The Validator now uses the captured root index.
+- Verify validation, generation, semantic diff, Reconciliation, Snapshot leases, reload after file replacement and SQLite WAL isolation. All 15 schemas passed on the first attempt for each of 20 seeds in both OpenAPI baselines.
+- Record three 200 ms samples each for cold Contract compilation and warm request validation in the [spike report](docs/go-spike-report.md).
+- Archive all 23 original files in `3efb61cdb9d6fd3448f5252e8e62a735d1f1b846` before retiring the spike. All 16 migrated Contract files match the archive byte for byte.
+
+`make check`, the zero-CGO audit self-test and `go vet ./...` passed on macOS arm64 with Go 1.27.0.
+
 ## 1.11.0 (2026-12-20)
 
 Completed Milestone 1 ticket 12, Reload a Service while preserving its active Snapshot (`2e8c9db`).
