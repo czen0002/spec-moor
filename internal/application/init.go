@@ -56,6 +56,5 @@ func Init(configDir, path string, force bool) error {
 		// Contracts on a different volume require an absolute path.
 		relative = sources.Root()
 	}
-	data, _ := sources.Bytes(sources.Root())
-	return config.WriteStarter(dir, filepath.ToSlash(relative), data, force)
+	return config.WriteStarter(dir, filepath.ToSlash(relative), c.Title(), force)
 }

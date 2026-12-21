@@ -11,6 +11,8 @@ import (
 	"github.com/czen/specmoor/internal/persistence"
 )
 
+type HistoryEntry = persistence.Entry
+
 type ListLogsOptions struct {
 	StartDir       string
 	ConfigDir      string
@@ -20,7 +22,7 @@ type ListLogsOptions struct {
 }
 
 // ListLogs reads the current Service's local history without requiring it to be running.
-func ListLogs(ctx context.Context, options ListLogsOptions) ([]persistence.Entry, error) {
+func ListLogs(ctx context.Context, options ListLogsOptions) ([]HistoryEntry, error) {
 	cfg, err := config.LoadService(options.StartDir, options.ConfigDir)
 	if err != nil {
 		return nil, err

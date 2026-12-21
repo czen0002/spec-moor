@@ -18,13 +18,8 @@ func diffCommand(configDir *string) *cobra.Command {
 			if err := checkFormat(format); err != nil {
 				return err
 			}
-			service, err := application.LoadService("", *configDir)
-			if err != nil {
-				return err
-			}
-			defer service.Close()
-			printWarnings(cmd.ErrOrStderr(), service.Warnings)
-			report, err := service.Diff(base)
+			report, warnings, err := application.Diff("", *configDir, base)
+			printWarnings(cmd.ErrOrStderr(), warnings)
 			if err != nil {
 				return err
 			}

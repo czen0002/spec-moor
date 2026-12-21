@@ -10,11 +10,12 @@ import (
 )
 
 func New(sources SourceBundle, definitions []OperationDefinition, declaredPaths ...string) (*Contract, error) {
-	return NewWithSecuritySchemes(sources, definitions, declaredPaths, nil)
+	return NewWithSecuritySchemes(sources, definitions, declaredPaths, nil, "")
 }
 
-func NewWithSecuritySchemes(sources SourceBundle, definitions []OperationDefinition, declaredPaths []string, schemes []SecurityScheme) (*Contract, error) {
+func NewWithSecuritySchemes(sources SourceBundle, definitions []OperationDefinition, declaredPaths []string, schemes []SecurityScheme, title string) (*Contract, error) {
 	c := &Contract{
+		title:           title,
 		securitySchemes: slices.Clone(schemes),
 		sources:         sources,
 		byID:            make(map[string]Operation),

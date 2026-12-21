@@ -19,6 +19,15 @@ type Baseline struct {
 	Identity string
 }
 
+// BaselineError identifies the attempted baseline independently of the load error.
+type BaselineError struct {
+	Context string
+	err     error
+}
+
+func (e *BaselineError) Error() string { return fmt.Sprintf("%s: %v", e.Context, e.err) }
+func (e *BaselineError) Unwrap() error { return e.err }
+
 type baselineLoader interface {
 	contract.Loader
 	LoadFrom(path string, readFile func(string) ([]byte, error)) (*contract.Contract, error)
@@ -32,25 +41,26 @@ func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, 
 		case err == nil && info.Mode().IsRegular():
 			c, err := loader.Load(base)
 			if err != nil {
-				return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
+				return Baseline{}, &BaselineError{Context: "read baseline Contract file", err: err}
 			}
 			return Baseline{Contract: c, Identity: c.Sources().Root()}, nil
 		case errors.Is(err, fs.ErrPermission):
-			return Baseline{}, fmt.Errorf("read baseline Contract file: %w", err)
+			return Baseline{}, &BaselineError{Context: "read baseline Contract file", err: err}
 		}
 	}
 
+	if base == "" {
+		base = "HEAD"
+	}
 	baseline, err := loadGitBaseline(candidatePath, base, loader)
 	if err != nil {
-		return Baseline{}, fmt.Errorf("read Git baseline Contract (use --base <file-path> to supply a file): %w", err)
+		context := fmt.Sprintf("read Git baseline Contract at %q (use --base <file-path> to supply a file)", base)
+		return Baseline{}, &BaselineError{Context: context, err: err}
 	}
 	return baseline, nil
 }
 
 func loadGitBaseline(candidatePath, ref string, loader baselineLoader) (Baseline, error) {
-	if ref == "" {
-		ref = "HEAD"
-	}
 	if strings.HasPrefix(ref, "-") {
 		return Baseline{}, fmt.Errorf("invalid Git ref %q: refs cannot start with '-'", ref)
 	}

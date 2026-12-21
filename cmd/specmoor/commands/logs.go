@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/czen/specmoor/internal/application"
-	"github.com/czen/specmoor/internal/persistence"
 	"github.com/spf13/cobra"
 )
 
@@ -29,7 +28,7 @@ func logsCommand(configDir *string) *cobra.Command {
 			}
 			if format == "json" {
 				return writeJSON(cmd.OutOrStdout(), struct {
-					Entries []persistence.Entry `json:"entries"`
+					Entries []application.HistoryEntry `json:"entries"`
 				}{Entries: entries})
 			}
 			var output strings.Builder

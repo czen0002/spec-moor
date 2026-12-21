@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/czen/specmoor/internal/application"
-	"github.com/czen/specmoor/internal/reconciliation"
 	"github.com/spf13/cobra"
 )
 
@@ -53,7 +52,7 @@ func printWarnings(w io.Writer, warnings []string) {
 	}
 }
 
-func writeReconciliation(w io.Writer, result reconciliation.Result) error {
+func writeReconciliation(w io.Writer, result application.ReconciliationResult) error {
 	var output strings.Builder
 	fmt.Fprintf(&output, "Reconciliation found %d conflict(s)\n", result.ConflictCount)
 	for _, rule := range result.OrphanedRules {

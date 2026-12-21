@@ -8,15 +8,17 @@ import (
 	"github.com/czen/specmoor/internal/validation"
 )
 
+type ValidationMode = config.ValidationMode
+
 type ValidationReport struct {
-	Mode     config.ValidationMode `json:"mode"`
-	Contract string                `json:"contract"`
-	Passed   bool                  `json:"passed"`
+	Mode     ValidationMode `json:"mode"`
+	Contract string         `json:"contract"`
+	Passed   bool           `json:"passed"`
 	reconciliation.Result
 }
 
 // Validate reconciles a candidate Service without requiring a baseline.
-func Validate(startDir, configDir string, mode config.ValidationMode) (ValidationReport, []string, error) {
+func Validate(startDir, configDir string, mode ValidationMode) (ValidationReport, []string, error) {
 	if mode != "" && !mode.Valid() {
 		return ValidationReport{}, nil, fmt.Errorf("invalid validation mode %q", mode)
 	}

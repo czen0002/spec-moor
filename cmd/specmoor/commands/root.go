@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/czen/specmoor/internal/config"
-	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/application"
 	"github.com/spf13/cobra"
 )
 
 const (
-	exitConflict = 1
-	exitError    = 2
+	exitReportFailure = 1
+	exitError         = 2
 )
 
 func Execute(ctx context.Context, version string) int {
@@ -30,9 +29,9 @@ func Execute(ctx context.Context, version string) int {
 	if err := root.ExecuteContext(ctx); err != nil {
 		var outcome reportFailure
 		if errors.As(err, &outcome) {
-			return exitConflict
+			return exitReportFailure
 		}
-		fmt.Fprintln(root.ErrOrStderr(), diagnostic(err))
+		fmt.Fprintln(root.ErrOrStderr(), application.Diagnostic(err))
 		return exitError
 	}
 	return 0
@@ -42,16 +41,8 @@ type reportFailure struct{}
 
 func (reportFailure) Error() string { return "report contains failures" }
 
-func diagnostic(err error) string {
-	var loadError *contract.LoadError
-	if errors.As(err, &loadError) {
-		return fmt.Sprintf("could not load Contract %q", loadError.Path)
-	}
-	return err.Error()
-}
-
-func commandMode(cmd *cobra.Command, value string) (config.ValidationMode, error) {
-	mode := config.ValidationMode(value)
+func commandMode(cmd *cobra.Command, value string) (application.ValidationMode, error) {
+	mode := application.ValidationMode(value)
 	if cmd.Flags().Changed("mode") && !mode.Valid() {
 		return "", fmt.Errorf("invalid --mode %q (use strict, warning or disabled)", value)
 	}

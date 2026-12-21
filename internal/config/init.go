@@ -12,16 +12,8 @@ import (
 )
 
 // WriteStarter writes the configuration scaffold for a loaded Contract.
-func WriteStarter(directory, contractPath string, contractBytes []byte, force bool) error {
-	var metadata struct {
-		Info struct {
-			Title string `yaml:"title"`
-		} `yaml:"info"`
-	}
-	if err := yaml.Unmarshal(contractBytes, &metadata); err != nil {
-		return errors.New("could not read Contract metadata")
-	}
-	name := strings.TrimSpace(metadata.Info.Title)
+func WriteStarter(directory, contractPath, contractTitle string, force bool) error {
+	name := strings.TrimSpace(contractTitle)
 	if name == "" {
 		name = filepath.Base(contractPath)
 		name = strings.TrimSuffix(name, filepath.Ext(name))

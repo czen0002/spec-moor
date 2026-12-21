@@ -1,6 +1,8 @@
 package application
 
 import (
+	"fmt"
+
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/adapters/oasdiff"
 	"github.com/czen/specmoor/internal/reconciliation"
@@ -14,7 +16,19 @@ type DiffReport struct {
 	ConflictCount  int                         `json:"conflictCount"`
 	Changes        []specdiff.Change           `json:"changes"`
 	ImpactedRules  []reconciliation.RuleImpact `json:"impactedRules"`
-	Reconciliation reconciliation.Result       `json:"reconciliation"`
+	Reconciliation ReconciliationResult        `json:"reconciliation"`
+}
+
+// Diff loads the candidate Service, compares it with a baseline, and reconciles its Rules.
+func Diff(startDir, configDir, base string) (DiffReport, []string, error) {
+	service, err := LoadService(startDir, configDir)
+	if err != nil {
+		return DiffReport{}, nil, err
+	}
+	defer service.Close()
+
+	report, err := service.Diff(base)
+	return report, service.Warnings, err
 }
 
 // Diff compares the loaded candidate with a file or Git baseline and reconciles its Rules.
@@ -26,7 +40,7 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 	}
 	diff, err := (oasdiff.Differ{}).Compare(baseline.Contract.Sources(), revision)
 	if err != nil {
-		return DiffReport{}, err
+		return DiffReport{}, &diffEngineError{base: baseline.Identity, revision: revision.Root(), err: err}
 	}
 	result, err := s.Reconcile(baseline.Contract, "")
 	if err != nil {
@@ -39,3 +53,14 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 		Reconciliation: result,
 	}, nil
 }
+
+type diffEngineError struct {
+	base, revision string
+	err            error
+}
+
+func (e *diffEngineError) Error() string {
+	return fmt.Sprintf("could not compare captured Contracts %q and %q", e.base, e.revision)
+}
+
+func (e *diffEngineError) Unwrap() error { return e.err }

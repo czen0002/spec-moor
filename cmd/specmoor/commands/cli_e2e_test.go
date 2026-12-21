@@ -98,6 +98,12 @@ func TestInitAndVersion(t *testing.T) {
 		read(t, filepath.Join(dir, "openapi", "schemas.json")) != originalSchema {
 		t.Fatal("forced init changed the starter or Contract bytes")
 	}
+
+	write(t, filepath.Join(dir, contractPath), strings.Replace(original, "title: Flight Booking Service", `title: " "`, 1))
+	runCLI(t, dir, 0, append(args, "--force")...)
+	if fallback := read(t, service); !strings.Contains(fallback, "name: api\n") {
+		t.Fatalf("starter configuration with a blank Contract title: %s", fallback)
+	}
 }
 
 func copyFlightContract(t *testing.T) string {
@@ -253,6 +259,9 @@ func TestFlightService(t *testing.T) {
 		t.Fatalf("HTTP 400 (%q): %s", mediaType, out)
 	}
 
+	request(t, http.MethodGet, address, "/status?detail=bad", "", 200)
+	request(t, http.MethodGet, address, "/status", "", 200)
+
 	history := struct {
 		Entries []struct {
 			ID, StatusCode, DurationMs                                                                       int
@@ -267,19 +276,43 @@ func TestFlightService(t *testing.T) {
 	}{}
 	deadline := time.Now().Add(8 * time.Second)
 	for {
-		out, diag = runCLI(t, dir, 0, "logs", "--violations-only", "--operation", "POST /bookings", "--limit", "1", "--format", "json")
+		out, diag = runCLI(t, dir, 0, "logs", "--format", "json")
 		decode(t, out, &history)
-		if len(history.Entries) != 0 {
+		if len(history.Entries) == 4 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for history")
+			t.Fatalf("timed out waiting for committed history: %s", out)
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
+	newestID := history.Entries[0].ID
+	out, diag = runCLI(t, dir, 0, "logs", "--format", "json", "--limit", "1")
+	decode(t, out, &history)
+	if diag != "" || len(history.Entries) != 1 || history.Entries[0].ID != newestID {
+		t.Fatalf("logs --limit 1: stdout=%s stderr=%s", out, diag)
+	}
+	out, diag = runCLI(t, dir, 0, "logs", "--format", "json", "--violations-only")
+	decode(t, out, &history)
+	if diag != "" || len(history.Entries) != 2 || len(history.Entries[0].Violations) == 0 ||
+		len(history.Entries[1].Violations) == 0 || history.Entries[0].OperationAnchor == history.Entries[1].OperationAnchor {
+		t.Fatalf("logs --violations-only: stdout=%s stderr=%s", out, diag)
+	}
+	out, diag = runCLI(t, dir, 0, "logs", "--format", "json", "--operation", "POST /bookings")
+	decode(t, out, &history)
+	if diag != "" || len(history.Entries) != 2 || history.Entries[0].OperationAnchor != "createBooking" ||
+		history.Entries[1].OperationAnchor != "createBooking" || history.Entries[0].StatusCode == history.Entries[1].StatusCode {
+		t.Fatalf("logs --operation: stdout=%s stderr=%s", out, diag)
+	}
+
+	out, diag = runCLI(t, dir, 0, "logs", "--violations-only", "--operation", "POST /bookings", "--limit", "1", "--format", "json")
+	decode(t, out, &history)
+	if len(history.Entries) != 1 {
+		t.Fatalf("filtered logs stdout=%s stderr=%s", out, diag)
+	}
 	entry := history.Entries[0]
 	_, timestampErr := time.Parse(time.RFC3339, entry.Timestamp)
-	if diag != "" || len(history.Entries) != 1 || entry.ID <= 0 || timestampErr != nil ||
+	if diag != "" || entry.ID <= 0 || timestampErr != nil ||
 		entry.Method != "POST" || entry.Path != "/bookings" || entry.Query != "api_key=[REDACTED]" ||
 		entry.OperationAnchor != "createBooking" || entry.MatchedRuleId != "" || entry.ResponseSource != "error" ||
 		entry.StatusCode != 400 || entry.DurationMs < 0 || string(entry.InboundValidationMode) != `"strict"` ||
@@ -290,8 +323,8 @@ func TestFlightService(t *testing.T) {
 		t.Fatalf("logs stdout=%s stderr=%s", out, diag)
 	}
 	db := filepath.Join(dir, ".specmoor", ".local", "history.db")
-	persisted, err := persistence.List(t.Context(), db, persistence.ListOptions{ViolationsOnly: true, Limit: 1})
-	if err != nil || len(persisted) != 1 || persisted[0].Query != entry.Query ||
+	persisted, err := persistence.List(t.Context(), db, persistence.ListOptions{Operation: "createBooking", ViolationsOnly: true, Limit: 1})
+	if err != nil || len(persisted) != 1 || persisted[0].ID != int64(entry.ID) || persisted[0].Query != entry.Query ||
 		persisted[0].RequestBody != nil || persisted[0].ResponseBody != nil {
 		t.Fatalf("persisted history: %+v, error: %v", persisted, err)
 	}
@@ -552,7 +585,6 @@ func TestCommandErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"init"}, {"start", "--port", "65536"}, {"start", "--mode", ""},
 		{"validate", "--mode", "typo"}, {"validate", "--format", "yaml"},
-		{"diff", "--base=--exec=id"}, {"diff", "--base", "ref-does-not-exist"},
 		{"diff", "--mode", "strict"}, {"logs", "--limit", "no"}, {"logs", "--limit", "-1"},
 		{"logs", "--config", "missing"}, {"unknown-command"},
 	} {
@@ -606,6 +638,74 @@ func TestCommandErrors(t *testing.T) {
 		t.Fatalf("template failure (%q): %s", mediaType, out)
 	}
 	server.stop(t)
+}
+
+func TestGitRefErrors(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	testgit.Init(t, dir)
+	testgit.Run(t, dir, "add", "openapi")
+	testgit.Run(t, dir, "commit", "-qm", "Commit original Contract")
+	for _, tc := range []struct{ base, diagnostic string }{
+		{"--exec=id", `invalid Git ref "--exec=id"`},
+		{"ref-does-not-exist", `resolve Git ref "ref-does-not-exist" to a commit`},
+	} {
+		out, diag := runCLI(t, dir, 2, "diff", "--base="+tc.base)
+		if out != "" || !strings.Contains(diag, tc.diagnostic) {
+			t.Fatalf("invalid Git ref %q: stdout=%s stderr=%s", tc.base, out, diag)
+		}
+	}
+}
+
+func TestUnreadableGitBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name, replacement, diagnostic string
+		commitRoot                    bool
+	}{
+		{"missing root", "", "missing Contract source", false},
+		{"missing dependency", "", "missing Contract source", true},
+		{"malformed root", "openapi: 3.0.3\ninfo: [private-baseline-source", "could not load Contract", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := copyFlightContract(t)
+			installFlightRules(t, dir)
+			testgit.Init(t, dir)
+			path := filepath.Join(dir, "openapi", "api.yaml")
+			original := read(t, path)
+			if tc.replacement != "" {
+				write(t, path, tc.replacement)
+			}
+			if tc.commitRoot {
+				testgit.Run(t, dir, "add", "openapi/api.yaml")
+			}
+			testgit.Run(t, dir, "commit", "--allow-empty", "-qm", "Commit unreadable baseline")
+			write(t, path, original)
+
+			out, diag := runCLI(t, dir, 2, "diff", "--format", "json")
+			if out != "" || !strings.Contains(diag, `Git baseline Contract at "HEAD"`) ||
+				!strings.Contains(diag, "--base <file-path>") || !strings.Contains(diag, tc.diagnostic) ||
+				strings.Contains(diag, "private-baseline-source") {
+				t.Fatalf("unreadable Git baseline: stdout=%s stderr=%s", out, diag)
+			}
+		})
+	}
+}
+
+func TestDiffWithParserDivergence(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	testgit.Init(t, dir)
+	testgit.Run(t, dir, "add", "openapi")
+	testgit.Run(t, dir, "commit", "-qm", "Commit original Contract")
+	path := filepath.Join(dir, "openapi", "api.yaml")
+	write(t, path, strings.Replace(read(t, path), "version: 1.0.0", "version: 8273146", 1))
+	runCLI(t, dir, 0, "validate")
+
+	out, diag := runCLI(t, dir, 2, "diff", "--format", "json")
+	if out != "" || !strings.Contains(diag, "could not compare captured Contracts") ||
+		!strings.Contains(diag, testgit.Run(t, dir, "rev-parse", "HEAD")) || strings.Contains(diag, "8273146") {
+		t.Fatalf("diff parser disagreement: stdout=%s stderr=%s", out, diag)
+	}
 }
 
 func TestDiffBreakingAndFileBaseline(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 type StartOptions struct {
 	StartDir       string
 	ConfigDir      string
-	Mode           config.ValidationMode
+	Mode           ValidationMode
 	Host           *string
 	Port           *int
 	Seed           *int64

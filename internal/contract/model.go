@@ -4,6 +4,7 @@ import "slices"
 
 // Contract is an immutable index of Operations and the source files they were loaded from.
 type Contract struct {
+	title           string
 	sources         SourceBundle
 	byID            map[string]Operation
 	byMethodPath    map[string]Operation
@@ -42,6 +43,8 @@ func OperationAnchor(id, method, path string) string {
 	}
 	return methodPath(method, path)
 }
+
+func (c *Contract) Title() string { return c.title }
 
 func (c *Contract) Sources() SourceBundle { return c.sources }
 
