@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
+	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/validation"
 )
 
 const migratedMemberBody = `{"label":"ID-123","status":"active","note":null,"secret":"secret"}`
 const migratedMemberTrace = "7da8c594-6990-464c-acc5-708d0c30d878"
 
-func migratedMemberRequest(body string) *http.Request {
+func validateMigratedMemberRequest(t testing.TB, c *contract.Contract, validator validation.RequestValidator, body string) []validation.Violation {
 	request := httptest.NewRequest(http.MethodPut, "/members/7?tags=red&tags=blue", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -22,7 +23,12 @@ func migratedMemberRequest(body string) *http.Request {
 	request.Header.Set("Authorization", "Bearer test-value")
 	request.Header.Set("X-API-Key", "test-key")
 	request.AddCookie(&http.Cookie{Name: "session", Value: "S-123"})
-	return request
+	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
+	if match.Operation == nil {
+		t.Helper()
+		t.Fatal("missing updateMember Operation")
+	}
+	return validator.ValidateRequest(match, request)
 }
 
 func TestMigratedRequestSchemaCanReferenceTheRootContract(t *testing.T) {
@@ -41,12 +47,7 @@ func TestMigratedRequestSchemaCanReferenceTheRootContract(t *testing.T) {
 				{"rejects readOnly property", strings.TrimSuffix(migratedMemberBody, "}") + `,"auditID":"` + migratedMemberTrace + `"}`, "/auditID"},
 			} {
 				t.Run(test.name, func(t *testing.T) {
-					request := migratedMemberRequest(test.body)
-					match := c.MatchRequest(request.Method, request.URL.EscapedPath())
-					if match.Operation == nil {
-						t.Fatal("missing updateMember Operation")
-					}
-					findings := validator.ValidateRequest(match, request)
+					findings := validateMigratedMemberRequest(t, c, validator, test.body)
 					if test.pointer == "" {
 						if len(findings) != 0 {
 							t.Fatalf("valid request produced Contract Violations: %+v", findings)

@@ -204,12 +204,12 @@ The cold case compiles the migrated OpenAPI 3.1 v1 Contract, including its Opera
 
 | Benchmark | Sample | Iterations | ns/op | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `cold-parse-index-3.1` | 1 | 26 | 8,336,462 | 7,797,347 | 97,736 |
-| `cold-parse-index-3.1` | 2 | 34 | 7,281,739 | 7,781,184 | 97,669 |
-| `cold-parse-index-3.1` | 3 | 33 | 7,248,691 | 7,780,208 | 97,682 |
-| `warm-request-3.1` | 1 | 22,080 | 10,993 | 21,343 | 258 |
-| `warm-request-3.1` | 2 | 21,871 | 10,969 | 21,353 | 258 |
-| `warm-request-3.1` | 3 | 21,903 | 10,743 | 21,344 | 258 |
+| `cold-parse-index-3.1` | 1 | 33 | 6,900,981 | 7,794,121 | 97,713 |
+| `cold-parse-index-3.1` | 2 | 36 | 6,539,006 | 7,785,550 | 97,683 |
+| `cold-parse-index-3.1` | 3 | 36 | 6,582,656 | 7,781,111 | 97,696 |
+| `warm-request-3.1` | 1 | 23,464 | 10,222 | 21,398 | 258 |
+| `warm-request-3.1` | 2 | 23,325 | 10,268 | 21,405 | 258 |
+| `warm-request-3.1` | 3 | 23,571 | 10,179 | 21,425 | 258 |
 
 The archive's links were verified against local Git objects before retiring the 23 live spike files. The extracted archive passed `GOWORK=off CGO_ENABLED=0 go test -mod=readonly -count=1 -timeout=2m ./...` from its `spike/` directory.
 

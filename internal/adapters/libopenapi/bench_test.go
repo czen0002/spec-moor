@@ -27,12 +27,7 @@ func BenchmarkContract(b *testing.B) {
 		b.Cleanup(release)
 
 		for b.Loop() {
-			request := migratedMemberRequest(migratedMemberBody)
-			match := c.MatchRequest(request.Method, request.URL.EscapedPath())
-			if match.Operation == nil {
-				b.Fatal("missing updateMember Operation")
-			}
-			if findings := validator.ValidateRequest(match, request); len(findings) != 0 {
+			if findings := validateMigratedMemberRequest(b, c, validator, migratedMemberBody); len(findings) != 0 {
 				b.Fatalf("valid request produced Contract Violations: %+v", findings)
 			}
 		}
