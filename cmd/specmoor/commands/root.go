@@ -31,7 +31,11 @@ func Execute(ctx context.Context, version string) int {
 		if errors.As(err, &outcome) {
 			return exitReportFailure
 		}
-		fmt.Fprintln(root.ErrOrStderr(), application.Diagnostic(err))
+		message := application.Diagnostic(err)
+		if application.IsGitBaselineError(err) {
+			message += " (use --base <file-path> to supply a file)"
+		}
+		fmt.Fprintln(root.ErrOrStderr(), message)
 		return exitError
 	}
 	return 0

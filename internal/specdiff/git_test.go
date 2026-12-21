@@ -235,8 +235,9 @@ func TestGitBaselineReportsUnavailableInputsWithoutAnInteractiveFallback(t *test
 				t.Setenv("PATH", t.TempDir())
 			}
 			_, err := specdiff.LoadBaseline(tc.path, tc.base, libopenapi.Loader{})
-			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), "--base <file-path>") {
-				t.Fatalf("expected %q and a file baseline hint, got %v", tc.diagnostic, err)
+			var failure *specdiff.BaselineError
+			if !errors.As(err, &failure) || !failure.FromGit || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("expected a Git baseline failure mentioning %q, got %v", tc.diagnostic, err)
 			}
 		})
 	}

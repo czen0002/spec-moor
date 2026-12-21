@@ -13,8 +13,6 @@ import (
 	"github.com/czen/specmoor/internal/contract"
 )
 
-const FileBaselineHint = "use --base <file-path> to supply a file"
-
 // Baseline holds the captured Contract and identifies its file or pinned commit.
 type Baseline struct {
 	Contract *contract.Contract
@@ -25,6 +23,7 @@ type Baseline struct {
 // BaselineError identifies the attempted baseline independently of the load error.
 type BaselineError struct {
 	Context string
+	FromGit bool
 	err     error
 }
 
@@ -57,8 +56,8 @@ func LoadBaseline(candidatePath, base string, loader baselineLoader) (Baseline, 
 	}
 	baseline, err := loadGitBaseline(candidatePath, base, loader)
 	if err != nil {
-		context := fmt.Sprintf("read Git baseline Contract at %q (%s)", base, FileBaselineHint)
-		return Baseline{}, &BaselineError{Context: context, err: err}
+		context := fmt.Sprintf("read Git baseline Contract at %q", base)
+		return Baseline{}, &BaselineError{Context: context, FromGit: true, err: err}
 	}
 	return baseline, nil
 }

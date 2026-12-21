@@ -42,10 +42,11 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 	diff, err := (oasdiff.Differ{}).Compare(baseline.Contract.Sources(), revision)
 	if err != nil {
 		message := fmt.Sprintf("could not compare captured Contracts %q and %q", baseline.Identity, revision.Root())
-		if baseline.FromGit && errors.Is(err, specdiff.ErrBaselineParse) {
-			message = fmt.Sprintf("could not parse Git baseline Contract at commit %q (%s)", baseline.Identity, specdiff.FileBaselineHint)
+		gitBaselineParse := baseline.FromGit && errors.Is(err, specdiff.ErrBaselineParse)
+		if gitBaselineParse {
+			message = fmt.Sprintf("could not parse Git baseline Contract at commit %q", baseline.Identity)
 		}
-		return DiffReport{}, &diffEngineError{message: message, err: err}
+		return DiffReport{}, &diffEngineError{message: message, err: err, gitBaselineParse: gitBaselineParse}
 	}
 	result, err := s.Reconcile(baseline.Contract, "")
 	if err != nil {
@@ -59,9 +60,20 @@ func (s *Service) Diff(base string) (DiffReport, error) {
 	}, nil
 }
 
+// IsGitBaselineError reports whether a diff failed to load or parse a Git baseline Contract.
+func IsGitBaselineError(err error) bool {
+	var loadError *specdiff.BaselineError
+	if errors.As(err, &loadError) {
+		return loadError.FromGit
+	}
+	var engineError *diffEngineError
+	return errors.As(err, &engineError) && engineError.gitBaselineParse
+}
+
 type diffEngineError struct {
-	message string
-	err     error
+	message          string
+	err              error
+	gitBaselineParse bool
 }
 
 func (e *diffEngineError) Error() string { return e.message }

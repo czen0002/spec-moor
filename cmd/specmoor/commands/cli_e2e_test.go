@@ -651,9 +651,15 @@ func TestGitRefErrors(t *testing.T) {
 		{"ref-does-not-exist", `resolve Git ref "ref-does-not-exist" to a commit`},
 	} {
 		out, diag := runCLI(t, dir, 2, "diff", "--base="+tc.base)
-		if out != "" || !strings.Contains(diag, tc.diagnostic) {
+		if out != "" || !strings.Contains(diag, tc.diagnostic) || !strings.Contains(diag, "--base <file-path>") {
 			t.Fatalf("invalid Git ref %q: stdout=%s stderr=%s", tc.base, out, diag)
 		}
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	out, diag := runCLI(t, dir, 2, "diff")
+	if out != "" || !strings.Contains(diag, "discover Git repository") || !strings.Contains(diag, "--base <file-path>") {
+		t.Fatalf("Git unavailable: stdout=%s stderr=%s", out, diag)
 	}
 }
 
@@ -699,7 +705,8 @@ func TestDiffWithParserDivergence(t *testing.T) {
 	testgit.Run(t, dir, "commit", "-qm", "Commit original Contract")
 	path := filepath.Join(dir, "openapi", "api.yaml")
 	original := read(t, path)
-	write(t, path, strings.Replace(original, "version: 1.0.0", "version: 8273146", 1))
+	divergent := strings.Replace(original, "version: 1.0.0", "version: 8273146", 1)
+	write(t, path, divergent)
 	runCLI(t, dir, 0, "validate")
 
 	out, diag := runCLI(t, dir, 2, "diff", "--format", "json")
@@ -717,6 +724,14 @@ func TestDiffWithParserDivergence(t *testing.T) {
 		!strings.Contains(diag, testgit.Run(t, dir, "rev-parse", "HEAD")) ||
 		!strings.Contains(diag, "--base <file-path>") || strings.Contains(diag, "8273146") {
 		t.Fatalf("Git baseline parser disagreement: stdout=%s stderr=%s", out, diag)
+	}
+
+	basePath := filepath.Join(dir, "openapi", "base.yaml")
+	write(t, basePath, divergent)
+	out, diag = runCLI(t, dir, 2, "diff", "--base", basePath, "--format", "json")
+	if out != "" || !strings.Contains(diag, "could not compare captured Contracts") ||
+		strings.Contains(diag, "--base <file-path>") || strings.Contains(diag, "8273146") {
+		t.Fatalf("file baseline parser disagreement: stdout=%s stderr=%s", out, diag)
 	}
 }
 
