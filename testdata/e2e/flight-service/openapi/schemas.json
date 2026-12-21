@@ -1,0 +1,16 @@
+{
+  "BookingRequest": {
+    "type": "object",
+    "required": ["flight"],
+    "properties": {
+      "flight": {"type": "string"}
+    }
+  },
+  "Booking": {
+    "type": "object",
+    "required": ["status"],
+    "properties": {
+      "status": {"type": "string", "enum": ["confirmed", "waitlisted"]}
+    }
+  }
+}

@@ -14,7 +14,14 @@ import (
 type Engine struct {
 	rules       []*Rule
 	byOperation map[contract.Operation][]*Rule
-	warnings    []string
+	warnings    []MatcherWarning
+}
+
+// MatcherWarning identifies Rules with the same priority and match conditions.
+type MatcherWarning struct {
+	OperationAnchor string    `json:"operationAnchor"`
+	RuleIDs         [2]string `json:"ruleIds"`
+	Priority        int       `json:"priority"`
 }
 
 // Rule contains the compiled behavior for one configured response.
@@ -83,8 +90,9 @@ func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture)
 		rule.operation = &op
 		for _, earlier := range engine.byOperation[op] {
 			if rule.priority == earlier.priority && slices.EqualFunc(rule.predicates, earlier.predicates, samePredicate) {
-				engine.warnings = append(engine.warnings, fmt.Sprintf(
-					"Rules %q and %q have identical matchers at priority %d for Operation %q", earlier.id, rule.id, rule.priority, op.Anchor()))
+				engine.warnings = append(engine.warnings, MatcherWarning{
+					OperationAnchor: op.Anchor(), RuleIDs: [2]string{earlier.id, rule.id}, Priority: rule.priority,
+				})
 				break
 			}
 		}
@@ -120,7 +128,18 @@ func (e *Engine) Rules() []*Rule {
 }
 
 // Warnings returns advisory diagnostics for duplicate matchers.
-func (e *Engine) Warnings() []string { return slices.Clone(e.warnings) }
+func (e *Engine) Warnings() []string {
+	var messages []string
+	for _, warning := range e.warnings {
+		messages = append(messages, fmt.Sprintf("Rules %q and %q have identical matchers at priority %d for Operation %q",
+			warning.RuleIDs[0], warning.RuleIDs[1], warning.Priority, warning.OperationAnchor))
+	}
+	return messages
+}
+
+func (e *Engine) MatcherWarnings() []MatcherWarning {
+	return append([]MatcherWarning{}, e.warnings...)
+}
 
 // Match returns a copy of the first matching Rule for the selected Operation, if any.
 func (e *Engine) Match(match contract.RequestMatch, request *Request) *Rule {

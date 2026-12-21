@@ -15,10 +15,11 @@ import (
 const conflict = "conflict"
 
 type Result struct {
-	ConflictCount  int             `json:"conflictCount"`
-	OrphanedRules  []OrphanedRule  `json:"orphanedRules"`
-	Violations     []Issue         `json:"violations"`
-	MigrationHints []MigrationHint `json:"migrationHints"`
+	ConflictCount     int                    `json:"conflictCount"`
+	OrphanedRules     []OrphanedRule         `json:"orphanedRules"`
+	Violations        []Issue                `json:"violations"`
+	MigrationHints    []MigrationHint        `json:"migrationHints"`
+	AmbiguityWarnings []rules.MatcherWarning `json:"ambiguityWarnings"`
 }
 
 func (r Result) Passed() bool { return r.ConflictCount == 0 }
@@ -51,7 +52,10 @@ type Issue struct {
 // Evaluate checks a candidate's compiled Rules. An optional baseline supplies
 // coordinates for Orphaned Rules originally bound by ID.
 func Evaluate(candidate, baseline *contract.Contract, engine *rules.Engine, validator validation.ResponseMetadataValidator, operationModes map[string]config.ValidationMode, defaultMode config.ValidationMode) (Result, error) {
-	result := Result{OrphanedRules: []OrphanedRule{}, Violations: []Issue{}, MigrationHints: []MigrationHint{}}
+	result := Result{
+		OrphanedRules: []OrphanedRule{}, Violations: []Issue{}, MigrationHints: []MigrationHint{},
+		AmbiguityWarnings: engine.MatcherWarnings(),
+	}
 	for _, rule := range engine.Rules() {
 		op, bound := rule.Operation()
 		if !bound {

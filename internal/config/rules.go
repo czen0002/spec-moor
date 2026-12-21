@@ -184,12 +184,12 @@ func readRules(path string, data []byte) ([]Rule, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&file); err != nil {
-		return nil, ruleYAMLError(err)
+		return nil, configurationYAMLError(err, "Rule")
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return nil, ruleYAMLError(err)
+			return nil, configurationYAMLError(err, "Rule")
 		}
 		return nil, errors.New("expected one YAML document")
 	}
@@ -212,7 +212,7 @@ func readRules(path string, data []byte) ([]Rule, error) {
 	return rules, nil
 }
 
-func ruleYAMLError(err error) error {
+func configurationYAMLError(err error, subject string) error {
 	// yaml.v3 includes source values in type errors. Keep the location and
 	// category without propagating values such as a misplaced response body.
 	var typeError *yaml.TypeError
@@ -227,15 +227,15 @@ func ruleYAMLError(err error) error {
 			case strings.HasPrefix(detail, "mapping key "):
 				return fmt.Errorf("line %d: duplicate mapping key", line)
 			default:
-				return fmt.Errorf("line %d: invalid Rule configuration value", line)
+				return fmt.Errorf("line %d: invalid %s configuration value", line, subject)
 			}
 		}
 	}
 	var line int
 	if _, err := fmt.Sscanf(err.Error(), "yaml: line %d:", &line); err == nil {
-		return fmt.Errorf("line %d: invalid Rule YAML", line)
+		return fmt.Errorf("line %d: invalid %s YAML", line, subject)
 	}
-	return errors.New("invalid Rule YAML")
+	return fmt.Errorf("invalid %s YAML", subject)
 }
 
 func decodeRule(source ruleYAML, path string, index int) (Rule, error) {
@@ -288,7 +288,7 @@ func (source ruleYAML) populate(rule *Rule) error {
 		return err
 	}
 	rule.ValidationMode = ValidationMode(mode)
-	if source.ValidationMode.Kind != 0 && !rule.ValidationMode.valid() {
+	if source.ValidationMode.Kind != 0 && !rule.ValidationMode.Valid() {
 		return fmt.Errorf("invalid validationMode %q", mode)
 	}
 	rule.Predicates, err = source.Match.predicates()

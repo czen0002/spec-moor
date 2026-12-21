@@ -1,0 +1,46 @@
+openapi: 3.0.3
+info:
+  title: Flight Booking Service
+  version: 1.0.0
+paths:
+  /bookings:
+    post:
+      operationId: createBooking
+      security:
+        - bookingKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.json#/BookingRequest'
+      responses:
+        '200':
+          description: Booking status
+          content:
+            application/json:
+              schema:
+                $ref: './schemas.json#/Booking'
+  /status:
+    get:
+      operationId: getStatus
+      parameters:
+        - name: detail
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Service status
+          content:
+            application/json:
+              schema:
+                type: string
+                enum: [ready, example]
+              example: example
+components:
+  securitySchemes:
+    bookingKey:
+      type: apiKey
+      in: query
+      name: api_key

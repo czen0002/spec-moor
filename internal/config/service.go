@@ -22,7 +22,7 @@ const (
 	Disabled ValidationMode = "disabled"
 )
 
-func (m ValidationMode) valid() bool {
+func (m ValidationMode) Valid() bool {
 	return m == Strict || m == Warning || m == Disabled
 }
 
@@ -101,12 +101,12 @@ func readService(data []byte) (Service, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&service); err != nil {
-		return Service{}, err
+		return Service{}, configurationYAMLError(err, "Service")
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return Service{}, err
+			return Service{}, configurationYAMLError(err, "Service")
 		}
 		return Service{}, errors.New("service.yaml must contain one YAML document")
 	}
@@ -153,7 +153,7 @@ func (s Service) validate() error {
 	if s.Server.Port < 0 || s.Server.Port > 65535 {
 		return fmt.Errorf("server.port must be in 0–65535, got %d", s.Server.Port)
 	}
-	if !s.Validation.Mode.valid() {
+	if !s.Validation.Mode.Valid() {
 		return fmt.Errorf("invalid validation.mode %q", s.Validation.Mode)
 	}
 	if s.Validation.Security != "presence" && s.Validation.Security != "off" {
@@ -166,7 +166,7 @@ func (s Service) validate() error {
 		return fmt.Errorf("history.maxEntries must be at least 1, got %d", s.History.MaxEntries)
 	}
 	for _, key := range slices.Sorted(maps.Keys(s.Operations)) {
-		if mode := s.Operations[key].ValidationMode; !mode.valid() {
+		if mode := s.Operations[key].ValidationMode; !mode.Valid() {
 			return fmt.Errorf("invalid validationMode %q for Operation override %q", mode, key)
 		}
 	}

@@ -1,0 +1,8 @@
+version: 1
+rules:
+  - id: booking-confirmed
+    operationId: createBooking
+    validationMode: strict
+    response:
+      status: 200
+      fixture: booking-confirmed.json

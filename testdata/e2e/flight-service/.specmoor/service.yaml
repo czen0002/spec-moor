@@ -1,0 +1,14 @@
+version: 1
+name: Flight Booking Service
+contract: ../openapi/api.yaml
+server:
+  host: 127.0.0.1
+  port: 8080
+validation:
+  mode: warning
+generation:
+  seed: 42
+  ignoreExamples: true
+operations:
+  createBooking:
+    validationMode: strict
