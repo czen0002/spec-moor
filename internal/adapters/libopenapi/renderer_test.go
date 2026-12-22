@@ -439,9 +439,29 @@ func TestCompiledRendererSkipsDependentSchemaWithoutTrigger(t *testing.T) {
                 dependentSchemas: {id: {required: [title], properties: {title: {const: ok}}}}}`, `{}`)
 }
 
+func TestCompiledRendererSkipsDependentSchemaWithWriteOnlyTrigger(t *testing.T) {
+	const hideSecret = `id: {properties: {secret: {writeOnly: true}}}`
+	const requireExtra = `secret: {required: [extra], properties: {extra: {const: extra}}}`
+	for _, test := range []struct{ name, dependencies string }{
+		{"writeOnly first", hideSecret + ", " + requireExtra},
+		{"required first", requireExtra + ", " + hideSecret},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			generateFallbackResponse(t, "3.1.0", `{type: object, required: [id, secret],
+                properties: {id: {const: 7}, secret: {const: private}},
+                dependentSchemas: {`+test.dependencies+`}}`, `{"id":7}`)
+		})
+	}
+}
+
 func TestCompiledRendererFollowsDependentSchemasTriggeredByGeneratedProperties(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{type: object, required: [id], properties: {id: {const: null}, title: {type: string}},
                 dependentSchemas: {id: {required: [title], properties: {title: {const: ok}}}, title: {required: [count], properties: {count: {const: 4}}}}}`, `{"count":4,"id":null,"title":"ok"}`)
+}
+
+func TestCompiledRendererAppliesDependentConstraintsToRenderedProperties(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: object, required: [id, title], properties: {id: {const: 7}, title: {type: string}},
+                dependentSchemas: {id: {required: [title], properties: {title: {const: zz}}}}}`, `{"id":7,"title":"zz"}`)
 }
 
 func TestCompiledRendererSynthesizesPrefixItems(t *testing.T) {
@@ -452,6 +472,19 @@ func TestCompiledRendererSynthesizesPrefixItems(t *testing.T) {
 func TestCompiledRendererSynthesizesItemsAfterPrefix(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{allOf: [{type: array, minItems: 3},
                 {prefixItems: [{const: 4}, {const: ok}], items: {const: false}}]}`, `[4,"ok",false]`)
+}
+
+func TestCompiledRendererKeepsContainsMinimumWithPrefixItems(t *testing.T) {
+	for _, test := range []struct{ name, minimum, want string }{
+		{"default", "", `[4]`},
+		{"optional", "minContains: 0,", `[]`},
+		{"multiple", "minContains: 2,", `[4,4]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			generateFallbackResponse(t, "3.1.0", `{type: array, contains: {const: 4}, `+test.minimum+`
+                prefixItems: [{const: 4}], items: {const: 4}}`, test.want)
+		})
+	}
 }
 
 func TestCompiledRendererPreservesValidArrayFromUntaggedAlternative(t *testing.T) {

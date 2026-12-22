@@ -44,6 +44,7 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 	opts := options.NewValidationOptions(options.WithFormatAssertions())
 	defer opts.Release()
 	seen := make(map[*base.Schema]bool)
+	dependencyParts := make(map[*base.Schema]bool)
 	compile := func(schema *base.Schema) {
 		if _, exists := built.matchers[schema]; schema == nil || exists {
 			return
@@ -95,7 +96,11 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 			visit(child.Schema())
 		}
 		for _, child := range schema.DependentSchemas.FromOldest() {
-			visit(child.Schema())
+			dependency := child.Schema()
+			visit(dependency)
+			if direction == responseDirection {
+				compileDependentPropertyMatchers(dependency, built.semantic, dependencyParts, compile)
+			}
 		}
 		for _, child := range schema.PatternProperties.FromOldest() {
 			visit(child.Schema())
@@ -151,6 +156,29 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 		}
 	}
 	return built
+}
+
+// Match the dependent constraints before replacing a rendered property.
+func compileDependentPropertyMatchers(schema *base.Schema, semantic map[*base.Schema]*base.Schema, seen map[*base.Schema]bool, compile func(*base.Schema)) {
+	schema = semanticSchema(semantic, schema)
+	if schema == nil || seen[schema] {
+		return
+	}
+	seen[schema] = true
+	for _, property := range schema.Properties.FromOldest() {
+		compile(property.Schema())
+	}
+	for _, property := range schema.PatternProperties.FromOldest() {
+		compile(property.Schema())
+	}
+	if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
+		compile(schema.AdditionalProperties.A.Schema())
+	}
+	for _, group := range [][]*base.SchemaProxy{schema.AllOf, schema.OneOf, schema.AnyOf} {
+		for _, member := range group {
+			compileDependentPropertyMatchers(member.Schema(), semantic, seen, compile)
+		}
+	}
 }
 
 type directionalLocation struct {

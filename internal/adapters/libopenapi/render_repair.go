@@ -28,36 +28,53 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 	case json.Number:
 		return repairNumber(data, parts)
 	case map[string]any:
+		initialParts := len(parts)
 		if slices.ContainsFunc(parts, func(part *base.Schema) bool { return part.DependentSchemas != nil }) {
-			for name, child := range data {
-				if slices.ContainsFunc(v.generationConjunction(child, generationProperties(parts, name)), isWriteOnly) {
-					delete(data, name)
-				}
-			}
 			var err error
-			parts, err = v.completeDependentProperties(data, parts, synthesize)
+			data, parts, err = v.completeDependentProperties(data, parts, synthesize)
 			if err != nil {
 				return nil, err
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(data)) {
-			children := v.generationConjunction(data[name], generationProperties(parts, name))
+			value := data[name]
+			properties := generationProperties(parts, name)
+			children := v.generationConjunction(value, properties)
 			if slices.ContainsFunc(children, isWriteOnly) {
 				delete(data, name)
 				continue
 			}
-			child, err := v.repairResponse(data[name], children, name, faker, synthesize, depth+1)
+			if slices.ContainsFunc(generationProperties(parts[initialParts:], name), func(schema *base.Schema) bool {
+				match := v.responseSchemas.matchers[schema]
+				return match != nil && !match(value)
+			}) {
+				var err error
+				value, err = synthesize(properties)
+				if err != nil {
+					return nil, err
+				}
+				children = v.generationConjunction(value, properties)
+			}
+			child, err := v.repairResponse(value, children, name, faker, synthesize, depth+1)
 			if err != nil {
 				return nil, err
 			}
 			data[name] = child
 		}
+		return data, nil
 	case []any:
 		if !literal && slices.ContainsFunc(parts, hasPrefixItems) {
 			var minimum int64
 			for _, part := range parts {
 				if part.MinItems != nil {
 					minimum = max(minimum, *part.MinItems)
+				}
+				if part.Contains != nil {
+					count := int64(1)
+					if part.MinContains != nil {
+						count = *part.MinContains
+					}
+					minimum = max(minimum, count)
 				}
 			}
 			for int64(len(data)) < minimum {
@@ -81,32 +98,36 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 	return value, nil
 }
 
-// An added property may itself trigger another schema on the same object.
-func (v *requestValidator) completeDependentProperties(data map[string]any, parts []*base.Schema, synthesize func([]*base.Schema) (any, error)) ([]*base.Schema, error) {
-	seen := make(map[*base.Schema]bool, len(parts))
-	for _, part := range parts {
-		seen[part] = true
-	}
-	for {
-		count := len(parts)
-		for i := 0; i < len(parts); i++ {
-			for trigger, dependency := range parts[i].DependentSchemas.FromOldest() {
-				if _, present := data[trigger]; !present {
-					continue
-				}
-				for _, applicable := range v.generationConjunction(data, []*base.Schema{dependency.Schema()}) {
-					if !seen[applicable] {
-						parts = append(parts, applicable)
-						seen[applicable] = true
-					}
-				}
+// Settle which triggers are visible before generating their required properties.
+func (v *requestValidator) completeDependentProperties(rendered map[string]any, initial []*base.Schema, synthesize func([]*base.Schema) (any, error)) (map[string]any, []*base.Schema, error) {
+	data := rendered
+	values := maps.Clone(rendered)
+	for range renderer.DefaultMaxMockDepth {
+		parts := v.dependentConjunction(data, initial)
+		required := requiredProperties(nil, parts)
+		visible := make(map[string]any, len(data))
+		changed := false
+		for name, value := range values {
+			_, originallyRendered := rendered[name]
+			_, present := data[name]
+			_, needed := slices.BinarySearch(required, name)
+			allowed := (originallyRendered || needed) &&
+				!slices.ContainsFunc(v.generationConjunction(value, generationProperties(parts, name)), isWriteOnly)
+			if allowed {
+				visible[name] = value
 			}
+			changed = changed || present != allowed
 		}
-		if len(parts) == count {
-			return parts, nil
+		if changed {
+			data = visible
+			continue
 		}
-		for _, name := range requiredProperties(nil, parts) {
-			if _, present := data[name]; present {
+		if len(parts) == len(initial) {
+			return visible, parts, nil
+		}
+
+		for _, name := range required {
+			if _, known := values[name]; known {
 				continue
 			}
 			children := generationProperties(parts, name)
@@ -115,11 +136,38 @@ func (v *requestValidator) completeDependentProperties(data map[string]any, part
 			}
 			value, err := synthesize(children)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			data[name] = value
+			visible[name], values[name] = value, value
+		}
+		if len(data) == len(visible) {
+			return visible, parts, nil
+		}
+		data = visible
+	}
+	return nil, nil, errGeneration
+}
+
+func (v *requestValidator) dependentConjunction(data map[string]any, initial []*base.Schema) []*base.Schema {
+	parts := slices.Clone(initial)
+	seen := make(map[*base.Schema]bool, len(parts))
+	for _, part := range parts {
+		seen[part] = true
+	}
+	for i := 0; i < len(parts); i++ {
+		for trigger, dependency := range parts[i].DependentSchemas.FromOldest() {
+			if _, present := data[trigger]; !present {
+				continue
+			}
+			for _, applicable := range v.generationConjunction(data, []*base.Schema{dependency.Schema()}) {
+				if !seen[applicable] {
+					parts = append(parts, applicable)
+					seen[applicable] = true
+				}
+			}
 		}
 	}
+	return parts
 }
 
 // The applicable constraints at one value are a conjunction. Follow alternatives
