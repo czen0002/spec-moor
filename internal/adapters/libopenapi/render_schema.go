@@ -18,7 +18,6 @@ type renderSchemaKey struct {
 	required string
 	scalars  scalarKinds
 	nested   bool
-	untagged bool
 }
 
 type renderRoot struct {
@@ -55,25 +54,25 @@ func (v *requestValidator) buildRenderSchemas() map[renderRoot]renderView {
 func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) renderView {
 	views := make(map[renderSchemaKey]*base.Schema)
 	var samplesLiterals bool
-	var visit func(*base.Schema, []string, scalarKinds, bool, bool) *base.Schema
-	proxy := func(original *base.SchemaProxy, required []string, scalars scalarKinds, nested, untagged bool) *base.SchemaProxy {
+	var visit func(*base.Schema, []string, scalarKinds, bool) *base.Schema
+	proxy := func(original *base.SchemaProxy, required []string, scalars scalarKinds, nested bool) *base.SchemaProxy {
 		if original == nil {
 			return nil
 		}
-		schema := visit(original.Schema(), required, scalars, nested, untagged)
+		schema := visit(original.Schema(), required, scalars, nested)
 		if original.IsReference() {
 			return base.CreateSchemaProxyRefWithSchema(original.GetReference(), schema)
 		}
 		return base.CreateSchemaProxy(schema)
 	}
-	members := func(original []*base.SchemaProxy, required []string, scalars scalarKinds, untagged bool) []*base.SchemaProxy {
+	members := func(original []*base.SchemaProxy, required []string, scalars scalarKinds) []*base.SchemaProxy {
 		translated := slices.Clone(original)
 		for i, member := range translated {
-			translated[i] = proxy(member, required, scalars, false, untagged)
+			translated[i] = proxy(member, required, scalars, false)
 		}
 		return translated
 	}
-	visit = func(original *base.Schema, inherited []string, scalars scalarKinds, nested, untagged bool) *base.Schema {
+	visit = func(original *base.Schema, inherited []string, scalars scalarKinds, nested bool) *base.Schema {
 		if original == nil {
 			return nil
 		}
@@ -95,7 +94,7 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 		}
 		required := requiredProperties(inherited, parts)
 		encoded, _ := json.Marshal(required)
-		key := renderSchemaKey{model, string(encoded), scalars, selectNested, untagged}
+		key := renderSchemaKey{model, string(encoded), scalars, selectNested}
 		if view, exists := views[key]; exists {
 			return view
 		}
@@ -141,18 +140,16 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 			view.Properties = orderedmap.New[string, *base.SchemaProxy]()
 			for _, name := range required {
 				if property := model.Properties.GetOrZero(name); property != nil {
-					view.Properties.Set(name, proxy(property, nil, 0, true, untagged))
+					view.Properties.Set(name, proxy(property, nil, 0, true))
 					view.Required = append(view.Required, name)
 				}
 			}
 		}
-		view.AllOf = members(model.AllOf, required, scalars, untagged)
-		alternativesUntagged := untagged || model.Discriminator == nil
-		view.OneOf = members(model.OneOf, nil, scalars, alternativesUntagged)
-		view.AnyOf = members(model.AnyOf, nil, scalars, alternativesUntagged)
+		view.AllOf = members(model.AllOf, required, scalars)
+		view.OneOf, view.AnyOf = members(model.OneOf, nil, scalars), members(model.AnyOf, nil, scalars)
 		if model.Items != nil && model.Items.IsA() {
 			items := *model.Items
-			items.A = proxy(items.A, nil, 0, true, untagged)
+			items.A = proxy(items.A, nil, 0, true)
 			view.Items = &items
 		}
 		if model.MinLength == nil && model.MaxLength != nil && *model.MaxLength > 0 && *model.MaxLength < 3 {
@@ -166,13 +163,20 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 		if selectNested {
 			projectNestedScalar(&view)
 		}
-		if !untagged && !slices.ContainsFunc(parts, hasGenerationLiteral) && slices.ContainsFunc(parts, func(part *base.Schema) bool {
-			return slices.Contains(part.Type, "array") && !slices.Contains(part.Type, "object") && !slices.ContainsFunc(part.Type, plainScalarType)
-		}) &&
-			slices.ContainsFunc(parts, hasPrefixItems) {
-			// Repair fills positions from the authored schemas it can identify.
-			// Untagged alternatives must keep the vendor's homogeneous rendering.
-			view.Const = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		if slices.ContainsFunc(parts, hasPrefixItems) && !slices.ContainsFunc(parts, hasGenerationLiteral) {
+			switch {
+			case rendersHomogeneousArray(&view):
+				if minimum := minimumArrayItems(parts); minimum > 0 {
+					view.MinItems = &minimum
+				}
+			case !slices.ContainsFunc(parts, rendersHomogeneousArray) &&
+				!slices.ContainsFunc(parts, func(part *base.Schema) bool {
+					return len(part.OneOf) != 0 || len(part.AnyOf) != 0
+				}) &&
+				slices.ContainsFunc(parts, declaresArrayType):
+				// Seed an array for positional repair when rendering cannot supply one.
+				view.Const = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			}
 		}
 		if view.Const == nil && len(view.Enum) != 0 && slices.ContainsFunc(view.Enum, containsNumericLiteral) {
 			// The renderer decodes enum values through float64. Its const path
@@ -197,8 +201,18 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 	if root.plain {
 		scalars = allPlainScalarKinds
 	}
-	schema := visit(root.model, nil, scalars, false, false)
+	schema := visit(root.model, nil, scalars, false)
 	return renderView{schema, samplesLiterals}
+}
+
+func declaresArrayType(schema *base.Schema) bool {
+	return slices.Contains(schema.Type, "array") && !slices.Contains(schema.Type, "object") &&
+		!slices.ContainsFunc(schema.Type, plainScalarType)
+}
+
+func rendersHomogeneousArray(schema *base.Schema) bool {
+	return declaresArrayType(schema) && schema.Items != nil && schema.Items.IsA() && !hasScalarComposition(schema) &&
+		(schema.Properties == nil || schema.Properties.Len() == 0)
 }
 
 func containsNumericLiteral(node *yaml.Node) bool {

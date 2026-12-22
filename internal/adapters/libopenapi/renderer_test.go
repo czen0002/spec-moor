@@ -474,10 +474,16 @@ func TestCompiledRendererSynthesizesItemsAfterPrefix(t *testing.T) {
                 {prefixItems: [{const: 4}, {const: ok}], items: {const: false}}]}`, `[4,"ok",false]`)
 }
 
+func TestCompiledRendererReplacesItemsThatFailPrefixConstraints(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 3, contains: {const: 4},
+                prefixItems: [{const: ok}, {const: false}], items: {const: 4}}`, `["ok",false,4]`)
+}
+
 func TestCompiledRendererKeepsContainsMinimumWithPrefixItems(t *testing.T) {
 	for _, test := range []struct{ name, minimum, want string }{
 		{"default", "", `[4]`},
 		{"optional", "minContains: 0,", `[]`},
+		{"empty array", "minContains: 0, maxItems: 0,", `[]`},
 		{"multiple", "minContains: 2,", `[4,4]`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -487,8 +493,32 @@ func TestCompiledRendererKeepsContainsMinimumWithPrefixItems(t *testing.T) {
 	}
 }
 
+func TestCompiledRendererPreservesItemsThatMatchPrefixAndContains(t *testing.T) {
+	for _, test := range []struct{ name, prefix, items string }{
+		{"unconstrained prefix", "{}", "{type: integer, enum: [4]}"},
+		{"enum prefix", "{type: integer, enum: [3, 4]}", "{const: 4}"},
+		{"bounded prefix", "{type: integer, minimum: 3, maximum: 4}", "{const: 4}"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 1, prefixItems: [`+test.prefix+`],
+                items: `+test.items+`, contains: {const: 4}}`, `[4]`)
+		})
+	}
+}
+
 func TestCompiledRendererPreservesValidArrayFromUntaggedAlternative(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{oneOf: [{type: array, minItems: 1, prefixItems: [{const: 4}], items: {const: 4}}]}`, `[4]`)
+}
+
+func TestCompiledRendererPreservesArrayRequiredOutsideUntaggedAlternative(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{contains: {const: 4}, oneOf: [
+                {type: array, prefixItems: [{}], items: {const: 4}}]}`, `[4]`)
+}
+
+func TestCompiledRendererPreservesValidArrayWithUnresolvedDiscriminator(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{discriminator: {propertyName: kind}, oneOf: [
+                {type: object, required: [kind, values], properties: {kind: {const: x}, values:
+                {type: array, minItems: 1, prefixItems: [{const: 4}], items: {const: 4}}}}]}`, `{"kind":"x","values":[4]}`)
 }
 
 func TestCompiledRendererRepairsOnlyDiscriminatedAlternatives(t *testing.T) {

@@ -63,35 +63,48 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 		}
 		return data, nil
 	case []any:
-		if !literal && slices.ContainsFunc(parts, hasPrefixItems) {
-			var minimum int64
-			for _, part := range parts {
-				if part.MinItems != nil {
-					minimum = max(minimum, *part.MinItems)
-				}
-				if part.Contains != nil {
-					count := int64(1)
-					if part.MinContains != nil {
-						count = *part.MinContains
-					}
-					minimum = max(minimum, count)
-				}
+		positional := !literal && slices.ContainsFunc(parts, hasPrefixItems)
+		length := int64(len(data))
+		if positional {
+			minimum := minimumArrayItems(parts)
+			// An alternative or conditional may require an otherwise optional item.
+			if minimum == 0 && !slices.ContainsFunc(parts, func(part *base.Schema) bool {
+				return len(part.OneOf) != 0 || len(part.AnyOf) != 0 || part.If != nil || part.Not != nil
+			}) {
+				return data[:0], nil
 			}
-			for int64(len(data)) < minimum {
-				item, err := synthesize(generationItems(parts, len(data)))
+			length = max(length, minimum)
+		}
+		for i := 0; int64(i) < length; i++ {
+			schemas := generationItems(parts, i)
+			repair := func(item any) (any, error) {
+				return v.repairResponse(item, v.generationConjunction(item, schemas), "", faker, synthesize, depth+1)
+			}
+			present := i < len(data)
+			var child any
+			var err error
+			if present {
+				child, err = repair(data[i])
+			}
+			if !present || positional && (err != nil || slices.ContainsFunc(schemas, func(schema *base.Schema) bool {
+				match := v.responseSchemas.matchers[schema]
+				return match != nil && !match(child)
+			})) {
+				var item any
+				item, err = synthesize(schemas)
 				if err != nil {
 					return nil, err
 				}
-				data = append(data, item)
+				child, err = repair(item)
 			}
-		}
-		for i, item := range data {
-			children := v.generationConjunction(item, generationItems(parts, i))
-			child, err := v.repairResponse(item, children, "", faker, synthesize, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			data[i] = child
+			if present {
+				data[i] = child
+			} else {
+				data = append(data, child)
+			}
 		}
 		return data, nil
 	}
@@ -270,6 +283,23 @@ func generationItems(parts []*base.Schema, index int) []*base.Schema {
 		}
 	}
 	return children
+}
+
+func minimumArrayItems(parts []*base.Schema) int64 {
+	var minimum int64
+	for _, part := range parts {
+		if part.MinItems != nil {
+			minimum = max(minimum, *part.MinItems)
+		}
+		if part.Contains != nil {
+			count := int64(1)
+			if part.MinContains != nil {
+				count = *part.MinContains
+			}
+			minimum = max(minimum, count)
+		}
+	}
+	return minimum
 }
 
 func hasPrefixItems(schema *base.Schema) bool {

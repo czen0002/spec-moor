@@ -87,7 +87,14 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 				visit(candidate)
 			}
 		}
-		for _, children := range [][]*base.SchemaProxy{schema.AllOf, schema.PrefixItems, {schema.Then, schema.Else, schema.UnevaluatedItems}} {
+		for _, child := range schema.PrefixItems {
+			item := child.Schema()
+			if direction == responseDirection {
+				compile(item)
+			}
+			visit(item)
+		}
+		for _, children := range [][]*base.SchemaProxy{schema.AllOf, {schema.Then, schema.Else, schema.UnevaluatedItems}} {
 			for _, child := range children {
 				visit(child.Schema())
 			}
@@ -106,7 +113,11 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 			visit(child.Schema())
 		}
 		if schema.Items != nil && schema.Items.IsA() {
-			visit(schema.Items.A.Schema())
+			item := schema.Items.A.Schema()
+			if direction == responseDirection && hasPrefixItems(schema) {
+				compile(item)
+			}
+			visit(item)
 		}
 		if schema.AdditionalProperties != nil && schema.AdditionalProperties.IsA() {
 			visit(schema.AdditionalProperties.A.Schema())
