@@ -35,6 +35,11 @@ for artifact in specmoor-darwin-arm64 specmoor-darwin-amd64 specmoor-linux-amd64
     printf '%s\n' "$info" | grep -F "GOOS=${tuple%-*}"
     printf '%s\n' "$info" | grep -F "GOARCH=${tuple#*-}"
     grep -Fx "target=${tuple%-*}/${tuple#*-} verify-nocgo-files PASS" dist/release-build.log
+    # shortcut: a coincidental version string can match, run --version on each target when runners are available.
+    if ! LC_ALL=C grep -aFq -- "$version" "dist/$artifact"; then
+        printf 'Missing version %s in %s\n' "$version" "$artifact" >&2
+        exit 1
+    fi
 done
 
 native=dist/specmoor-$(go env GOHOSTOS)-$(go env GOHOSTARCH)

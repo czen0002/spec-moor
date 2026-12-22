@@ -11,15 +11,16 @@ if [ "$GOOS" = windows ]; then
     watcher=TestStartReloadsAfterReconciliationRejectsChangedFixture
 fi
 wal=TestHistoryPrunesBeforeReadinessAndOnCommit
+filter="^($watcher|$wal)\$"
 
 mkdir -p dist
 log=dist/native-smoke.log
 toolchain=$(go version)
 {
     printf 'SpecMoor=%s\n%s\nhost=%s/%s target=%s/%s CGO_ENABLED=%s\n' "$(cat VERSION)" "$toolchain" "$GOOS" "$GOARCH" "$GOOS" "$GOARCH" "$CGO_ENABLED"
-    printf "go test -count=1 -v -run '^(%s|%s)$' ./internal/application ./internal/persistence\n" "$watcher" "$wal"
+    printf "go test -count=1 -v -run '%s' ./internal/application ./internal/persistence\n" "$filter"
 } > "$log"
-if go test -count=1 -v -run "^($watcher|$wal)\$" ./internal/application ./internal/persistence >> "$log" 2>&1 &&
+if go test -count=1 -v -run "$filter" ./internal/application ./internal/persistence >> "$log" 2>&1 &&
     grep -q "^--- PASS: $watcher " "$log" &&
     grep -q "^--- PASS: $wal " "$log"; then
     printf 'Native watcher and WAL smoke tests PASS\n' >> "$log"
