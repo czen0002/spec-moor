@@ -26,20 +26,28 @@ returned `specmoor version 1.13.0` for both `linux/arm64` running natively and
 
 ## Native smoke tests
 
+All runs used Go 1.27.0 with `CGO_ENABLED=0`.
+
 | Native host | Watcher | SQLite WAL |
 | --- | --- | --- |
-| macOS 27.3 (26C62), arm64 | Pass (0.49s) | Pass (0.04s) |
-| Linux amd64 | Pending | Pending |
+| macOS 27.3 (26C62), arm64 | Pass (0.50s) | Pass (0.02s) |
+| Ubuntu 24.04, amd64 | Pass (0.46s) | Pass (0.02s) |
 | Linux 7.2.12 (OrbStack, Alpine user space), arm64 (supplementary) | Pass (0.48s) | Pass (0.02s) |
-| Windows amd64 | Pending | Pending |
+| Windows Server 2025, amd64 | Pass (0.44s) | Pass (0.12s) |
 
-The macOS run used `make native-smoke`. The Linux arm64 run used Go 1.27.0 test
-executables built on macOS with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c`
-for `./internal/application` and `./internal/persistence`. Both ran natively on the
-arm64 Linux kernel against a local tmpfs, with `-test.count=1 -test.v` and a filter
-selecting the named smoke test.
+The Ubuntu and Windows results came from the `ubuntu-24.04` and `windows-2025`
+jobs at commit `646fa59`. [GitHub Actions run](https://github.com/czen0002/spec-moor/actions/runs/51006013272)
+· [Ubuntu job](https://github.com/czen0002/spec-moor/actions/runs/51006013272/job/157470295788)
+· [Windows job](https://github.com/czen0002/spec-moor/actions/runs/51006013272/job/157470296529)
 
-Both hosts ran `TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced` and
-`TestHistoryPrunesBeforeReadinessAndOnCommit`. On Windows the workflow uses
+The macOS run used `make native-smoke`. The Linux arm64 run used test executables
+built on macOS with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c` for
+`./internal/application` and `./internal/persistence`. Both executables ran
+natively on the arm64 Linux kernel against a local tmpfs, with
+`-test.count=1 -test.v` and a filter selecting the named smoke test.
+
+The macOS and Linux runs used `TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced`
+for the watcher check. The Windows run used
 `TestStartReloadsAfterReconciliationRejectsChangedFixture`, which exercises
 replacement of watched files without requiring permission to create symlinks.
+All runs used `TestHistoryPrunesBeforeReadinessAndOnCommit` for the WAL check.
