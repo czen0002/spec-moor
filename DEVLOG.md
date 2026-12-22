@@ -1,5 +1,17 @@
 # Development log
 
+## 1.15.0 (2026-12-22)
+
+Completed the Milestone 1 ticket 06 follow-up for OpenAPI 3.1 fallback responses (`544bc98`).
+
+- Apply `dependentSchemas` to the containing object when the triggering property is present. Omit `writeOnly` fields before deciding which dependencies apply.
+- Generate required array positions from `prefixItems` and use `items` for trailing elements, including nested arrays and constraints declared across `allOf` members.
+- Verify repeatable response bytes for a fixed seed and safe `500 response-generation-failed` responses for unsatisfiable schemas in strict, warning and disabled modes.
+
+Both new cases passed 20/20 seeds on the first attempt. The original 600 trials also passed on the first attempt.
+
+`make check`, `go vet ./...` and the zero-CGO audit self-test passed on macOS arm64 with Go 1.27.0. The local CLI build reported version 1.15.0.
+
 ## 1.14.0 (2026-12-22)
 
 Completed Milestone 1 ticket 15, Build and verify the five release artifacts (`fa2317d`).
