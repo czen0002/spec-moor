@@ -44,10 +44,7 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 				delete(data, name)
 				continue
 			}
-			if slices.ContainsFunc(generationProperties(parts[initialParts:], name), func(schema *base.Schema) bool {
-				match := v.responseSchemas.matchers[schema]
-				return match != nil && !match(value)
-			}) {
+			if v.violatesGenerationSchema(value, generationProperties(parts[initialParts:], name)) {
 				var err error
 				value, err = synthesize(properties)
 				if err != nil {
@@ -73,6 +70,12 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 			}) {
 				return data[:0], nil
 			}
+			// The renderer can flatten nested homogeneous items into surplus positions.
+			for _, part := range parts {
+				if part.MaxItems != nil {
+					length = min(length, *part.MaxItems)
+				}
+			}
 			length = max(length, minimum)
 		}
 		for i := 0; int64(i) < length; i++ {
@@ -86,10 +89,7 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 			if present {
 				child, err = repair(data[i])
 			}
-			if !present || positional && (err != nil || slices.ContainsFunc(schemas, func(schema *base.Schema) bool {
-				match := v.responseSchemas.matchers[schema]
-				return match != nil && !match(child)
-			})) {
+			if !present || positional && (err != nil || v.violatesGenerationSchema(child, schemas)) {
 				var item any
 				item, err = synthesize(schemas)
 				if err != nil {
@@ -106,9 +106,16 @@ func (v *requestValidator) repairResponse(value any, parts []*base.Schema, name 
 				data = append(data, child)
 			}
 		}
-		return data, nil
+		return data[:length], nil
 	}
 	return value, nil
+}
+
+func (v *requestValidator) violatesGenerationSchema(value any, schemas []*base.Schema) bool {
+	return slices.ContainsFunc(schemas, func(schema *base.Schema) bool {
+		match := v.responseSchemas.matchers[schema]
+		return match != nil && !match(value)
+	})
 }
 
 // Settle which triggers are visible before generating their required properties.

@@ -50,12 +50,12 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	remaining, bytesRemaining := renderer.DefaultMaxMockNodes, renderer.DefaultMaxMockBytes
+	synthesesRemaining, bytesRemaining := renderer.DefaultMaxMockNodes, renderer.DefaultMaxMockBytes
 	synthesize := func(parts []*base.Schema) (any, error) {
-		if remaining == 0 {
+		if synthesesRemaining == 0 {
 			return nil, errGeneration
 		}
-		remaining--
+		synthesesRemaining--
 		var schema *base.Schema
 		switch len(parts) {
 		case 0:
@@ -72,6 +72,9 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 		if view != nil && hasScalarComposition(view) {
 			if branches := scalarRenderBranches(view, false, make(map[*base.Schema]bool)); len(branches) > 0 {
 				view = branches[choices.Intn(len(branches))]
+				if slices.Contains(view.Type, "string") && !hasGenerationLiteral(view) {
+					view = stringConjunctionView(view, v.generationConjunction(nil, parts))
+				}
 			}
 		}
 		item, size, err := renderCandidate(r, view)

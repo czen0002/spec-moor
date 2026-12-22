@@ -464,6 +464,17 @@ func TestCompiledRendererAppliesDependentConstraintsToRenderedProperties(t *test
                 dependentSchemas: {id: {required: [title], properties: {title: {const: zz}}}}}`, `{"id":7,"title":"zz"}`)
 }
 
+func TestCompiledRendererSynthesizesDependentStringNarrowing(t *testing.T) {
+	t.Run("pattern", func(t *testing.T) {
+		generateFallbackResponse(t, "3.1.0", `{type: object, required: [id, title], properties: {id: {const: 7}, title: {type: string}},
+                dependentSchemas: {id: {properties: {title: {pattern: '^long-narrowed-title$'}}}}}`, `{"id":7,"title":"long-narrowed-title"}`)
+	})
+	t.Run("length", func(t *testing.T) {
+		generateFallbackResponse(t, "3.1.0", `{type: object, required: [id, title], properties: {id: {const: 7}, title: {type: string}},
+                dependentSchemas: {id: {properties: {title: {maxLength: 0}}}}}`, `{"id":7,"title":""}`)
+	})
+}
+
 func TestCompiledRendererSynthesizesPrefixItems(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 2,
                 prefixItems: [{type: integer, minimum: 4, maximum: 4}, {type: string, const: ok}, {type: boolean}]}`, `[4,"ok"]`)
@@ -472,6 +483,11 @@ func TestCompiledRendererSynthesizesPrefixItems(t *testing.T) {
 func TestCompiledRendererSynthesizesItemsAfterPrefix(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{allOf: [{type: array, minItems: 3},
                 {prefixItems: [{const: 4}, {const: ok}], items: {const: false}}]}`, `[4,"ok",false]`)
+}
+
+func TestCompiledRendererBoundsPositionalArrayWithNestedItems(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 2, maxItems: 2,
+                prefixItems: [{const: 0}], items: {type: array, minItems: 3, items: {const: 4}}}`, `[0,[4,4,4]]`)
 }
 
 func TestCompiledRendererReplacesItemsThatFailPrefixConstraints(t *testing.T) {

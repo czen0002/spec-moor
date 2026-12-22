@@ -152,9 +152,6 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 			items.A = proxy(items.A, nil, 0, true)
 			view.Items = &items
 		}
-		if model.MinLength == nil && model.MaxLength != nil && *model.MaxLength > 0 && *model.MaxLength < 3 {
-			view.MinLength = model.MaxLength
-		}
 		// The renderer samples using int64 arithmetic. Let repair handle numeric
 		// regions that cannot be sampled without overflow.
 		if unsafeRenderRange(model.Minimum, model.Maximum) {
@@ -190,11 +187,7 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 				samplesLiterals = true
 			}
 		}
-		if view.Const == nil && len(view.Enum) == 0 && slices.Contains(view.Type, "string") &&
-			view.MaxLength != nil && *view.MaxLength == 0 {
-			// The renderer interprets a zero maximum as unbounded.
-			view.Const = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str"}
-		}
+		prepareStringBounds(&view)
 		return &view
 	}
 	var scalars scalarKinds
@@ -203,6 +196,40 @@ func (v *requestValidator) buildRenderView(root renderRoot, choices *rand.Rand) 
 	}
 	schema := visit(root.model, nil, scalars, false)
 	return renderView{schema, samplesLiterals}
+}
+
+func stringConjunctionView(selected *base.Schema, parts []*base.Schema) *base.Schema {
+	view := *selected
+	// shortcut: sample from one pattern, revisit if synthesis needs intersecting patterns.
+	for _, part := range parts {
+		if view.Pattern == "" {
+			view.Pattern = part.Pattern
+		}
+		if part.MinLength != nil && (view.MinLength == nil || *part.MinLength > *view.MinLength) {
+			view.MinLength = part.MinLength
+		}
+		if part.MaxLength != nil && (view.MaxLength == nil || *part.MaxLength < *view.MaxLength) {
+			view.MaxLength = part.MaxLength
+		}
+	}
+	if view.MinLength != nil && view.MaxLength != nil && *view.MinLength > *view.MaxLength {
+		// The selected view can have a synthetic minimum for a short string.
+		view.MinLength = view.MaxLength
+	}
+	prepareStringBounds(&view)
+	return &view
+}
+
+func prepareStringBounds(view *base.Schema) {
+	if !slices.Contains(view.Type, "string") || hasGenerationLiteral(view) || view.MaxLength == nil {
+		return
+	}
+	if *view.MaxLength == 0 {
+		// The renderer interprets a zero maximum as unbounded.
+		view.Const = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str"}
+	} else if view.MinLength == nil && *view.MaxLength > 0 && *view.MaxLength < 3 {
+		view.MinLength = view.MaxLength
+	}
 }
 
 func declaresArrayType(schema *base.Schema) bool {
