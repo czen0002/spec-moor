@@ -490,6 +490,12 @@ func TestCompiledRendererBoundsPositionalArrayWithNestedItems(t *testing.T) {
                 prefixItems: [{const: 0}], items: {type: array, minItems: 3, items: {const: 4}}}`, `[0,[4,4,4]]`)
 }
 
+func TestCompiledRendererSynthesizesItemsFromAnotherAllOfMember(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 2, maxItems: 2,
+                prefixItems: [{const: [4,4,4]}],
+                allOf: [{type: array, minItems: 2, items: {type: array, minItems: 3, items: {const: 4}}}]}`, `[[4,4,4],[4,4,4]]`)
+}
+
 func TestCompiledRendererReplacesItemsThatFailPrefixConstraints(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 3, contains: {const: 4},
                 prefixItems: [{const: ok}, {const: false}], items: {const: 4}}`, `["ok",false,4]`)

@@ -114,7 +114,7 @@ func compileDirectionalSchemas(paths *v3.Paths, version float32, direction schem
 		}
 		if schema.Items != nil && schema.Items.IsA() {
 			item := schema.Items.A.Schema()
-			if direction == responseDirection && hasPrefixItems(schema) {
+			if direction == responseDirection {
 				compile(item)
 			}
 			visit(item)
