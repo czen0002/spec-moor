@@ -13,10 +13,16 @@ tuple, covering both production and test imports.
 | linux/arm64 | `specmoor-linux-arm64` | Pass | Pass |
 | windows/amd64 | `specmoor-windows-amd64.exe` | Pass | Pass |
 
-`make check` passed on the build host, including native Go race tests.
-`sh scripts/test-cross-build.sh` verified target and CGO metadata, checked the
-embedded version in all five binaries and the native binary's `--version`, and
-checked the notices bundle.
+`make check` passed on the build host, including `go test -race -count=1 ./...`.
+The race tests required CGO and a host C compiler. `go env CGO_ENABLED CC`
+reported `1` and `clang` (Apple clang 21.0.0, `clang-2100.5.3.3`).
+
+`sh scripts/test-cross-build.sh` verified target and CGO metadata, found the
+version string bytes in all five binaries, and checked the notices bundle.
+On the build host, it asserted the exact `--version` output only for
+`darwin/arm64`. Separate manual `--version` checks on local arm64 OrbStack
+returned `specmoor version 1.13.0` for both `linux/arm64` running natively and
+`linux/amd64` running under translation.
 
 ## Native smoke tests
 
