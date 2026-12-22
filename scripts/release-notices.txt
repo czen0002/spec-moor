@@ -1,0 +1,41 @@
+cloud.google.com/go v0.123.0 LICENSE third_party/pkgsite/LICENSE
+github.com/bahlo/generic-list-go v0.2.0 LICENSE
+github.com/basgys/goxml2json v1.1.1-0.20231018121955-e66ee54ceaad LICENSE
+github.com/brianvoe/gofakeit/v7 v7.18.11 LICENSE.txt
+github.com/buger/jsonparser v1.6.1 LICENSE
+github.com/dustin/go-humanize v1.1.0 LICENSE
+github.com/fsnotify/fsnotify v1.10.1 LICENSE
+github.com/getkin/kin-openapi v0.153.0 LICENSE
+github.com/go-openapi/jsonpointer v1.0.2 LICENSE NOTICE
+github.com/google/uuid v1.6.0 LICENSE
+github.com/inconshreveable/mousetrap v1.1.0 LICENSE
+github.com/lucasjones/reggen v0.0.0-20200904144131-37ba4fa293bb LICENSE
+github.com/mattn/go-isatty v0.0.24 LICENSE
+github.com/ncruces/go-strftime v1.1.0 LICENSE
+github.com/oasdiff/oasdiff v1.42.0 LICENSE
+github.com/pb33f/go-yaml v0.2.0 LICENSE NOTICE
+github.com/pb33f/jsonpath v0.8.5 LICENSE
+github.com/pb33f/jsonschema/v6 v6.0.3 LICENSE
+github.com/pb33f/libopenapi v0.43.2 LICENSE
+github.com/pb33f/libopenapi-validator v0.16.5 LICENSE.md arazzo/schemas/LICENSE arazzo/schemas/NOTICE schema_validation/OPENLINT-OPENAPI-LICENSE
+github.com/pb33f/ordered-map/v2 v2.3.2 LICENSE
+github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec LICENSE
+github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 LICENSE
+github.com/spf13/cobra v1.10.2 LICENSE.txt
+github.com/spf13/pflag v1.1.0 LICENSE
+github.com/tidwall/gjson v1.20.6 LICENSE
+github.com/tidwall/match v1.2.0 LICENSE
+github.com/tidwall/pretty v1.3.1 LICENSE
+github.com/tidwall/sjson v1.2.11 LICENSE
+github.com/wI2L/jsondiff v0.7.2 LICENSE
+github.com/yargevad/filepathx v1.0.0 LICENSE
+go.yaml.in/yaml/v3 v3.0.6 LICENSE NOTICE
+go.yaml.in/yaml/v4 v4.0.0 LICENSE NOTICE
+golang.org/x/net v0.62.0 LICENSE PATENTS
+golang.org/x/sync v0.25.0 LICENSE PATENTS
+golang.org/x/sys v0.49.0 LICENSE PATENTS
+golang.org/x/text v0.44.0 LICENSE PATENTS
+modernc.org/libc v1.80.1 LICENSE LICENSE-3RD-PARTY.md
+modernc.org/mathutil v1.7.1 LICENSE mersenne/LICENSE
+modernc.org/memory v1.12.1 LICENSE LICENSE-GO LICENSE-LOGO LICENSE-MMAP-GO
+modernc.org/sqlite v1.64.0 LICENSE LICENSE-3RD-PARTY.md LICENSE-SQLITE LICENSE-SQLITE_VEC
