@@ -1,5 +1,15 @@
 # Development log
 
+## 1.14.0 (2026-12-22)
+
+Completed Milestone 1 ticket 15, Build and verify the five release artifacts (`fa2317d`).
+
+- Build versioned zero-CGO binaries for macOS and Linux on arm64 and amd64, and Windows on amd64. Audit production and test dependencies for every target.
+- Bundle the MIT license naming Cheng Zeng and the notices for Go and 41 dependency modules.
+- Record native watcher and SQLite WAL results in the [release verification report](RELEASE_VERIFICATION.md). The [GitHub Actions run](https://github.com/czen0002/spec-moor/actions/runs/51006013272) passed on macOS arm64, Linux amd64 and Windows amd64 before the version bump.
+
+After the bump, all five 1.14.0 builds and dependency audits passed. `make check`, `go vet ./...`, both release verification scripts and `make native-smoke` passed on macOS arm64 with Go 1.27.0.
+
 ## 1.13.0 (2026-12-21)
 
 Completed Milestone 1 ticket 14, Verify the five CLI commands end to end (`14ef2f5`).
