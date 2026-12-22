@@ -32,12 +32,13 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 	}
 	r := &renderer.SchemaRenderer{}
 	r.SetSeed(seed)
+	choices := rand.New(rand.NewSource(seed))
 	plain := mediaType == "text/plain"
 	root := renderRoot{schema.model, plain}
 	prepared := v.renderSchemas[root]
 	view := prepared.schema
 	if prepared.samplesLiterals {
-		view = v.buildRenderView(root, rand.New(rand.NewSource(seed))).schema
+		view = v.buildRenderView(root, choices).schema
 	}
 	if view != nil && (plain || hasScalarComposition(view) &&
 		slices.ContainsFunc(v.generationConjunction(nil, []*base.Schema{schema.model}), declaresScalarType)) {
@@ -45,26 +46,46 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 			view = branches[uint64(seed)%uint64(len(branches))]
 		}
 	}
-	value, err := r.RenderSchemaWithError(view)
+	value, _, err := renderCandidate(r, view)
 	if err != nil {
-		return nil, errGeneration
+		return nil, err
+	}
+	remaining, bytesRemaining := renderer.DefaultMaxMockNodes, renderer.DefaultMaxMockBytes
+	synthesize := func(parts []*base.Schema) (any, error) {
+		if remaining == 0 {
+			return nil, errGeneration
+		}
+		remaining--
+		var schema *base.Schema
+		switch len(parts) {
+		case 0:
+			return nil, nil
+		case 1:
+			schema = parts[0]
+		default:
+			schema = &base.Schema{}
+			for _, part := range parts {
+				schema.AllOf = append(schema.AllOf, base.CreateSchemaProxy(part))
+			}
+		}
+		view := v.buildRenderView(renderRoot{schema, false}, choices).schema
+		if view != nil && hasScalarComposition(view) {
+			if branches := scalarRenderBranches(view, false, make(map[*base.Schema]bool)); len(branches) > 0 {
+				view = branches[choices.Intn(len(branches))]
+			}
+		}
+		item, size, err := renderCandidate(r, view)
+		bytesRemaining -= size
+		if bytesRemaining < 0 {
+			return nil, errGeneration
+		}
+		return item, err
+	}
+	value, err = v.repairResponse(value, v.generationConjunction(value, []*base.Schema{schema.model}), "", enrichmentFaker(seed), synthesize, 0)
+	if err != nil {
+		return nil, err
 	}
 	body, err := json.Marshal(value)
-	if err != nil {
-		return nil, errGeneration
-	}
-	// Use the same scalar representation as response validation, including
-	// exact numbers and the renderer's wrapped YAML constants.
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return nil, errGeneration
-	}
-	value, err = v.repairResponse(value, v.generationConjunction(value, []*base.Schema{schema.model}), "", enrichmentFaker(seed))
-	if err != nil {
-		return nil, errGeneration
-	}
-	body, err = json.Marshal(value)
 	if err != nil {
 		return nil, errGeneration
 	}
@@ -72,6 +93,25 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 		return plainResponse(body)
 	}
 	return body, nil
+}
+
+func renderCandidate(r *renderer.SchemaRenderer, view *base.Schema) (any, int, error) {
+	value, err := r.RenderSchemaWithError(view)
+	if err != nil {
+		return nil, 0, errGeneration
+	}
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, 0, errGeneration
+	}
+	// Use the same scalar representation as response validation, including
+	// exact numbers and the renderer's wrapped YAML constants.
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, 0, errGeneration
+	}
+	return value, len(body), nil
 }
 
 // Collect scalar rendering choices in declaration order. Different attempt

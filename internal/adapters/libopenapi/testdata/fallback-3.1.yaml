@@ -1,0 +1,33 @@
+openapi: 3.1.0
+info: {title: OpenAPI 3.1 fallback responses, version: '1'}
+paths:
+  /samples/DependentSchemas:
+    get:
+      operationId: sampleDependentSchemas
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties: {id: {type: integer, enum: [7]}}
+                dependentSchemas:
+                  id:
+                    type: object
+                    required: [title]
+                    properties: {title: {type: string, enum: [ok]}}
+  /samples/PrefixItems:
+    get:
+      operationId: samplePrefixItems
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 1
+                prefixItems:
+                  - {type: integer, minimum: 4}

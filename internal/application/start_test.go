@@ -701,6 +701,89 @@ paths:
 	}
 }
 
+func TestStartServesOpenAPI31FallbacksDeterministicallyAcrossModes(t *testing.T) {
+	const c = `openapi: 3.1.0
+info: {title: Fallback responses, version: '1'}
+paths:
+  /dependent:
+    get:
+      responses:
+        '200':
+          description: Generated object
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties: {id: {type: integer, enum: [7]}}
+                dependentSchemas: {id: {type: object, required: [title], properties: {title: {type: string, enum: [ok]}}}}
+  /positional:
+    get:
+      responses:
+        '200':
+          description: Generated array
+          content:
+            application/json:
+              schema: {type: array, minItems: 1, prefixItems: [{type: integer, minimum: 4}]}
+  /impossible-dependent:
+    get:
+      responses:
+        '200':
+          description: Unsatisfiable object
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties: {id: {const: private-payload}}
+                dependentSchemas: {id: {required: [title]}}
+                not: {required: [title]}
+  /impossible-positional:
+    get:
+      responses:
+        '200':
+          description: Unsatisfiable array
+          content:
+            application/json:
+              schema: {type: array, minItems: 2, prefixItems: [{const: private-payload}], items: false}
+`
+	for _, mode := range []string{"strict", "warning", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			settings := startSettings + "validation: {mode: " + mode + "}\ngeneration: {seed: 42, ignoreExamples: true}\n"
+			root := writeRuleService(t, settings, c, "version: 1\nrules: []\n")
+			address := startService(t, root, nil)
+			for _, path := range []string{"/dependent", "/positional"} {
+				resp, body := exchange(t, address, http.MethodGet, path, nil, nil)
+				if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+					t.Fatalf("GET %s = %d %q", path, resp.StatusCode, body)
+				}
+				if path == "/dependent" {
+					if body != `{"id":7,"title":"ok"}` {
+						t.Fatalf("dependent response = %s", body)
+					}
+				} else {
+					var items []int
+					if err := json.Unmarshal([]byte(body), &items); err != nil || len(items) != 1 || items[0] < 4 {
+						t.Fatalf("positional response = %s, want a single integer of at least 4", body)
+					}
+				}
+				repeat, repeatedBody := exchange(t, address, http.MethodGet, path, nil, nil)
+				if repeat.StatusCode != http.StatusOK || repeatedBody != body {
+					t.Errorf("repeated GET %s = %d %s, want 200 %s", path, repeat.StatusCode, repeatedBody, body)
+				}
+			}
+			for _, path := range []string{"/impossible-dependent", "/impossible-positional"} {
+				headers := http.Header{"Authorization": {"Bearer private-credential"}}
+				resp, body := exchange(t, address, http.MethodGet, path, headers, nil)
+				checkProblem(t, resp, body, http.StatusInternalServerError, "response-generation-failed")
+				if !strings.Contains(body, `"direction":"outbound"`) || strings.Contains(body, "private-") {
+					t.Errorf("unsafe or missing outbound violation for %s: %s", path, body)
+				}
+			}
+		})
+	}
+}
+
 func TestStartOmitsUndeclaredResponseContentType(t *testing.T) {
 	const contract = `openapi: 3.1.0
 info: {title: Untyped response, version: '1'}

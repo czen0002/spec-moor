@@ -13,15 +13,23 @@ import (
 
 func TestFallbackGenerationRegressionAcrossTwentySeeds(t *testing.T) {
 	const trials = 20
-	for _, version := range []string{"3.0.3", "3.1.0"} {
-		t.Run(version, func(t *testing.T) {
-			c, adapter, release, err := (libopenapi.Loader{}).Compile(filepath.Join("../../../testdata/contracts", version, "v1", "contract.yaml"))
+	baseline := []string{"Pattern", "Bounds", "Length", "Items", "Enum", "Formats", "Nullable",
+		"OneOf", "Discriminator", "AnyOf", "AllOf", "Node", "Semantic", "Member", "Mirror"}
+	for _, suite := range []struct {
+		name, path string
+		schemas    []string
+	}{
+		{"3.0.3", filepath.Join("../../../testdata/contracts", "3.0.3", "v1", "contract.yaml"), baseline},
+		{"3.1.0", filepath.Join("../../../testdata/contracts", "3.1.0", "v1", "contract.yaml"), baseline},
+		{"3.1.0-fallback", filepath.Join("testdata", "fallback-3.1.yaml"), []string{"DependentSchemas", "PrefixItems"}},
+	} {
+		t.Run(suite.name, func(t *testing.T) {
+			c, adapter, release, err := (libopenapi.Loader{}).Compile(suite.path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer release()
-			for _, schema := range []string{"Pattern", "Bounds", "Length", "Items", "Enum", "Formats", "Nullable",
-				"OneOf", "Discriminator", "AnyOf", "AllOf", "Node", "Semantic", "Member", "Mirror"} {
+			for _, schema := range suite.schemas {
 				t.Run(schema, func(t *testing.T) {
 					anchor := "sample" + schema
 					switch schema {

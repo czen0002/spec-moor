@@ -84,6 +84,7 @@ func TestCompiledRendererSynthesizesPlainScalarAlternatives(t *testing.T) {
 		{"nested conjunction retains its literal", "{anyOf: [{type: object}, {allOf: [{const: OK}, {type: string, minLength: 2}]}]}", "OK", "", 0},
 		{"nested conjunction enforces other constraints", "{anyOf: [{type: object}, {allOf: [{const: OK}, {type: string, minLength: 3}]}]}", "", "response-generation-failed", 0},
 		{"outer scalar constraints", "{type: string, enum: [OK], anyOf: [{type: object}, {type: number}, {type: string}]}", "OK", "", 0},
+		{"plain string or positional array", `{type: [string, array], pattern: '^OK$', prefixItems: [{type: integer}]}`, "OK", "", 0},
 		{"objects only", "{oneOf: [{type: object}, {type: object, required: [name]}]}", "", "unsupported-response-media-type", 0},
 		{"arrays only", "{anyOf: [{type: array, items: {type: integer}}, {type: array, items: {type: string}}]}", "", "unsupported-response-media-type", 0},
 		{"overlapping scalar branches", "{oneOf: [{type: object}, {const: OK}, {type: string}]}", "", "response-generation-failed", 3},
@@ -428,9 +429,33 @@ paths:
 	}
 }
 
-func TestCompiledRendererReportsUnsupportedDependencyWithoutPanicking(t *testing.T) {
+func TestCompiledRendererAppliesDependentSchemaWithScalarTrigger(t *testing.T) {
 	generateFallbackResponse(t, "3.1.0", `{type: object, required: [id], properties: {id: {type: integer, enum: [7]}},
-                dependentSchemas: {id: {type: object, required: [title], properties: {title: {type: string, enum: [ok]}}}}}`, "")
+                dependentSchemas: {id: {type: object, required: [title], properties: {title: {type: string, enum: [ok]}}}}}`, `{"id":7,"title":"ok"}`)
+}
+
+func TestCompiledRendererSkipsDependentSchemaWithoutTrigger(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: object, properties: {id: {type: integer, enum: [7]}},
+                dependentSchemas: {id: {required: [title], properties: {title: {const: ok}}}}}`, `{}`)
+}
+
+func TestCompiledRendererFollowsDependentSchemasTriggeredByGeneratedProperties(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: object, required: [id], properties: {id: {const: null}, title: {type: string}},
+                dependentSchemas: {id: {required: [title], properties: {title: {const: ok}}}, title: {required: [count], properties: {count: {const: 4}}}}}`, `{"count":4,"id":null,"title":"ok"}`)
+}
+
+func TestCompiledRendererSynthesizesPrefixItems(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{type: array, minItems: 2,
+                prefixItems: [{type: integer, minimum: 4, maximum: 4}, {type: string, const: ok}, {type: boolean}]}`, `[4,"ok"]`)
+}
+
+func TestCompiledRendererSynthesizesItemsAfterPrefix(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{allOf: [{type: array, minItems: 3},
+                {prefixItems: [{const: 4}, {const: ok}], items: {const: false}}]}`, `[4,"ok",false]`)
+}
+
+func TestCompiledRendererPreservesValidArrayFromUntaggedAlternative(t *testing.T) {
+	generateFallbackResponse(t, "3.1.0", `{oneOf: [{type: array, minItems: 1, prefixItems: [{const: 4}], items: {const: 4}}]}`, `[4]`)
 }
 
 func TestCompiledRendererRepairsOnlyDiscriminatedAlternatives(t *testing.T) {
