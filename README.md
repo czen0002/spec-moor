@@ -1,22 +1,370 @@
 # SpecMoor
 
-SpecMoor is a local-first, contract-driven API mocking and simulation platform.
+**Current version [1.15.0](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
+
+SpecMoor runs one local mock HTTP **Service** from an OpenAPI 3.0 or 3.1 **Contract**. Use the Go CLI to try a client before the backend is ready, reproduce a response with a fixed seed, or check whether a Contract change breaks your **Rules**.
+
+## User guides
+
+From a fresh clone, [build the CLI](#build-from-source), [try the Flight Booking Service](#try-the-flight-booking-service), or [use your own Contract](#use-your-own-contract).
+
+If you have the separate `docs/guides/` directory, it contains these longer guides.
+
+| Guide | English | 简体中文 |
+| --- | --- | --- |
+| [Run the sample](#quickstart), [configure a Service](#configuration-reference) and [check changes in CI](#specmoor-diff) | `cli.md` | 命令行使用指南 · `cli.zh-CN.md` |
+| [Understand how SpecMoor selects and validates responses](#request-pipeline-and-validation) | `engine.md` | 核心引擎功能指南 · `engine.zh-CN.md` |
+
+## Key Capabilities
+
+- **Read-only Contracts.** Load OpenAPI 3.0.x and 3.1.x with local YAML and JSON `$ref` files. SpecMoor rejects Swagger 2.0 and remote references.
+- **Request and response validation.** Choose `strict`, `warning` or `disabled` for each Service or Operation. HTTP errors use RFC 9457 Problem Details and omit raw payloads and credentials.
+- **Rules and Fixtures.** Match path parameters, query parameters, headers or JSONPath values. Return an inline body, a Fixture or a Go `text/template` response.
+- **Fallback responses.** When no Rule matches, SpecMoor uses a Contract example or generates data from the schema. Set a nonzero seed to reproduce generated responses across restarts.
+- **Reconciliation and diff.** Check Rules offline, find Orphaned Rules and compare the Contract against a Git ref or file to identify breaking changes and affected Rules.
+- **Hot reload.** SpecMoor watches the Contract and its local references, `service.yaml`, Rules and Fixtures. If loading or Reconciliation fails, the active **Snapshot** keeps serving requests.
+- **Local history.** Inspect requests and Contract Violations in a bounded SQLite database. By default, SpecMoor masks known credential fields and omits request and response bodies.
+
+## Local Setup
+
+### Prerequisites
+
+Use **Go 1.27.0** as declared in [`go.mod`](go.mod) to build a standalone binary with CGO disabled. The examples use Git to clone the repository and `curl` to send requests. The CLI needs Git only for comparisons against Git refs. Development checks also require Make and a native C compiler for race tests.
+
+### Build from Source
+
+In a POSIX shell, build the binary and add it to the current shell's `PATH`.
+
+```sh
+git clone https://github.com/czen0002/spec-moor.git
+cd spec-moor
+
+CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(cat VERSION)" -o bin/specmoor ./cmd/specmoor
+export PATH="$PWD/bin:$PATH"
+specmoor --version
+# specmoor version 1.15.0
+```
+
+The linker flag embeds [`VERSION`](VERSION). Without it, the CLI reports `dev`. To install into your Go bin directory instead, run the following from the repository root with that directory on your `PATH`.
+
+```sh
+CGO_ENABLED=0 go install -trimpath -ldflags "-X main.version=$(cat VERSION)" ./cmd/specmoor
+specmoor --version
+```
+
+To build release binaries for all supported platforms into `dist/`, run `make cross-build` (see [Release](#release)).
+
+## Quickstart
+
+### Try the Flight Booking Service
+
+The [sample Service](testdata/e2e/flight-service) includes a multi-file OpenAPI 3.0.3 Contract, a Rule and a Fixture. From the repository root, run the following commands.
+
+```sh
+./bin/specmoor validate --config testdata/e2e/flight-service/.specmoor --format json
+./bin/specmoor start --config testdata/e2e/flight-service/.specmoor
+```
+
+Look for `"passed":true` and `"conflictCount":0` in the validation report. When the server is ready, it writes this event to `stderr`.
+
+```json
+{"type":"listener-ready","address":"127.0.0.1:8080","generationSeed":42}
+```
+
+If port 8080 is busy, add `--port 0` to the start command and use the reported address below. In a second terminal, run these commands from the repository root.
+
+```sh
+base=http://127.0.0.1:8080
+curl -i "$base/status"
+curl -i "$base/bookings?api_key=demo" \
+  -H 'Content-Type: application/json' -d '{"flight":"SM101"}'
+curl -i "$base/bookings?api_key=demo" \
+  -H 'Content-Type: application/json' -d '{}'
+./bin/specmoor logs --config testdata/e2e/flight-service/.specmoor \
+  --operation createBooking --format json
+```
+
+| Request | Expected response | How SpecMoor selects it |
+| --- | --- | --- |
+| `GET /status` | `200` with the JSON string `"ready"` | The sample skips examples and generates a value with seed `42`. |
+| Booking with `flight` | `200` with `{"status":"confirmed"}` | The `booking-confirmed` Rule serves a Fixture. |
+| Booking with `{}` | `400` with `application/problem+json` | The `createBooking` Operation overrides the Service's `warning` mode with `strict`. The missing `flight` field fails inbound validation before Rule matching. |
+
+The JSON log shows the matched Rule for the successful booking and the inbound Contract Violation for the failed one. The query value appears as `api_key=[REDACTED]`. Stop the server with Ctrl+C.
+
+### Use your own Contract
+
+With `specmoor` on your `PATH`, run these commands from the directory containing your `openapi/` folder. Substitute the path to your Contract.
+
+```sh
+specmoor init --contract ./openapi/api.yaml
+specmoor validate
+specmoor start
+```
+
+`init` reads the Contract and creates the following files and directories. The first start adds `.local/` for request history.
+
+```text
+.specmoor/
+├── .gitignore      # ignores .local/
+├── service.yaml    # points to ../openapi/api.yaml
+├── rules/          # optional Rule YAML files
+├── fixtures/       # optional Fixture payload files
+└── .local/         # history.db and SQLite WAL files
+```
+
+Send requests to the address in `listener-ready` using paths from your Contract's `paths` section. SpecMoor uses those paths directly, without a prefix from `servers`. Inspect history from the Service directory during or after the run.
+
+```sh
+specmoor logs
+specmoor logs --violations-only --limit 20
+```
+
+## CLI Reference
+
+### Global Flags and Exit Codes
+
+- `--config <dir>` selects a configuration directory. For `init`, it sets the destination (default `./.specmoor`). Other commands search upward for `.specmoor/service.yaml` when the flag is omitted.
+- `specmoor --version` or `specmoor -v` prints the CLI version.
+- `--help` or `-h` shows help for any command.
+
+| Exit Code | Meaning |
+| --- | --- |
+| `0` | Success (including graceful shutdown of `start` on `SIGINT`/`SIGTERM`) |
+| `1` | Report failure (`validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
+| `2` | Operational, configuration, Contract loading, or usage error |
+
+Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`.
+
+### Commands
+
+#### `specmoor init`
+
+Initialize a starter `.specmoor/` directory from a read-only Contract.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--contract <path>` | *(required)* | Path to the OpenAPI 3.0 or 3.1 Contract |
+| `--force` | `false` | Replace an existing `service.yaml` |
+
+#### `specmoor start`
+
+Reconcile and serve a Service over HTTP, reloading on file changes by default. Explicit startup flags are preserved across reloads.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--host <addr>` | from `service.yaml` (`127.0.0.1`) | Override the listener host |
+| `--port <port>` | from `service.yaml` (`8080`) | Override the listener port (`0` selects an available port) |
+| `--seed <int64>` | from `service.yaml` (`0`) | Override the deterministic generation seed |
+| `--mode <mode>` | from `service.yaml` (`strict`) | Override the Service validation mode (`strict`, `warning`, or `disabled`) |
+| `--ignore-examples` | from `service.yaml` (`false`) | Skip Contract examples and synthesize fallback responses |
+| `--watch` | `true` | Watch Service inputs and hot-reload on changes (`--watch=false` disables) |
+
+#### `specmoor validate`
+
+Run offline **Reconciliation** of Rules and referenced Fixtures against the candidate Contract. SpecMoor compiles templates and checks their static response metadata here. It validates rendered bodies when a request supplies the template inputs.
+
+An Orphaned Rule or a Rule with an ambiguous response media type blocks startup and reload in every mode. If the selected response declares several media types, set `response.headers.Content-Type` on a Rule that supplies a body.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--mode <mode>` | from `service.yaml` | Override the Service validation mode (`strict`, `warning`, or `disabled`) |
+| `--format <fmt>` | `text` | Output format (`text` or `json`) |
+
+#### `specmoor diff`
+
+Compare the candidate **Contract** against a baseline Git ref or file and report breaking changes, impacted **Rules**, and **Reconciliation** results.
+
+```sh
+specmoor diff
+specmoor diff --base main --fail-on-conflict --fail-on-breaking --format json
+specmoor diff --base ./baseline/api.yaml
+```
+
+By default, a completed comparison exits `0` even when it finds breaking changes or Reconciliation conflicts. Use both failure flags in CI to catch either condition. A Contract change can invalidate a Rule even when the diff reports no breaking changes.
+
+An existing file takes precedence over a Git ref of the same name. For a file baseline, keep its local references alongside it in their original layout. A Git baseline reads the Contract and its references from the same commit.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--base <ref-or-file>` | `HEAD` | Baseline Git ref or existing Contract file path |
+| `--format <fmt>` | `text` | Output format (`text` or `json`) |
+| `--fail-on-conflict` | `false` | Exit `1` when Reconciliation finds conflicts |
+| `--fail-on-breaking` | `false` | Exit `1` when the diff finds breaking changes |
+
+#### `specmoor logs`
+
+Read local request history and recorded **Contract Violations** from `.specmoor/.local/history.db`, newest first. Use `--format json` to see the response source, matched Rule, headers and violation locations. Before the database exists, JSON output is `{"entries":[]}`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--violations-only` | `false` | Show only requests with Contract Violations |
+| `--operation <anchor>` | *(all)* | Filter by Operation anchor (`operationId` or `METHOD /path`) |
+| `--limit <n>` | `50` | Maximum number of entries to return (must be positive) |
+| `--format <fmt>` | `text` | Output format (`text` or `json`) |
+
+## Configuration Reference
+
+### `service.yaml`
+
+Only `version` and `contract` are required. Relative Contract paths resolve from the directory containing `service.yaml`. The example shows the defaults for `server`, `validation`, `generation` and `history`, plus an optional name and two Operation overrides.
+
+```yaml
+version: 1
+name: Flight Booking Service
+contract: ../openapi/api.yaml
+
+server:
+  host: 127.0.0.1          # default: 127.0.0.1
+  port: 8080               # default: 8080 (0–65535; 0 picks an available port)
+
+validation:
+  mode: strict             # strict | warning | disabled (default: strict)
+  security: presence       # presence | off (default: presence)
+
+generation:
+  seed: 0                  # default: 0 (process-scoped random seed; non-zero for repeatable output)
+  ignoreExamples: false    # default: false
+  maxRetries: 3            # default: 3 (0–10)
+
+history:
+  maxEntries: 10000        # default: 10000 (>= 1)
+  redactSensitive: true    # default: true (masks known credential fields)
+  captureBodies: false     # default: false (opt-in bounded capture up to 64 KiB per direction)
+
+operations:
+  # Key by operationId or "METHOD /path"
+  createBooking:
+    validationMode: strict # strict | warning | disabled
+  "GET /status":
+    validationMode: warning
+```
+
+Restart the Service to apply changes to `server.*` or `history.*`. With watching enabled, SpecMoor warns about these changes during reload.
+
+Body capture and credential masking are independent. If you enable `captureBodies`, captured payloads can include credentials even when `redactSensitive` masks them in headers and query parameters.
+
+### Rules (`rules/*.yaml`)
+
+SpecMoor loads `*.yaml` files in `.specmoor/rules/` in lexical filename order. Each file requires `version: 1` and a `rules` list with globally unique Rule `id` values.
+
+For example, add this Rule in `.specmoor/rules/waitlist.yaml` alongside the sample's `bookings.yaml`. Its higher priority selects `waitlisted` for flight `SM202`. Other valid bookings still use the original Fixture.
+
+```yaml
+version: 1
+rules:
+  - id: waitlist-sm202
+    operationId: createBooking
+    priority: 10
+    match:
+      body:
+        - path: "$.flight"
+          exact: "SM202"
+    response:
+      status: 200
+      body:
+        status: waitlisted
+```
+
+Each response requires a `status` from 100 to 599. Supply at most one of `body`, `fixture` or `template`. Omit all three for an empty body.
+
+#### Rule Matching, Precedence, Fixtures & Templates
+
+- **Anchoring**: Specify either `operationId` or both `method` and `path`. If an **Operation** gains an `operationId` later, method/path bindings keep working and `specmoor validate` emits a migration hint.
+- **Matching** requires all specified predicates to pass. Each `path`, `query`, `headers` or `body` (JSONPath) predicate uses exactly one of `exact` (string), `regex` (Go regexp) or `exists` (boolean). Omit `match` to match every request for the Operation.
+- **Precedence**: Matching Rules on the same Operation are ordered by:
+  1. Higher `priority` (default `0`)
+  2. Higher count of normalized predicates
+  3. Lexical filename in `rules/`
+  4. Declaration order within the file
+- **Fixtures**: Referenced relative to `.specmoor/fixtures/` and strictly confined inside that directory (including symlink resolution). Fixture bytes are pinned into each immutable **Snapshot**.
+- **Templates**: `response.template` uses Go `text/template` with `.Request` helpers:
+  - `.Request.Method`, `.Request.Path`, `.Request.Body`
+  - `.Request.Header "Name"`, `.Request.Headers "Name"`
+  - `.Request.Query "key"`, `.Request.QueryAll "key"`
+  - Template functions: `toJson`, `jsonEscape`
+
+### Request Pipeline and Validation
+
+1. **Match the Operation.** Literal path segments take precedence over templates. An unknown path returns `404`. An unsupported method returns `405` with an `Allow` header.
+2. **Validate the request.** SpecMoor limits the request body to 10 MiB in every mode (`413` if exceeded). Inbound checks cover parameters, media type, body schema and credential presence. SpecMoor does not verify credential authenticity.
+3. **Select the response.** The highest-ranked matching Rule wins. Otherwise SpecMoor selects a Contract example or generates a response. The inbound mode governs `Accept` negotiation for the selected response.
+4. **Validate the response.** SpecMoor checks the status, headers, media type and body against the Operation. A Rule's `validationMode` applies only to its response and static Reconciliation.
+5. **Record history.** SpecMoor writes the response and releases the Snapshot lease before persisting the history entry.
+
+When no Rule matches, use `Prefer: code=200, example=ready` to request a status and a named example from a Contract that defines them. `Preference-Applied` reports honored preferences. The bundled `GET /status` has a single unnamed example. Start the sample with `--ignore-examples=false` to see `"example"` instead of the generated `"ready"`.
+
+For requests and Contract examples, an Operation override takes precedence over an explicit `--mode`, followed by the Service's `validation.mode`. For Rule responses and static Reconciliation, the Rule override takes highest precedence.
+
+| Mode | Inbound Contract Violation | Rule or example response violation |
+| --- | --- | --- |
+| `strict` | Reject with `400`, `401`, `406` or `415` | Return `500` |
+| `warning` | Record a warning and continue | Record a warning and serve the response |
+| `disabled` | Skip Contract checks | Skip Contract checks |
+
+Generated responses must pass validation in every mode. SpecMoor can synthesize JSON and scalar `text/plain` responses. Unsupported synthesis returns `501`. If all `1 + generation.maxRetries` attempts fail, SpecMoor returns `500` with `response-generation-failed`.
+
+## Project Structure & Documentation
+
+```text
+cmd/specmoor/          # Cobra CLI entrypoint and subcommands (init, start, validate, diff, logs)
+internal/
+├── application/       # Init, Start, Validate, Diff, ListLogs and reload coordination
+├── config/            # service.yaml and rules/*.yaml loading, validation, upward discovery
+├── inputs/            # Capture Service inputs and detect changes before activation
+├── contract/          # Canonical Contract model, Operation indexing, request/response matching
+├── rules/             # Rule compilation, matcher engine, Fixture confinement, template rendering
+├── validation/        # Inbound/outbound policy enforcement, Accept negotiation, Problem Details
+├── generator/         # Example selection, seeded deterministic fallback synthesis
+├── reconciliation/    # Static Rule checks, Orphaned Rule suggestions, diff impact mapping
+├── specdiff/          # Semantic diff model and Git baseline reader
+├── runtime/           # HTTP server, immutable Snapshot holder/leases, Prefer parsing
+├── persistence/       # Pure-Go SQLite WAL history store, pruning, credential redaction
+├── watch/             # File watcher and reload debouncing/coalescing
+└── adapters/          # Isolated third-party wrappers (libopenapi, oasdiff, jsonpath)
+testdata/              # OpenAPI 3.0.3 / 3.1.0 Contract fixtures and end-to-end sample Services
+scripts/               # Zero-CGO audit, cross-build, notice bundling, and native smoke scripts
+docs/go-spike-report.md # Library behavior and benchmarks
+```
+
+### Further reading
+
+- [`DEVLOG.md`](DEVLOG.md) — Development history and verification log
+- [`docs/go-spike-report.md`](docs/go-spike-report.md) — Empirical library behavior and benchmarks
+- [`RELEASE_VERIFICATION.md`](RELEASE_VERIFICATION.md) — Recorded cross-build and native smoke test results
+
+Local design documents, when available, include `docs/GLOSSARY.md`, `docs/milestone-1-architecture-and-plan-3.0.md` and the decision records under `docs/adr/`.
+
+### Roadmap
+
+- **Milestone 1 (Complete)**: Go Core Engine + CLI for a single **Service**.
+- **Milestone 1.5 (Planned)**: Lightweight Go MCP server layered over `internal/application`.
+- **Milestone 2 (Planned)**: Local Desktop GUI and multi-Service **Workspaces**.
 
 ## Development
 
-Use Go 1.27.0 and Make. From the repository root, run `make check` for the zero-CGO tests and build, native race tests, and CGO audit of production and test dependencies. The race run requires CGO enabled on the native host and a C compiler available to Go.
+Use Go `1.27.0` and Make. From the repository root, run `make check` to execute all verification gates:
 
-Phase 0 passed `make check` on macOS 27.2.1 (26B131), `darwin/arm64`, using Go 1.27.0, GNU Make 3.81, `CGO_ENABLED=1` for the race run, and Apple clang 21.0.0 from the Xcode Command Line Tools.
+```sh
+make check
+```
 
-Run `sh scripts/test-verify-nocgo-files.sh` to check how the audit handles failed listings and disallowed packages.
+Individual targets in [`Makefile`](Makefile):
 
-Phase 0 records checksums for the planned dependencies ahead of their first imports. The module declares Cobra v1.10.2 to match the version the module graph already selected through oasdiff v1.42.0.
+| Target | Command / Purpose |
+| --- | --- |
+| `make test` | `CGO_ENABLED=0 go test -count=1 ./...` |
+| `make build-nocgo` | `CGO_ENABLED=0 go build ./...` |
+| `make test-race` | `go test -race -count=1 ./...` (requires CGO and a native C compiler) |
+| `make verify-nocgo-files` | Audits production and test dependency graphs for disallowed CGO files |
+| `make native-smoke` | Runs native file watcher and SQLite WAL verification |
+| `make cross-build` | Cross-compiles all five release targets and bundles license notices |
+
+Run `sh scripts/test-verify-nocgo-files.sh` to verify how the zero-CGO audit handles failed listings and disallowed packages.
 
 ## Release
 
-Run `make cross-build` from the repository root with the Go version in
-`go.mod`. This builds the CLI with the version in `VERSION` and runs the
-production and test dependency audit for each target.
+Run `make cross-build` from the repository root with the Go version in [`go.mod`](go.mod). This builds the CLI with the version in [`VERSION`](VERSION) and runs the production and test dependency audit for each target.
 
 | Target | Binary in `dist/` |
 | --- | --- |
@@ -26,19 +374,14 @@ production and test dependency audit for each target.
 | Linux arm64 | `specmoor-linux-arm64` |
 | Windows amd64 | `specmoor-windows-amd64.exe` |
 
-`dist/release-build.log` records the toolchain, build host, per-target checks
-and binary build metadata. Ship the files and directory listed in
-[Third-party notices](THIRD_PARTY_NOTICES.md) with every binary. When upgrading
-Go or a dependency, review its current notice material and update
-`scripts/go-release-notices.txt` or `scripts/release-notices.txt` as applicable.
+`dist/release-build.log` records the toolchain, build host, per-target checks, and binary build metadata. Ship the files and directory listed in [Third-party notices](THIRD_PARTY_NOTICES.md) with every binary. When upgrading Go or a dependency, review its current notice material and update `scripts/go-release-notices.txt` or `scripts/release-notices.txt` as applicable.
 
-Run `make native-smoke` on macOS, Linux and Windows to verify the native file
-watcher and SQLite WAL. On Windows with Git Bash, run
-`sh scripts/native-smoke.sh`. Save `dist/native-smoke.log` from each host or run
-the [Release smoke tests workflow](.github/workflows/release-smoke.yml) and
-download its three logs. The logs identify the architecture tested on each OS.
+Run `make native-smoke` on macOS, Linux, and Windows to verify the native file watcher and SQLite WAL. On Windows with Git Bash, run `sh scripts/native-smoke.sh`. Save `dist/native-smoke.log` from each host or run the [Release smoke tests workflow](.github/workflows/release-smoke.yml) and download its three logs. The logs identify the architecture tested on each OS.
 
-Run `sh scripts/test-cross-build.sh` to build and verify the release's version,
-targets, zero-CGO metadata, and bundled license material.
+Run `sh scripts/test-cross-build.sh` to build and verify the release's version, targets, zero-CGO metadata, and bundled license material.
 
 See [release verification](RELEASE_VERIFICATION.md) for recorded results.
+
+## License
+
+SpecMoor is licensed under the [MIT License](LICENSE). Third-party dependency notices are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
