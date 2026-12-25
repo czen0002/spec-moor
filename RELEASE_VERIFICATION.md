@@ -1,4 +1,61 @@
-# SpecMoor 1.13.0 release verification
+# SpecMoor release verification
+
+## 1.15.0 · 2026-12-25
+
+All five zero-CGO builds and dependency audits passed at commit
+[`249ba2b`](https://github.com/czen0002/spec-moor/commit/249ba2bc38c547a1d8edf0c8dacd3bda1cf040cf).
+The native watcher and SQLite WAL tests passed on macOS arm64, Linux amd64
+and Windows amd64.
+
+The host ran macOS 27.3.1 (26C91), `darwin/arm64`, with Go 1.27.0.
+`make check` passed, including the zero-CGO tests and build, the CLI
+subprocess tests, the dependency audit and the native race suite. The race
+run used `CGO_ENABLED=1` and Apple clang 21.0.0 (`clang-2100.5.3.3`).
+`go vet ./...` and `sh scripts/test-verify-nocgo-files.sh` also passed.
+
+### Release builds
+
+`sh scripts/test-cross-build.sh` ran `make cross-build` in a clean export of
+`249ba2b` and again in the working copy. All five binaries in `dist/` matched
+the corresponding exported builds byte for byte. The audit inspected production
+and test dependencies with CGO disabled and enabled for each target. The script checked binary
+metadata and the version string for all five targets, then verified the
+exact output `specmoor version 1.15.0` on macOS arm64.
+
+| Target | Binary | Zero-CGO build | Dependency audit |
+| --- | --- | --- | --- |
+| darwin/arm64 | `specmoor-darwin-arm64` | Pass | Pass |
+| darwin/amd64 | `specmoor-darwin-amd64` | Pass | Pass |
+| linux/amd64 | `specmoor-linux-amd64` | Pass | Pass |
+| linux/arm64 | `specmoor-linux-arm64` | Pass | Pass |
+| windows/amd64 | `specmoor-windows-amd64.exe` | Pass | Pass |
+
+The release bundle passed the [license and notice checks](THIRD_PARTY_NOTICES.md)
+for the MIT license, Go and 41 dependency modules. The local archive under
+`dist/evidence/1.15.0/` includes the build log and SHA-256 checksums. From
+the repository root, `shasum -a 256 -c dist/evidence/1.15.0/SHA256SUMS`
+verified all five binaries.
+
+### Native smoke tests for 1.15.0
+
+| Host | Watcher | SQLite WAL |
+| --- | --- | --- |
+| macOS 27.3.1 arm64 (local) | Pass (0.50s) | Pass (0.02s) |
+| [Ubuntu 24.04 amd64](https://github.com/czen0002/spec-moor/actions/runs/51723990019/job/159897146672) | Pass (0.50s) | Pass (0.05s) |
+| [Windows Server 2025 amd64](https://github.com/czen0002/spec-moor/actions/runs/51723990019/job/159897146856) | Pass (0.67s) | Pass (0.36s) |
+
+The local `make native-smoke` run and [GitHub Actions run 51723990019](https://github.com/czen0002/spec-moor/actions/runs/51723990019)
+used the [same script](scripts/native-smoke.sh) with Go 1.27.0 and
+`CGO_ENABLED=0`. macOS and Linux exercised Fixture directory replacement.
+Windows exercised reload after a rejected Fixture edit. All hosts checked
+WAL reader isolation and history pruning before readiness and after commit.
+
+## 1.14.0
+
+All five builds and dependency audits passed. The macOS arm64 watcher and
+SQLite WAL checks also passed. See the [ticket 15 record](DEVLOG.md#1140-2026-12-22).
+
+## 1.13.0
 
 The build host was macOS 27.3 (26C62), `darwin/arm64`, with Go 1.27.0.
 `make cross-build` built the following binaries with CGO disabled. The dependency
@@ -24,7 +81,7 @@ On the build host, it asserted the exact `--version` output only for
 returned `specmoor version 1.13.0` for both `linux/arm64` running natively and
 `linux/amd64` running under translation.
 
-## Native smoke tests
+### 1.13.0 native smoke tests
 
 All runs used Go 1.27.0 with `CGO_ENABLED=0`.
 

@@ -12,6 +12,8 @@ Both new cases passed 20/20 seeds on the first attempt. The original 600 trials 
 
 `make check`, `go vet ./...` and the zero-CGO audit self-test passed on macOS arm64 with Go 1.27.0. The local CLI build reported version 1.15.0.
 
+On 2026-12-25, [release verification](RELEASE_VERIFICATION.md#native-smoke-tests-for-1150) at `249ba2b` passed for all five zero-CGO builds, dependency audits and bundled notices. The binaries matched a clean build byte for byte. Native watcher and SQLite WAL checks passed on macOS arm64, Linux amd64 and Windows amd64. [GitHub Actions results](https://github.com/czen0002/spec-moor/actions/runs/51723990019)
+
 ## 1.14.0 (2026-12-22)
 
 Completed Milestone 1 ticket 15, Build and verify the five release artifacts (`fa2317d`).
