@@ -41,6 +41,7 @@ verified all five binaries.
 | Host | Watcher | SQLite WAL |
 | --- | --- | --- |
 | macOS 27.3.1 arm64 (local) | Pass (0.50s) | Pass (0.02s) |
+| [macOS 15 arm64](https://github.com/czen0002/spec-moor/actions/runs/51723990019/job/159903397897) | Pass (0.49s) | Pass (0.04s) |
 | [Ubuntu 24.04 amd64](https://github.com/czen0002/spec-moor/actions/runs/51723990019/job/159897146672) | Pass (0.50s) | Pass (0.05s) |
 | [Windows Server 2025 amd64](https://github.com/czen0002/spec-moor/actions/runs/51723990019/job/159897146856) | Pass (0.67s) | Pass (0.36s) |
 
@@ -49,6 +50,10 @@ used the [same script](scripts/native-smoke.sh) with Go 1.27.0 and
 `CGO_ENABLED=0`. macOS and Linux exercised Fixture directory replacement.
 Windows exercised reload after a rejected Fixture edit. All hosts checked
 WAL reader isolation and history pruning before readiness and after commit.
+
+All three GitHub Actions jobs passed. The first macOS job could not acquire
+a runner. Retrying that job on the same commit succeeded. The downloaded
+logs are in `dist/evidence/1.15.0/completed-jobs/` on the build host.
 
 ## 1.14.0
 
