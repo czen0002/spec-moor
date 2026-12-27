@@ -17,20 +17,26 @@ type RuleSummary struct {
 	Findings                              []reconciliation.Issue
 }
 
-// ListRules describes every Rule in a Service in file and declaration order.
-func ListRules(in Input) ([]RuleSummary, error) {
+// RuleDiscovery contains the Service's ordered Rule inventory and load warnings.
+type RuleDiscovery struct {
+	Rules    []RuleSummary
+	Warnings []string
+}
+
+// DiscoverRules loads and reconciles the Service once for listing or inspection.
+func DiscoverRules(in Input) (RuleDiscovery, error) {
 	if in.ContractPath != "" {
-		return nil, errors.New("Rule discovery requires a Service")
+		return RuleDiscovery{}, errors.New("Rule discovery requires a Service")
 	}
 	service, err := LoadService(in.StartDir, in.ConfigDir)
 	if err != nil {
-		return nil, err
+		return RuleDiscovery{}, err
 	}
 	defer service.Close()
 
 	report, err := service.Reconcile(nil, "")
 	if err != nil {
-		return nil, err
+		return RuleDiscovery{}, err
 	}
 	findings := make(map[string][]reconciliation.Issue)
 	for _, issue := range report.Violations {
@@ -58,16 +64,27 @@ func ListRules(in Input) ([]RuleSummary, error) {
 			Matchers: rule.MatcherDescriptions(), Findings: issues,
 		})
 	}
-	return summaries, nil
+	return RuleDiscovery{Rules: summaries, Warnings: service.Warnings}, nil
+}
+
+// ListRules describes every Rule in a Service in file and declaration order.
+func ListRules(in Input) ([]RuleSummary, error) {
+	discovery, err := DiscoverRules(in)
+	return discovery.Rules, err
 }
 
 // InspectRule describes one Rule by ID, including Rules with findings.
 func InspectRule(in Input, id string) (RuleSummary, error) {
-	summaries, err := ListRules(in)
+	discovery, err := DiscoverRules(in)
 	if err != nil {
 		return RuleSummary{}, err
 	}
-	for _, summary := range summaries {
+	return discovery.Inspect(id)
+}
+
+// Inspect looks up a Rule by ID in the loaded inventory.
+func (d RuleDiscovery) Inspect(id string) (RuleSummary, error) {
+	for _, summary := range d.Rules {
 		if summary.ID == id {
 			return summary, nil
 		}

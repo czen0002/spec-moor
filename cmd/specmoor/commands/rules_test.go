@@ -1,6 +1,7 @@
 package commands_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -257,5 +258,42 @@ func TestRuleDiscoveryEmpty(t *testing.T) {
 	out, diag = runCLI(t, dir, 0, "rules", "list")
 	if !strings.Contains(out, "No Rules") || diag != "" {
 		t.Fatalf("empty inventory: stdout=%s stderr=%s", out, diag)
+	}
+}
+
+func TestRuleDiscoveryWarnings(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	service := filepath.Join(dir, ".specmoor", "service.yaml")
+	write(t, service, read(t, service)+"  unknownOperation: {validationMode: warning}\n")
+	rule := filepath.Join(dir, ".specmoor", "rules", "bookings.yaml")
+	contents := strings.Replace(read(t, rule), "    response:", "    match: {headers: {Authorization: {exact: SECRET-WARNING-MATCHER}}}\n    response:", 1)
+	write(t, rule, contents+`  - id: competing-rule
+    enabled: true
+    operationId: createBooking
+    match: {headers: {Authorization: {exact: SECRET-WARNING-MATCHER}}}
+    response: {status: 200, fixture: booking-confirmed.json}
+`)
+	for _, args := range [][]string{
+		{"rules", "list", "--format", "json"},
+		{"rules", "inspect", "booking-confirmed", "--format", "json"},
+	} {
+		t.Run(args[1], func(t *testing.T) {
+			out, diag := runCLI(t, dir, 0, args...)
+			if !json.Valid([]byte(out)) || !strings.Contains(out, `"id":"booking-confirmed"`) {
+				t.Fatalf("expected one JSON result for booking-confirmed: stdout=%s stderr=%s", out, diag)
+			}
+			for _, warning := range []struct{ marker, diagnostic string }{
+				{"unresolved Operation override", `unresolved Operation override "unknownOperation"`},
+				{"have identical matchers", `Rules "booking-confirmed" and "competing-rule" have identical matchers`},
+			} {
+				if strings.Contains(out, warning.marker) || strings.Count(diag, warning.diagnostic) != 1 {
+					t.Fatalf("expected %q once and only on stderr: stdout=%s stderr=%s", warning.diagnostic, out, diag)
+				}
+			}
+			if strings.Contains(out+diag, "SECRET") {
+				t.Fatalf("warning exposed a predicate value: stdout=%s stderr=%s", out, diag)
+			}
+		})
 	}
 }

@@ -33,21 +33,22 @@ func rulesListCommand(configDir, format *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			summaries, err := application.ListRules(in)
+			discovery, err := application.DiscoverRules(in)
 			if err != nil {
 				return err
 			}
+			printWarnings(cmd.ErrOrStderr(), discovery.Warnings)
 			out := cmd.OutOrStdout()
 			if *format == "json" {
-				items := make([]ruleJSON, 0, len(summaries))
-				for _, summary := range summaries {
+				items := make([]ruleJSON, 0, len(discovery.Rules))
+				for _, summary := range discovery.Rules {
 					items = append(items, projectRule(summary))
 				}
 				return writeJSON(out, struct {
 					Rules []ruleJSON `json:"rules"`
 				}{items})
 			}
-			return writeRules(out, summaries)
+			return writeRules(out, discovery.Rules)
 		},
 	}
 }
@@ -63,10 +64,15 @@ func ruleInspectCommand(configDir, format *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			summary, err := application.InspectRule(in, args[0])
+			discovery, err := application.DiscoverRules(in)
 			if err != nil {
 				return err
 			}
+			summary, err := discovery.Inspect(args[0])
+			if err != nil {
+				return err
+			}
+			printWarnings(cmd.ErrOrStderr(), discovery.Warnings)
 			out := cmd.OutOrStdout()
 			if *format == "json" {
 				return writeJSON(out, ruleInspectionJSON{
