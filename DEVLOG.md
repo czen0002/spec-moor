@@ -1,5 +1,17 @@
 # Development log
 
+## 1.18.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 03, List and inspect Operations (`0a4f4b1`).
+
+- Use `specmoor operations` to list Operations by path and method. Use `specmoor inspect <anchor>` with an Operation ID or quoted method and path template to see effective security requirements, request body media types and declared response keys.
+- Pass `--contract <file>` to explore a read-only Contract and its local references independently of any nearby Service. Otherwise, discover the Service from the working directory or select it with `--config <dir>`.
+- Count enabled and disabled Rules bound to each Operation without reading Fixtures. If Rule definitions fail to load, both commands still show Contract information and warn on stderr. With `--format json`, an unavailable Service count is `null`, a known empty count is `0`, and standalone output omits `ruleCount`.
+
+Existing commands and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The versioned CLI reported `specmoor version 1.18.0` and inspected `createBooking` from the standalone Flight Booking Contract.
+
 ## 1.17.0 (2026-12-27)
 
 Completed Milestone 1.1 ticket 02, Make activation explicit and keep disabled findings advisory (`31dc5c4`, `b05d58b`).
