@@ -124,7 +124,7 @@ specmoor logs --violations-only --limit 20
 
 ### Global Flags and Exit Codes
 
-- `--config <dir>` selects a configuration directory. For `init`, it sets the destination (default `./.specmoor`). Other commands search upward for `.specmoor/service.yaml` when the flag is omitted.
+- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. On `operations` and `inspect`, select a standalone Contract with `--contract` alone.
 - `specmoor --version` or `specmoor -v` prints the CLI version.
 - `--help` or `-h` shows help for any command.
 
@@ -146,6 +146,20 @@ Initialize a starter `.specmoor/` directory from a read-only Contract.
 | --- | --- | --- |
 | `--contract <path>` | *(required)* | Path to the OpenAPI 3.0 or 3.1 Contract |
 | `--force` | `false` | Replace an existing `service.yaml` |
+
+#### `specmoor operations` and `specmoor inspect <anchor>`
+
+List Operations by path and method, or inspect an Operation's security requirements, request body media types, and response keys. Use an Operation ID or quote the method and path template as a single argument.
+
+From the Flight Booking sample directory, run these commands with the standalone Contract.
+
+```sh
+specmoor operations --contract openapi/api.yaml
+specmoor inspect createBooking --contract openapi/api.yaml
+specmoor inspect 'POST /bookings' --contract openapi/api.yaml --format json
+```
+
+Omit `--contract` to discover an initialized Service, or select its directory with `--config`. Service counts include enabled and disabled Rules bound to each Operation. When Rule definitions cannot be loaded, the command still reports Contract information and prints a warning to stderr. JSON uses `null` for an unavailable `ruleCount` and omits the field for a standalone Contract. Use `--format json` for structured output.
 
 #### `specmoor start`
 
@@ -310,9 +324,9 @@ Generated responses must pass validation in every mode. SpecMoor can synthesize 
 ## Project Structure & Documentation
 
 ```text
-cmd/specmoor/          # Cobra CLI entrypoint and subcommands (init, start, validate, diff, logs)
+cmd/specmoor/          # Cobra CLI (init, operations, inspect, start, validate, diff, logs)
 internal/
-├── application/       # Init, Start, Validate, Diff, ListLogs and reload coordination
+├── application/       # Service commands, Operation discovery, and reload coordination
 ├── config/            # service.yaml and rules/*.yaml loading, validation, upward discovery
 ├── inputs/            # Capture Service inputs and detect changes before activation
 ├── contract/          # Canonical Contract model, Operation indexing, request/response matching

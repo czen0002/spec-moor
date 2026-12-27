@@ -14,17 +14,19 @@ type Contract struct {
 
 // OperationDefinition is the information used to index a Contract Operation.
 type OperationDefinition struct {
-	ID        string
-	Method    string
-	Path      string
-	Security  [][]SecurityScheme
-	Responses []ResponseDeclaration
+	ID                string
+	Method            string
+	Path              string
+	Security          [][]SecurityScheme
+	RequestMediaTypes []string
+	Responses         []ResponseDeclaration
 }
 
 type Operation struct {
-	id, method, path string
-	security         *[][]SecurityScheme
-	responses        *map[string]ResponseDeclaration
+	id, method, path  string
+	security          *[][]SecurityScheme
+	requestMediaTypes *[]string
+	responses         *map[string]ResponseDeclaration
 }
 
 func (o Operation) ID() string     { return o.id }
@@ -62,6 +64,27 @@ func (o Operation) Security() [][]SecurityScheme {
 		return nil
 	}
 	return cloneSecurity(*o.security)
+}
+
+// RequestMediaTypes returns the declared request body media types in Contract order.
+func (o Operation) RequestMediaTypes() []string {
+	if o.requestMediaTypes == nil {
+		return nil
+	}
+	return slices.Clone(*o.requestMediaTypes)
+}
+
+// ResponseKeys returns the declared response keys in lexicographic order.
+func (o Operation) ResponseKeys() []string {
+	if o.responses == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(*o.responses))
+	for _, response := range *o.responses {
+		keys = append(keys, response.Key)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func cloneSecurity(security [][]SecurityScheme) [][]SecurityScheme {

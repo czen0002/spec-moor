@@ -66,29 +66,38 @@ func compileCapabilities(cfg config.Service, compile compileContract, capture *i
 		return nil, err
 	}
 	compiled := &compiledContract{
-		Config:         cfg,
-		Contract:       c,
-		OperationModes: make(map[string]config.ValidationMode),
-		validator:      validator,
-		generator:      generator.New(cfg.Generation, validator, validator),
-		release:        release,
+		Config:    cfg,
+		Contract:  c,
+		validator: validator,
+		generator: generator.New(cfg.Generation, validator, validator),
+		release:   release,
 	}
+	compiled.OperationModes, compiled.Warnings, err = resolveOperationModes(c, cfg.Operations)
+	if err != nil {
+		compiled.Close()
+		return nil, err
+	}
+	return compiled, nil
+}
+
+func resolveOperationModes(c *contract.Contract, overrides map[string]config.OperationOverride) (map[string]config.ValidationMode, []string, error) {
+	modes := make(map[string]config.ValidationMode, len(overrides))
 	aliases := make(map[string]string)
-	for _, key := range slices.Sorted(maps.Keys(cfg.Operations)) {
+	var warnings []string
+	for _, key := range slices.Sorted(maps.Keys(overrides)) {
 		op, ok := c.ResolveOperation(key)
 		if !ok {
-			compiled.Warnings = append(compiled.Warnings, fmt.Sprintf("unresolved Operation override %q", key))
+			warnings = append(warnings, fmt.Sprintf("unresolved Operation override %q", key))
 			continue
 		}
 		anchor := op.Anchor()
 		if previous, ok := aliases[anchor]; ok {
-			compiled.Close()
-			return nil, fmt.Errorf("Operation overrides %q and %q both resolve to %q", previous, key, anchor)
+			return nil, nil, fmt.Errorf("Operation overrides %q and %q both resolve to %q", previous, key, anchor)
 		}
 		aliases[anchor] = key
-		compiled.OperationModes[anchor] = cfg.Operations[key].ValidationMode
+		modes[anchor] = overrides[key].ValidationMode
 	}
-	return compiled, nil
+	return modes, warnings, nil
 }
 
 // Close releases the compiled Contract after its users have drained.

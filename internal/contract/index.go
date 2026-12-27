@@ -36,6 +36,10 @@ func NewWithMetadata(sources SourceBundle, definitions []OperationDefinition, de
 			security := cloneSecurity(definition.Security)
 			op.security = &security
 		}
+		if len(definition.RequestMediaTypes) != 0 {
+			mediaTypes := slices.Clone(definition.RequestMediaTypes)
+			op.requestMediaTypes = &mediaTypes
+		}
 		if len(definition.Responses) != 0 {
 			responses := make(map[string]ResponseDeclaration, len(definition.Responses))
 			for _, declaration := range definition.Responses {

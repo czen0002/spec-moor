@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/czen/specmoor/internal/contract"
@@ -134,10 +135,14 @@ func load(root string, sources *sourceReader, compile compileDocument) (*contrac
 		for path, item := range model.Model.Paths.PathItems.FromOldest() {
 			declaredPaths = append(declaredPaths, path)
 			for method, op := range item.GetOperations().FromOldest() {
-				definitions = append(definitions, contract.OperationDefinition{
+				definition := contract.OperationDefinition{
 					ID: op.OperationId, Method: method, Path: path, Security: operationSecurity(&model.Model, op),
 					Responses: responseDeclarations(op.Responses),
-				})
+				}
+				if op.RequestBody != nil {
+					definition.RequestMediaTypes = slices.Collect(op.RequestBody.Content.KeysFromOldest())
+				}
+				definitions = append(definitions, definition)
 			}
 		}
 	}
