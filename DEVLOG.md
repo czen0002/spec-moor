@@ -1,5 +1,19 @@
 # Development log
 
+## 1.17.0 (2026-12-27)
+
+Completed Milestone 1.1 ticket 02, Make activation explicit and keep disabled findings advisory (`31dc5c4`, `b05d58b`).
+
+**Breaking change.** Previously, every Rule was active. Version 1 Rule files now require an explicit, unquoted YAML boolean `enabled` on each Rule. This lets developers keep drafts in a Service and check compatibility before changing live responses.
+
+**Migration.** Add `enabled: true` to each existing Rule to preserve its behavior or `enabled: false` to keep it inactive. Keep `version: 1` and run `specmoor validate` after editing. SpecMoor does not rewrite user files.
+
+- Exclude disabled Rules from matching and competing-matcher warnings. Keep syntax, unique IDs and safe Fixture paths mandatory for every Rule.
+- Report disabled Orphaned Rules, missing Fixtures and incompatible responses as advisories in `validate`, `diff`, startup and reload. These findings do not increase the conflict count.
+- Pin the first Fixture lookup for each path during compilation, including a missing file. Detect repairs before publishing a Snapshot and keep serving the last accepted Snapshot if reactivation fails.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The versioned CLI reported `specmoor version 1.17.0`.
+
 ## 1.16.0 (2026-12-27)
 
 Completed Milestone 1.1 ticket 01, Extract compiled Contract ownership (`d34a701`).
