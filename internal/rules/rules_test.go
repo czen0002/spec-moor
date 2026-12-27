@@ -624,3 +624,35 @@ func TestRuleActivationInvalidFixtureNameWithMissingRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestRuleMatcherDescriptionsDoNotExposeOrMutateMatchers(t *testing.T) {
+	dir := t.TempDir()
+	writeRuleFile(t, dir, "members.yaml", `version: 1
+rules:
+  - id: members
+    enabled: true
+    operationId: readMember
+    match: {headers: {Authorization: {exact: secret}}}
+    response: {status: 200}
+`)
+	c := memberContract(t)
+	engine, err := rules.Load(dir, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := engine.Rules()[0].MatcherDescriptions()
+	want := []string{`match.header["authorization"] exact`}
+	if !slices.Equal(first, want) {
+		t.Fatalf("matcher descriptions = %v, want %v", first, want)
+	}
+	first[0] = "changed by caller"
+	if again := engine.Rules()[0].MatcherDescriptions(); !slices.Equal(again, want) {
+		t.Fatalf("caller changed matcher descriptions: %v", again)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/members/1", nil)
+	request.Header.Set("Authorization", "secret")
+	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
+	if selected := engine.Match(match, rules.NewRequest(request, nil)); selected == nil || selected.ID() != "members" {
+		t.Fatalf("inspection changed Rule matching: %v", selected)
+	}
+}

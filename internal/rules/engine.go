@@ -3,6 +3,7 @@ package rules
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/czen/specmoor/internal/config"
@@ -32,6 +33,7 @@ type Rule struct {
 	operation        *contract.Operation
 	priority         int
 	filename         string
+	fixturePath      string
 	index            int
 	mode             config.ValidationMode
 	predicates       []predicate
@@ -41,6 +43,14 @@ type Rule struct {
 func (r *Rule) ID() string { return r.id }
 
 func (r *Rule) Enabled() bool { return r.enabled }
+
+func (r *Rule) Priority() int { return r.priority }
+
+// Filename is the name of the file in the Service's rules directory.
+func (r *Rule) Filename() string { return filepath.Base(r.filename) }
+
+// FixturePath is the configured path relative to the Fixture root, if present.
+func (r *Rule) FixturePath() string { return r.fixturePath }
 
 func (r *Rule) ValidationMode() config.ValidationMode { return r.mode }
 
@@ -53,6 +63,16 @@ func (r *Rule) Operation() (contract.Operation, bool) {
 		return contract.Operation{}, false
 	}
 	return *r.operation, true
+}
+
+// MatcherDescriptions reports predicate locations and operators. Body locations
+// omit the JSONPath expression because it can contain values in a filter.
+func (r *Rule) MatcherDescriptions() []string {
+	descriptions := make([]string, 0, len(r.predicates))
+	for _, predicate := range r.predicates {
+		descriptions = append(descriptions, predicate.DiagnosticLocation()+" "+string(predicate.Operator))
+	}
+	return descriptions
 }
 
 // Load compiles all Rule files for the given Contract.
@@ -93,7 +113,7 @@ func Compile(directory string, c *contract.Contract, defs []config.Rule, capture
 		}
 		rule := &Rule{
 			id: definition.ID, enabled: definition.Enabled, configuredAnchor: anchor, priority: definition.Priority, filename: definition.Filename,
-			index: definition.Index, mode: definition.ValidationMode, predicates: predicates, response: response,
+			fixturePath: definition.Response.Fixture, index: definition.Index, mode: definition.ValidationMode, predicates: predicates, response: response,
 		}
 		engine.rules = append(engine.rules, rule)
 		op, bound := resolveOperation(c, definition)

@@ -161,6 +161,20 @@ specmoor inspect 'POST /bookings' --contract openapi/api.yaml --format json
 
 Omit `--contract` to discover an initialized Service, or select its directory with `--config`. Service counts include enabled and disabled Rules bound to each Operation. When Rule definitions cannot be loaded, the command still reports Contract information and prints a warning to stderr. JSON uses `null` for an unavailable `ruleCount` and omits the field for a standalone Contract. Use `--format json` for structured output.
 
+#### `specmoor rules list` and `specmoor rules inspect <id>`
+
+List configured Rules in filename and declaration order, including disabled and Orphaned Rules. Inspect a Rule by ID to see whether its Operation is bound, its file and Fixture reference, its matcher locations and operators, and its Reconciliation findings.
+
+From the Flight Booking sample directory, run these commands with its Service.
+
+```sh
+specmoor rules list
+specmoor rules inspect booking-confirmed
+specmoor --config .specmoor rules inspect booking-confirmed --format json
+```
+
+Use Service discovery or `--config` to select the Service. Inspection exits `0` for a known Rule even if it reports conflicts, and `2` when the ID is unknown or the Service cannot load. Use `specmoor validate` to check for blocking Reconciliation conflicts.
+
 #### `specmoor start`
 
 Reconcile and serve a Service over HTTP, reloading on file changes by default. Explicit startup flags are preserved across reloads.
@@ -324,7 +338,7 @@ Generated responses must pass validation in every mode. SpecMoor can synthesize 
 ## Project Structure & Documentation
 
 ```text
-cmd/specmoor/          # Cobra CLI (init, operations, inspect, start, validate, diff, logs)
+cmd/specmoor/          # Cobra CLI (init, operations, inspect, rules, start, validate, diff, logs)
 internal/
 ├── application/       # Service commands, Operation discovery, and reload coordination
 ├── config/            # service.yaml and rules/*.yaml loading, validation, upward discovery
