@@ -1,6 +1,8 @@
 package rules_test
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
+	"github.com/czen/specmoor/internal/inputs"
 	"github.com/czen/specmoor/internal/rules"
 )
 
@@ -19,11 +23,13 @@ func TestRuleMatchingRanksNormalizedPredicatesAcrossFiles(t *testing.T) {
 	writeRuleFile(t, dir, "z.yaml", `version: 1
 rules:
   - id: high-priority
+    enabled: true
     operationId: readMember
     priority: 2
     match: {query: {promote: {exists: true}}}
     response: {status: 200}
   - id: lexical-loser
+    enabled: true
     operationId: readMember
     match: {path: {id: {exact: 'a/b'}}, query: {tag: {regex: '^vip$'}}}
     response: {status: 200}
@@ -31,36 +37,44 @@ rules:
 	writeRuleFile(t, dir, "a.yaml", `version: 1
 rules:
   - id: fallback
+    enabled: true
     operationId: readMember
     response: {status: 200}
   - id: lexical-winner
+    enabled: true
     method: get
     path: /members/{id}
     match: {path: {id: {exact: 'a/b'}}, query: {tag: {regex: '^vip$'}}}
     response: {status: 200}
   - id: declaration-loser
+    enabled: true
     operationId: readMember
     match: {query: {tag: {regex: '^vip$'}}, path: {id: {exact: 'a/b'}}}
     response: {status: 200}
   - id: normalized-header
+    enabled: true
     operationId: readMember
     match:
       headers: {X-Tier: {exact: VIP}, x-tier: {exact: VIP}}
     response: {status: 200}
   - id: same-header
+    enabled: true
     operationId: readMember
     match: {headers: {x-TIER: {exact: VIP}}}
     response: {status: 200}
   - id: different-priority
+    enabled: true
     operationId: readMember
     priority: -1
     match: {headers: {x-tier: {exact: VIP}}}
     response: {status: 200}
   - id: different-operation
+    enabled: true
     operationId: updateMember
     match: {query: {tag: {regex: '^vip$'}}, path: {id: {exact: 'a/b'}}}
     response: {status: 200}
   - id: orphaned
+    enabled: true
     operationId: missing
     priority: 100
     response: {status: 200}
@@ -134,6 +148,7 @@ func TestRuleJSONBodyPredicates(t *testing.T) {
 	writeRuleFile(t, dir, "body.yaml", `version: 1
 rules:
   - id: scalars
+    enabled: true
     operationId: readMember
     match:
       body:
@@ -146,14 +161,17 @@ rules:
         - {path: '$.missing', exists: false}
     response: {status: 200}
   - id: root-string
+    enabled: true
     operationId: readMember
     match: {body: [{path: '$', exact: 'value'}]}
     response: {status: 200}
   - id: absent
+    enabled: true
     operationId: readMember
     match: {body: [{path: '$.missing', exists: false}]}
     response: {status: 200}
   - id: fallback
+    enabled: true
     operationId: readMember
     response: {status: 200}
 `)
@@ -193,18 +211,22 @@ func TestRuleRendersInlineTemplateAndEmptyBodies(t *testing.T) {
 	writeRuleFile(t, dir, "responses.yaml", `version: 1
 rules:
   - id: json-string
+    enabled: true
     operationId: readMember
     match: {query: {json: {exists: true}}}
     response: {status: 200, headers: {x-Source: inline}, body: 'a"b'}
   - id: json-value
+    enabled: true
     operationId: readMember
     match: {query: {object: {exists: true}}}
     response: {status: 200, body: {x: [1, true, null]}}
   - id: text
+    enabled: true
     operationId: readMember
     match: {query: {text: {exists: true}}}
     response: {status: 200, body: 'a"b'}
   - id: template
+    enabled: true
     operationId: readMember
     match: {query: {echo: {exists: true}}}
     response:
@@ -212,6 +234,7 @@ rules:
       template: |
         {"method":{{toJson .Request.Method}}, "path":{{toJson .Request.Path}}, "echo":"{{jsonEscape (.Request.Query "echo")}}", "query":{{toJson (.Request.QueryAll "echo")}}, "header":{{toJson (.Request.Header "x-tier")}}, "headers":{{toJson (.Request.Headers "X-Tier")}}, "body":{{toJson .Request.Body}}}
   - id: empty
+    enabled: true
     operationId: readMember
     response: {status: 200, headers: {Content-Type: application/json, X-Source: empty}}
 `)
@@ -253,6 +276,7 @@ func TestRuleMatchesAndRendersServerRequestHost(t *testing.T) {
 	writeRuleFile(t, dir, "host.yaml", `version: 1
 rules:
   - id: host
+    enabled: true
     operationId: readMember
     match: {headers: {hOsT: {exact: members.example:8443}}}
     response:
@@ -281,6 +305,7 @@ func TestEngineKeepsRulesImmutableAcrossCallers(t *testing.T) {
 	writeRuleFile(t, dir, "immutable.yaml", `version: 1
 rules:
   - id: original
+    enabled: true
     operationId: readMember
     response: {status: 200}
 `)
@@ -338,15 +363,19 @@ func TestRuleFixtureBytesStayPinned(t *testing.T) {
 	writeRuleFile(t, dir, "fixture.yaml", `version: 1
 rules:
   - id: file
+    enabled: true
     operationId: readMember
     response: {status: 200, fixture: nested/members.txt}
   - id: relative-alias
+    enabled: true
     operationId: readMember
     response: {status: 200, fixture: ./nested/members.txt}
   - id: symlink
+    enabled: true
     operationId: readMember
     response: {status: 200, fixture: alias.txt}
   - id: symlink-parent
+    enabled: true
     operationId: readMember
     response: {status: 200, fixture: branch/../members.txt}
 `)
@@ -386,66 +415,74 @@ rules:
 	}
 }
 
-func TestRuleFixtureRejectsEscapes(t *testing.T) {
-	for _, test := range []string{"parent", "absolute", "symlink", "root symlink", "nested symlink", "directory"} {
-		t.Run(test, func(t *testing.T) {
-			dir := t.TempDir()
-			root := filepath.Join(dir, "fixtures")
-			outside := filepath.Join(dir, "outside.txt")
-			if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if test == "root symlink" {
-				if err := os.Symlink(dir, root); err != nil {
+func TestRuleActivationFixtureRejectsEscapes(t *testing.T) {
+	for _, enabled := range []string{"true", "false"} {
+		for _, test := range []string{"parent", "absolute", "symlink", "root symlink", "nested symlink", "dangling outside link", "directory"} {
+			t.Run("enabled="+enabled+"/"+test, func(t *testing.T) {
+				dir := t.TempDir()
+				root := filepath.Join(dir, "fixtures")
+				outside := filepath.Join(dir, "outside.txt")
+				if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := os.Mkdir(root, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			path := "outside.txt"
-			switch test {
-			case "parent":
-				path = "../outside.txt"
-			case "absolute":
-				path = outside
-			case "symlink":
-				if err := os.Symlink("../outside.txt", filepath.Join(root, path)); err != nil {
+				if test == "root symlink" {
+					if err := os.Symlink(dir, root); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Mkdir(root, 0o755); err != nil {
 					t.Fatal(err)
 				}
-			case "nested symlink":
-				if err := os.Symlink("..", filepath.Join(root, "nested")); err != nil {
-					t.Fatal(err)
+				path := "outside.txt"
+				switch test {
+				case "parent":
+					path = "../outside.txt"
+				case "absolute":
+					path = outside
+				case "symlink":
+					if err := os.Symlink("../outside.txt", filepath.Join(root, path)); err != nil {
+						t.Fatal(err)
+					}
+				case "dangling outside link":
+					if err := os.Symlink("../absent.txt", filepath.Join(root, path)); err != nil {
+						t.Fatal(err)
+					}
+				case "nested symlink":
+					if err := os.Symlink("..", filepath.Join(root, "nested")); err != nil {
+						t.Fatal(err)
+					}
+					path = "nested/outside.txt"
+				case "directory":
+					path = "."
 				}
-				path = "nested/outside.txt"
-			case "directory":
-				path = "."
-			}
-			writeRuleFile(t, dir, "fixture.yaml", "version: 1\nrules:\n  - id: escape\n    operationId: readMember\n    response: {status: 200, fixture: '"+path+"'}\n")
-			if _, err := rules.Load(dir, memberContract(t)); err == nil || !strings.Contains(err.Error(), "Fixture") {
-				t.Fatalf("load error = %v, want Fixture rejection", err)
-			}
-		})
+				writeRuleFile(t, dir, "fixture.yaml", "version: 1\nrules:\n  - id: escape\n    enabled: "+enabled+"\n    operationId: readMember\n    response: {status: 200, fixture: '"+path+"'}\n")
+				if _, err := rules.Load(dir, memberContract(t)); err == nil || !strings.Contains(err.Error(), "Fixture") {
+					t.Fatalf("load error = %v, want Fixture rejection", err)
+				}
+			})
+		}
 	}
 }
 
-func TestRuleLoadRejectsInvalidCompiledSyntax(t *testing.T) {
-	for _, test := range []struct {
-		field, want string
-	}{
-		{"match: {query: {q: {regex: '(s3cr3tQ'}}}, response: {status: 200}", "invalid regex"},
-		{`match: {body: [{path: '$.items[?(@.token == "s3cr3tQ")]', regex: '('}]}, response: {status: 200}`, "invalid regex for match.body"},
-		{"match: {body: [{path: '$[s3cr3tQ', exists: true}]}, response: {status: 200}", "invalid JSONPath"},
-		{"response: {status: 200, template: '{{s3cr3tQ}}'}", "invalid response template"},
-	} {
-		t.Run(test.want, func(t *testing.T) {
-			dir := t.TempDir()
-			writeRuleFile(t, dir, "invalid.yaml", "version: 1\nrules: [{id: invalid, operationId: readMember, "+test.field+"}]\n")
-			_, err := rules.Load(dir, memberContract(t))
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "invalid.yaml") ||
-				strings.Contains(err.Error(), "s3cr3tQ") {
-				t.Fatalf("load error = %v, want safe %q context", err, test.want)
-			}
-		})
+func TestRuleActivationRejectsInvalidCompiledSyntax(t *testing.T) {
+	for _, enabled := range []string{"true", "false"} {
+		for _, test := range []struct {
+			field, want string
+		}{
+			{"match: {query: {q: {regex: '(s3cr3tQ'}}}, response: {status: 200}", "invalid regex"},
+			{`match: {body: [{path: '$.items[?(@.token == "s3cr3tQ")]', regex: '('}]}, response: {status: 200}`, "invalid regex for match.body"},
+			{"match: {body: [{path: '$[s3cr3tQ', exists: true}]}, response: {status: 200}", "invalid JSONPath"},
+			{"response: {status: 200, template: '{{s3cr3tQ}}'}", "invalid response template"},
+		} {
+			t.Run("enabled="+enabled+"/"+test.want, func(t *testing.T) {
+				dir := t.TempDir()
+				writeRuleFile(t, dir, "invalid.yaml", "version: 1\nrules: [{id: invalid, enabled: "+enabled+", operationId: readMember, "+test.field+"}]\n")
+				_, err := rules.Load(dir, memberContract(t))
+				if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "invalid.yaml") ||
+					strings.Contains(err.Error(), "s3cr3tQ") {
+					t.Fatalf("load error = %v, want safe %q context", err, test.want)
+				}
+			})
+		}
 	}
 }
 
@@ -454,6 +491,7 @@ func TestRuleMatchesAndRendersConcurrently(t *testing.T) {
 	writeRuleFile(t, dir, "shared.yaml", `version: 1
 rules:
   - id: shared
+    enabled: true
     operationId: readMember
     match: {body: [{path: '$.items[?(@.name == "Ada")].name', exact: 'Ada'}]}
     response:
@@ -478,6 +516,110 @@ rules:
 			_, body, err := rule.Render(input, "application/json")
 			if err != nil || string(body) != `{"name":"Ada"}` {
 				t.Fatalf("render = %q, %v", body, err)
+			}
+		})
+	}
+}
+
+func TestRuleActivationCompile(t *testing.T) {
+	dir := t.TempDir()
+	writeRuleFile(t, dir, "ordered.yaml", `version: 1
+rules:
+  - {id: high, enabled: false, operationId: readMember, priority: 99, response: {status: 200, fixture: absent.json}}
+  - {id: equal, enabled: false, operationId: readMember, response: {status: 200}}
+  - {id: active, enabled: true, operationId: readMember, response: {status: 200, body: original}}
+`)
+	c := memberContract(t)
+	capture := new(inputs.Capture)
+	defs, err := config.LoadRuleInputs(dir, capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := rules.Compile(dir, c, defs, capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := engine.Rules()
+	if len(list) != 3 || list[0].ID() != "high" || list[1].ID() != "equal" || list[2].ID() != "active" || list[0].Enabled() || !list[2].Enabled() || !list[0].FixtureMissing() || list[2].FixtureMissing() || len(engine.MatcherWarnings()) != 0 {
+		t.Fatalf("listed Rules = %+v, warnings = %+v", list, engine.MatcherWarnings())
+	}
+	if _, _, err := list[0].Render(nil, "application/json"); err == nil {
+		t.Fatal("unresolved Fixture rendered as a body")
+	}
+	if !capture.Current() {
+		t.Fatal("unchanged unresolved Fixture invalidated capture")
+	}
+	request := httptest.NewRequest(http.MethodGet, "/members/1", nil)
+	match := c.MatchRequest(request.Method, request.URL.EscapedPath())
+	selected := engine.Match(match, rules.NewRequest(request, nil))
+	if selected == nil || selected.ID() != "active" {
+		t.Fatalf("matched Rule = %v", selected)
+	}
+
+	// A caller can reuse and edit its definitions when compiling a new candidate.
+	defs[2].Enabled = false
+	defs[2].Response.Body.JSON[1] = 'X'
+	*defs[2].Response.Body.Text = "edited"
+	for _, tc := range []struct{ media, want string }{{"application/json", `"original"`}, {"text/plain", "original"}} {
+		_, data, err := selected.Render(nil, tc.media)
+		if err != nil || string(data) != tc.want {
+			t.Fatalf("compiled response changed: %s, %v", data, err)
+		}
+	}
+	none, err := rules.Compile(dir, c, defs, nil)
+	if err != nil || none.Match(match, rules.NewRequest(request, nil)) != nil {
+		t.Fatalf("disabled-only match, err = %v", err)
+	}
+	defs[0].Enabled = true
+	if _, err := rules.Compile(dir, c, defs, nil); err == nil {
+		t.Fatal("enabled missing Fixture loaded")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "fixtures"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixtures", "absent.json"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if capture.Current() {
+		t.Fatal("new empty Fixture did not invalidate missing dependency")
+	}
+}
+
+func TestRuleActivationDisabledFixturePermission(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "fixtures")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "private.json")
+	if err := os.WriteFile(path, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, fs.ErrPermission) {
+		t.Skip("filesystem allows the read")
+	}
+	writeRuleFile(t, dir, "draft.yaml", "version: 1\nrules: [{id: draft, enabled: false, operationId: readMember, response: {status: 200, fixture: private.json}}]\n")
+	if _, err := rules.Load(dir, memberContract(t)); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("unreadable disabled Fixture: %v", err)
+	}
+}
+
+func TestRuleActivationCompileRejectsDuplicateIDs(t *testing.T) {
+	def := config.Rule{ID: "shared", Enabled: true, OperationID: "readMember", Response: config.RuleResponse{Status: 200}}
+	draft := def
+	draft.Enabled = false
+	if _, err := rules.Compile(t.TempDir(), memberContract(t), []config.Rule{def, draft}, nil); err == nil || !strings.Contains(err.Error(), "duplicate Rule ID") {
+		t.Fatalf("direct compilation accepted duplicate IDs: %v", err)
+	}
+}
+
+func TestRuleActivationInvalidFixtureNameWithMissingRoot(t *testing.T) {
+	for _, path := range []string{`"invalid\0name"`, ".", "pending/", "pending/.."} {
+		t.Run(path, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRuleFile(t, dir, "draft.yaml", "version: 1\nrules: [{id: invalid, enabled: false, operationId: readMember, response: {status: 200, fixture: "+path+"}}]\n")
+			if _, err := rules.Load(dir, memberContract(t)); err == nil || !strings.Contains(err.Error(), "Fixture") {
+				t.Fatalf("invalid filename with absent Fixture root: %v", err)
 			}
 		})
 	}

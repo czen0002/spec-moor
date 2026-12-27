@@ -17,6 +17,7 @@ func TestRuleFilesLoadInOrderWithExplicitNullBody(t *testing.T) {
 	writeRuleFile(t, dir, "z.yaml", `version: 1
 rules:
   - id: fallback
+    enabled: true
     method: get
     path: /members
     response: {status: 204}
@@ -24,6 +25,7 @@ rules:
 	writeRuleFile(t, dir, "a.yaml", `version: 1
 rules:
   - id: explicit-null
+    enabled: true
     operationId: listMembers
     response: {status: 200, body: null}
 `)
@@ -40,6 +42,7 @@ rules:
 	writeRuleFile(t, dir, "b.yaml", `version: 1
 rules:
   - id: explicit-null
+    enabled: true
     operationId: listMembers
     response: {status: 200}
 `)
@@ -117,5 +120,45 @@ func ruleConfiguration(anchor, fields string) string {
 	if anchor != "" {
 		anchor += ", "
 	}
-	return "version: 1\nrules: [{id: test, " + anchor + fields + "}]\n"
+	return "version: 1\nrules: [{id: test, enabled: true, " + anchor + fields + "}]\n"
+}
+
+func TestRuleActivation(t *testing.T) {
+	for _, tc := range []struct {
+		name, field    string
+		valid, enabled bool
+	}{
+		{"true", "enabled: true, ", true, true},
+		{"false", "enabled: false, ", true, false},
+		{"omitted", "", false, false},
+		{"null", "enabled: null, ", false, false},
+		{"quoted", "enabled: 'true', ", false, false},
+		{"quoted tagged boolean", "enabled: !!bool 'true', ", false, false},
+		{"number", "enabled: 1, ", false, false},
+		{"string", "enabled: private-value, ", false, false},
+		{"invalid tag value", "enabled: !!bool private-value, ", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRuleFile(t, dir, "rule.yaml", "version: 1\nrules: [{id: booking, "+tc.field+"operationId: book, response: {status: 200}}]\n")
+			defs, err := config.LoadRules(dir)
+			if tc.valid {
+				if err != nil || len(defs) != 1 || defs[0].Enabled != tc.enabled {
+					t.Fatalf("loaded definitions = %+v, err = %v", defs, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "booking") || !strings.Contains(err.Error(), "enabled") || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("unsafe or missing activation diagnostic: %v", err)
+			}
+		})
+	}
+}
+
+func TestRuleActivationDuplicateAcrossStates(t *testing.T) {
+	dir := t.TempDir()
+	def := ruleConfiguration("operationId: listMembers", "response: {status: 200}")
+	writeRuleFile(t, dir, "active.yaml", def)
+	writeRuleFile(t, dir, "inactive.yaml", strings.Replace(def, "enabled: true", "enabled: false", 1))
+	if _, err := config.LoadRules(dir); err == nil || !strings.Contains(err.Error(), "duplicate Rule ID") {
+		t.Fatalf("duplicate across files = %v", err)
+	}
 }

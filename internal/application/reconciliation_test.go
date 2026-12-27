@@ -16,6 +16,7 @@ func TestReconcileReportsTheSameStaticBodyViolationAsRuntime(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: invalid-member
+    enabled: true
     operationId: createMember
     response:
       status: 200
@@ -51,6 +52,7 @@ func TestReconcileValidatesTemplateMetadataAndDefersRenderedBytes(t *testing.T) 
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", contract, `version: 1
 rules:
   - id: invalid-metadata
+    enabled: true
     operationId: createMember
     match: {query: {invalid: {exists: true}}}
     response:
@@ -58,12 +60,14 @@ rules:
       headers: {Content-Type: text/plain}
       template: '{{.Request.Query "payload"}}'
   - id: valid-metadata
+    enabled: true
     operationId: createMember
     response:
       status: 200
       headers: {X-Token: public}
       template: '{{.Request.Query "payload"}}'
   - id: undeclared-status
+    enabled: true
     operationId: createMember
     match: {query: {status: {exists: true}}}
     response:
@@ -121,34 +125,43 @@ func TestReconcileUsesOneConflictCountInEveryServiceMode(t *testing.T) {
 			root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\nvalidation: {mode: "+tc.mode+"}\n", contract, `version: 1
 rules:
   - id: orphaned
+    enabled: true
     operationId: missing
     validationMode: disabled
     response: {status: 200}
   - id: ambiguous
+    enabled: true
     operationId: createMember
     response: {status: 200, body: 'untyped'}
   - id: unrenderable
+    enabled: true
     operationId: createMember
     response: {status: 200, headers: {Content-Type: text/plain}, body: {name: Ada}}
   - id: unrenderable-undeclared-status
+    enabled: true
     operationId: createMember
     response: {status: 418, body: {name: Ada}}
   - id: unrenderable-undeclared-media
+    enabled: true
     operationId: createMember
     response: {status: 202, headers: {Content-Type: text/plain, X-Trace: keep}, body: {name: Ada}}
   - id: strict
+    enabled: true
     operationId: createMember
     validationMode: strict
     response: {status: 202, body: 42}
   - id: advisory
+    enabled: true
     operationId: createMember
     validationMode: warning
     response: {status: 202, headers: {X-Trace: keep}, body: 42}
   - id: skipped
+    enabled: true
     operationId: createMember
     validationMode: disabled
     response: {status: 418}
   - id: inherits
+    enabled: true
     operationId: createMember
     response: {status: 419}
 `)
@@ -222,26 +235,32 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", contract, `version: 1
 rules:
   - id: exact
+    enabled: true
     operationId: readStatus
     match: {query: {exact: {exists: true}}}
     response: {status: 200, headers: {X-Trace: keep}, fixture: active.json}
   - id: ranged
+    enabled: true
     operationId: readStatus
     match: {query: {ranged: {exists: true}}}
     response: {status: 206, body: queued}
   - id: bodyless
+    enabled: true
     operationId: readStatus
     match: {query: {bodyless: {exists: true}}}
     response: {status: 204, body: {state: active}}
   - id: empty
+    enabled: true
     operationId: readStatus
     match: {query: {empty: {exists: true}}}
     response: {status: 200, headers: {X-Trace: keep}}
   - id: empty-fixture
+    enabled: true
     operationId: readStatus
     match: {query: {fixture: {exists: true}}}
     response: {status: 200, headers: {X-Trace: keep}, fixture: empty.json}
   - id: default-only
+    enabled: true
     operationId: readFallback
     response: {status: 451, body: 451}
 `)
@@ -306,9 +325,11 @@ operations:
 `, contract, `version: 1
 rules:
   - id: operation-mode
+    enabled: true
     operationId: createMember
     response: {status: 418}
   - id: cli-mode
+    enabled: true
     operationId: other
     response: {status: 418}
 `)
@@ -318,5 +339,27 @@ rules:
 		report.Violations[0].RuleID != "operation-mode" || report.Violations[0].Severity != "advisory" ||
 		report.Violations[1].RuleID != "cli-mode" || report.Violations[1].Severity != "conflict" {
 		t.Fatalf("Reconciliation = %+v, %v", report, err)
+	}
+}
+
+func TestRuleActivationCompatibilityUnderDisabledValidation(t *testing.T) {
+	service := loadRuleService(t, `version: 1
+rules:
+  - {id: invalid-body, enabled: false, operationId: createMember, validationMode: disabled, response: {status: 200, body: {name: 42}}}
+  - {id: pending, enabled: false, operationId: createMember, response: {status: 418, fixture: pending.json}}
+`)
+	result, err := service.Reconcile(nil, config.Disabled)
+	if err != nil || !result.Passed() {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	byRule := make(map[string][]string)
+	for _, issue := range result.Violations {
+		if issue.Severity != "advisory" {
+			t.Fatalf("issue = %+v", issue)
+		}
+		byRule[issue.RuleID] = append(byRule[issue.RuleID], issue.Code)
+	}
+	if !slices.Equal(byRule["invalid-body"], []string{"body"}) || !slices.Equal(byRule["pending"], []string{"missing-fixture", "status"}) {
+		t.Fatalf("disabled findings = %+v", result)
 	}
 }

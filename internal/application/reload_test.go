@@ -297,6 +297,7 @@ func reloadServiceFiles(t *testing.T) string {
 		".specmoor/rules/items.yaml": `version: 1
 rules:
   - id: status
+    enabled: true
     operationId: items
     response: {status: 200, fixture: status.json, headers: {Content-Type: application/json}}
 `,
@@ -538,4 +539,61 @@ func writeReloadFilePreservingMetadata(t *testing.T, path, content string) {
 	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRuleActivationWatchRepair(t *testing.T) {
+	root := reloadServiceFiles(t)
+	dir := filepath.Join(root, ".specmoor")
+	path := filepath.Join(dir, "rules", "draft.yaml")
+	const draft = `version: 1
+rules:
+  - {id: draft, enabled: false, priority: 2, operationId: items, response: {status: 200, fixture: draft.json}}
+`
+	replaceReloadFile(t, path, draft)
+	replaceReloadFile(t, filepath.Join(root, "status.yaml"), "type: string\nenum: [active, draft]\n")
+	events := make(chan application.Event, 8)
+	address := startService(t, root, func(event application.Event) {
+		switch event.Type {
+		case "startup-diagnostics", "reload-accepted", "reload-rejected":
+			events <- event
+		}
+	})
+	startup := awaitReload(t, events, "startup-diagnostics")
+	if startup.Reconciliation == nil || !startup.Reconciliation.Passed() || len(startup.Reconciliation.Violations) != 1 || startup.Reconciliation.Violations[0].Code != "missing-fixture" {
+		t.Fatalf("startup = %+v", startup)
+	}
+	checkReloadResponse(t, address, `"active"`)
+	fixture := filepath.Join(dir, "fixtures", "draft.json")
+	replaceReloadFile(t, fixture, `"invalid"`)
+	advisory := awaitReload(t, events, "reload-accepted")
+	if advisory.Reconciliation == nil || !advisory.Reconciliation.Passed() || len(advisory.Reconciliation.Violations) != 1 || advisory.Reconciliation.Violations[0].Code != "body" {
+		t.Fatalf("draft after Fixture edit = %+v", advisory)
+	}
+	replaceReloadFile(t, path, strings.Replace(draft, "enabled: false", "enabled: true", 1))
+	rejected := awaitReload(t, events, "reload-rejected")
+	if rejected.Reconciliation == nil || rejected.Reconciliation.ConflictCount != 1 {
+		t.Fatalf("reactivation = %+v", rejected)
+	}
+	checkReloadResponse(t, address, `"active"`)
+	// Disabling the Rule allows the unresolved Fixture to remain in the active watch set.
+	replaceReloadFile(t, path, draft)
+	awaitReload(t, events, "reload-accepted")
+	if err := os.Remove(fixture); err != nil {
+		t.Fatal(err)
+	}
+	unresolved := awaitReload(t, events, "reload-accepted")
+	if unresolved.Reconciliation == nil || len(unresolved.Reconciliation.Violations) != 1 || unresolved.Reconciliation.Violations[0].Code != "missing-fixture" {
+		t.Fatalf("missing Fixture: %+v", unresolved)
+	}
+	replaceReloadFile(t, path, strings.Replace(draft, "enabled: false", "enabled: true", 1))
+	missing := awaitReload(t, events, "reload-rejected")
+	if missing.Reason != "service-load-failed" {
+		t.Fatalf("missing enabled Fixture: %+v", missing)
+	}
+	checkReloadResponse(t, address, `"active"`)
+	old := holdReloadRequest(t, address)
+	replaceReloadFile(t, fixture, `"draft"`)
+	awaitReload(t, events, "reload-accepted")
+	checkReloadResponse(t, address, `"draft"`)
+	old()
 }

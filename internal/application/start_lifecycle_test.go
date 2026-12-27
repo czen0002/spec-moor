@@ -29,7 +29,7 @@ paths:
 	}{
 		{"partial compile", "", "compile interrupted", true},
 		{"invalid Rules", "rules: invalid\n", "rules", false},
-		{"rejected candidate", "version: 1\nrules: [{id: orphan, operationId: missing, response: {status: 200}}]\n", "Reconciliation found 1 conflict", false},
+		{"rejected candidate", "version: 1\nrules: [{id: orphan, enabled: true, operationId: missing, response: {status: 200}}]\n", "Reconciliation found 1 conflict", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

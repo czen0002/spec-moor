@@ -23,6 +23,7 @@ import (
 // Rule carries the configuration for one Rule and its file and declaration order.
 type Rule struct {
 	ID             string
+	Enabled        bool
 	OperationID    string
 	Method         string
 	Path           string
@@ -87,6 +88,7 @@ type ruleFile struct {
 
 type ruleYAML struct {
 	ID             yaml.Node    `yaml:"id"`
+	Enabled        yaml.Node    `yaml:"enabled"`
 	OperationID    yaml.Node    `yaml:"operationId"`
 	Method         yaml.Node    `yaml:"method"`
 	Path           yaml.Node    `yaml:"path"`
@@ -254,6 +256,11 @@ func decodeRule(source ruleYAML, path string, index int) (Rule, error) {
 }
 
 func (source ruleYAML) populate(rule *Rule) error {
+	enabled := resolveAlias(&source.Enabled)
+	quoted := enabled.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
+	if enabled.Kind != yaml.ScalarNode || enabled.Tag != "!!bool" || quoted || enabled.Decode(&rule.Enabled) != nil {
+		return errors.New("enabled must be an explicit YAML boolean")
+	}
 	var err error
 	rule.OperationID, err = ruleString("operationId", &source.OperationID)
 	if err != nil {

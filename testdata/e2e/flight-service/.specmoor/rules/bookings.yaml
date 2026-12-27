@@ -1,6 +1,7 @@
 version: 1
 rules:
   - id: booking-confirmed
+    enabled: true
     operationId: createBooking
     validationMode: strict
     response:

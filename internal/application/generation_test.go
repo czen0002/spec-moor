@@ -36,6 +36,24 @@ paths:
         '204': {description: Empty}
 `
 
+func TestRuleActivationFallsBackToContractExample(t *testing.T) {
+	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", fallbackContract, `version: 1
+rules:
+  - {id: draft, enabled: false, operationId: sample, priority: 100, response: {status: 200, body: rule}}
+`)
+	service := loadPreparedRuleService(t, root)
+	report, err := service.Reconcile(nil, config.Disabled)
+	if err != nil || !report.Passed() || len(report.Violations) != 1 || report.Violations[0].Code != "ambiguous-fixed-representation" || report.Violations[0].Severity != "advisory" {
+		t.Fatalf("disabled fixed representation: %+v, %v", report, err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/sample", nil)
+	request.Header.Set("Accept", "application/json")
+	got := service.EvaluateResponse(request, nil, "", generator.Preference{Example: "sample"})
+	if got.Err != nil || got.Status != 200 || got.RuleID != "" || got.FallbackSource != generator.ExampleResponse || string(got.Body) != `"example"` {
+		t.Fatalf("fallback = %+v", got)
+	}
+}
+
 func TestServiceRespondsToUnmatchedRuleAndReportsAppliedPreference(t *testing.T) {
 	dir := t.TempDir()
 	writeGenerationFile(t, dir, "contract.yaml", fallbackContract)
@@ -46,6 +64,7 @@ func TestServiceRespondsToUnmatchedRuleAndReportsAppliedPreference(t *testing.T)
 	writeGenerationFile(t, filepath.Join(dir, "rules"), "sample.yaml", `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     match: {query: {configured: {exists: true}}}
     response: {status: 200, headers: {Content-Type: application/json}, body: rule}

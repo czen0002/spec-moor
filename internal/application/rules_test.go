@@ -46,6 +46,7 @@ func TestEvaluateRuleEnforcesInboundBeforeSelectingRule(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: echo
+    enabled: true
     operationId: createMember
     validationMode: disabled
     match: {body: [{path: '$.name', exists: true}]}
@@ -98,6 +99,7 @@ func TestEvaluateRuleAppliesOutboundPolicyToRenderedBytes(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: warning
+    enabled: true
     operationId: createMember
     validationMode: warning
     match: {query: {allow: {exists: true}}}
@@ -105,6 +107,7 @@ rules:
       status: 200
       body: {name: 4}
   - id: strict
+    enabled: true
     operationId: createMember
     validationMode: strict
     response:
@@ -136,6 +139,7 @@ func TestEvaluateRuleKeepsTemplateFailureProblemSafe(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: broken
+    enabled: true
     operationId: createMember
     validationMode: disabled
     response:
@@ -163,6 +167,7 @@ func TestEvaluateRuleDistinguishesAnEmptyResponseFromNoMatch(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: empty
+    enabled: true
     operationId: createMember
     match: {query: {empty: {exists: true}}}
     response: {status: 204, headers: {Content-Type: application/json, X-Source: empty}}

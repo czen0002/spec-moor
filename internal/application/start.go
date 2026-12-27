@@ -129,7 +129,7 @@ func start(ctx context.Context, options StartOptions, report func(Event), compil
 	server := runtime.NewServer(holder, history)
 	return server.Run(ctx, listener, func() {
 		if report != nil {
-			if len(service.Warnings) != 0 || len(result.Violations) != 0 || len(result.MigrationHints) != 0 {
+			if len(service.Warnings) != 0 || len(result.OrphanedRules) != 0 || len(result.Violations) != 0 || len(result.MigrationHints) != 0 {
 				report(Event{Type: "startup-diagnostics", Warnings: service.Warnings, Reconciliation: &result})
 			}
 			report(Event{Type: "listener-ready", Address: listener.Addr().String(), GenerationSeed: service.EffectiveGenerationSeed()})

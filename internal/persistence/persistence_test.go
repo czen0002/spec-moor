@@ -459,6 +459,7 @@ paths:
 	rules := `version: 1
 rules:
   - id: advisory
+    enabled: true
     operationId: probe
     validationMode: warning
     response: {status: 200, headers: {Content-Type: application/json}, body: false}

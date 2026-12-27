@@ -164,7 +164,7 @@ Reconcile and serve a Service over HTTP, reloading on file changes by default. E
 
 Run offline **Reconciliation** of Rules and referenced Fixtures against the candidate Contract. SpecMoor compiles templates and checks their static response metadata here. It validates rendered bodies when a request supplies the template inputs.
 
-An Orphaned Rule or a Rule with an ambiguous response media type blocks startup and reload in every mode. If the selected response declares several media types, set `response.headers.Content-Type` on a Rule that supplies a body.
+For enabled Rules, an unresolved Operation or an ambiguous response media type blocks startup and reload in every validation mode. If the selected response declares several media types, set `response.headers.Content-Type` on a Rule that supplies a body.
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -246,7 +246,9 @@ Body capture and credential masking are independent. If you enable `captureBodie
 
 ### Rules (`rules/*.yaml`)
 
-SpecMoor loads `*.yaml` files in `.specmoor/rules/` in lexical filename order. Each file requires `version: 1` and a `rules` list with globally unique Rule `id` values.
+SpecMoor loads `*.yaml` files in `.specmoor/rules/` in lexical filename order. Each file requires `version: 1` and a `rules` list with globally unique Rule `id` values. Every Rule must declare an unquoted YAML boolean `enabled`. To migrate an existing Rule, add `enabled: true` to preserve its behavior or `enabled: false` to keep it inactive. Edit the Rule files yourself and run `specmoor validate` to check the migration.
+
+Only enabled Rules compete for requests. Reconciliation checks disabled Rules even in relaxed validation modes. A missing Operation, a missing Fixture at a confined path, or an incompatible response produces an advisory. The watcher rechecks a missing Fixture when you create it. Invalid syntax, unsafe Fixture paths and unreadable files still prevent loading.
 
 For example, add this Rule in `.specmoor/rules/waitlist.yaml` alongside the sample's `bookings.yaml`. Its higher priority selects `waitlisted` for flight `SM202`. Other valid bookings still use the original Fixture.
 
@@ -254,6 +256,7 @@ For example, add this Rule in `.specmoor/rules/waitlist.yaml` alongside the samp
 version: 1
 rules:
   - id: waitlist-sm202
+    enabled: true
     operationId: createBooking
     priority: 10
     match:

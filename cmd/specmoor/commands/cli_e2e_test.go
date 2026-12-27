@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -191,10 +193,12 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("matcher warning: %+v", warning)
 	}
 	write(t, rulePath, rules+`  - id: missing
+    enabled: true
     method: POST
     path: /old/bookings
     response: {status: 200}
   - id: by-path
+    enabled: true
     method: GET
     path: /status
     response: {status: 200, body: ready}
@@ -802,6 +806,82 @@ func TestInitPreservesExistingFiles(t *testing.T) {
 		out, diag := runCLI(t, dir, 2, "init", "--contract", "openapi/api.yaml", "--config", destination, "--force")
 		if out != "" || !strings.Contains(diag, "Contract source") || read(t, filepath.Join(dir, relative)) != schema {
 			t.Fatalf("init aliased Contract stdout=%s stderr=%s", out, diag)
+		}
+	}
+}
+
+func TestRuleActivationReports(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	api := filepath.Join(dir, "openapi", "api.yaml")
+	base := filepath.Join(dir, "openapi", "baseline.yaml")
+	write(t, base, read(t, api))
+	write(t, api, strings.Replace(read(t, api), "operationId: getStatus", "operationId: newStatus", 1))
+	rulePath := filepath.Join(dir, ".specmoor", "rules", "draft.yaml")
+	const draft = "version: 1\nrules: [{id: draft, enabled: false, operationId: getStatus, response: {status: 200}}]\n"
+	write(t, rulePath, draft)
+	server := startCLI(t, dir, "--watch=false", "--port", "0")
+	startup := server.event(t, "startup-diagnostics")
+	if startup.Reconciliation == nil || len(startup.Reconciliation.OrphanedRules) != 1 || startup.Reconciliation.ConflictCount != 0 {
+		t.Fatalf("startup diagnostics = %+v", startup)
+	}
+	server.event(t, "listener-ready")
+	server.stop(t)
+	for _, enabled := range []bool{false, true} {
+		wantCode, severity := 0, "advisory"
+		if enabled {
+			write(t, rulePath, strings.Replace(draft, "false", "true", 1))
+			wantCode, severity = 1, "conflict"
+		}
+		for _, args := range [][]string{{"validate"}, {"diff", "--base", base, "--fail-on-conflict"}} {
+			out, _ := runCLI(t, dir, wantCode, args...)
+			if !strings.Contains(out, severity) || !strings.Contains(out, "draft") || !strings.Contains(out, fmt.Sprintf("enabled=%t", enabled)) {
+				t.Fatalf("text report: %s", out)
+			}
+			out, _ = runCLI(t, dir, wantCode, append(args, "--format", "json")...)
+			type result struct {
+				ConflictCount int
+				OrphanedRules []struct {
+					RuleID, Severity          string
+					Enabled                   *bool
+					SuggestedOperationAnchors []string
+				}
+			}
+			var report struct {
+				result
+				Passed         bool
+				Reconciliation result
+				Changes        []json.RawMessage
+				ImpactedRules  []struct {
+					RuleID        string
+					Enabled       *bool
+					ChangeIndexes []int
+				}
+			}
+			decode(t, out, &report)
+			got := report.result
+			if args[0] == "diff" {
+				got = report.Reconciliation
+				if len(report.Changes) != 1 || len(report.ImpactedRules) != 1 {
+					t.Fatalf("diff changes and impacts: %s", out)
+				}
+				impact := report.ImpactedRules[0]
+				if impact.Enabled == nil || *impact.Enabled != enabled || impact.RuleID != "draft" || !slices.Equal(impact.ChangeIndexes, []int{0}) {
+					t.Fatalf("diff impacts: %s", out)
+				}
+				if len(got.OrphanedRules) != 1 || !slices.Equal(got.OrphanedRules[0].SuggestedOperationAnchors, []string{"newStatus"}) {
+					t.Fatalf("diff suggestions: %s", out)
+				}
+			} else if report.Passed == enabled {
+				t.Fatalf("validate pass state: %s", out)
+			}
+			if got.ConflictCount != wantCode || len(got.OrphanedRules) != 1 {
+				t.Fatalf("conflicts and orphans: %s", out)
+			}
+			orphan := got.OrphanedRules[0]
+			if orphan.Enabled == nil || *orphan.Enabled != enabled || orphan.Severity != severity || orphan.RuleID != "draft" {
+				t.Fatalf("orphan: %s", out)
+			}
 		}
 	}
 }

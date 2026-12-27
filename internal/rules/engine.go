@@ -27,6 +27,7 @@ type MatcherWarning struct {
 // Rule contains the compiled behavior for one configured response.
 type Rule struct {
 	id               string
+	enabled          bool
 	configuredAnchor string
 	operation        *contract.Operation
 	priority         int
@@ -38,6 +39,8 @@ type Rule struct {
 }
 
 func (r *Rule) ID() string { return r.id }
+
+func (r *Rule) Enabled() bool { return r.enabled }
 
 func (r *Rule) ValidationMode() config.ValidationMode { return r.mode }
 
@@ -62,15 +65,25 @@ func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture)
 	if err != nil {
 		return nil, err
 	}
+	return Compile(directory, c, definitions, capture)
+}
+
+// Compile builds an immutable engine from decoded Rule definitions in declaration order.
+func Compile(directory string, c *contract.Contract, defs []config.Rule, capture *inputs.Capture) (*Engine, error) {
 	engine := &Engine{byOperation: make(map[contract.Operation][]*Rule)}
 	fixtures := fixtureLoader{directory: directory, capture: capture}
 	defer fixtures.close()
-	for _, definition := range definitions {
+	ids := make(map[string]struct{}, len(defs))
+	for _, definition := range defs {
+		if _, exists := ids[definition.ID]; exists {
+			return nil, fmt.Errorf("duplicate Rule ID %q", definition.ID)
+		}
+		ids[definition.ID] = struct{}{}
 		predicates, err := compilePredicates(definition.Predicates)
 		if err != nil {
 			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
 		}
-		response, err := compileResponse(definition.Response, &fixtures)
+		response, err := compileResponse(definition.Response, definition.Enabled, &fixtures)
 		if err != nil {
 			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
 		}
@@ -79,7 +92,7 @@ func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture)
 			anchor = definition.Method + " " + definition.Path
 		}
 		rule := &Rule{
-			id: definition.ID, configuredAnchor: anchor, priority: definition.Priority, filename: definition.Filename,
+			id: definition.ID, enabled: definition.Enabled, configuredAnchor: anchor, priority: definition.Priority, filename: definition.Filename,
 			index: definition.Index, mode: definition.ValidationMode, predicates: predicates, response: response,
 		}
 		engine.rules = append(engine.rules, rule)
@@ -88,6 +101,9 @@ func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture)
 			continue
 		}
 		rule.operation = &op
+		if !rule.enabled {
+			continue
+		}
 		for _, earlier := range engine.byOperation[op] {
 			if rule.priority == earlier.priority && slices.EqualFunc(rule.predicates, earlier.predicates, samePredicate) {
 				engine.warnings = append(engine.warnings, MatcherWarning{

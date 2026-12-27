@@ -32,13 +32,16 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", candidate, `version: 1
 rules:
   - id: archived-status
+    enabled: true
     operationId: readStatus
     match: {query: {archived: {exists: true}}}
     response: {status: 200, body: {state: archived}}
   - id: active-status
+    enabled: true
     operationId: readStatus
     response: {status: 200, body: {state: active}}
   - id: control
+    enabled: true
     operationId: readControl
     response: {status: 204}
 `)
@@ -101,6 +104,7 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: legacy-status
+    enabled: true
     operationId: legacyStatus
     response: {status: 204}
 `)
@@ -148,6 +152,7 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: status
+    enabled: true
     method: GET
     path: /status
     response: {status: 204}
@@ -198,13 +203,16 @@ paths:
 	const rules = `version: 1
 rules:
   - id: by-current-id
+    enabled: true
     operationId: currentID
     response: {status: 204}
   - id: by-path
+    enabled: true
     method: GET
     path: /one
     response: {status: 204}
   - id: by-previous-id
+    enabled: true
     operationId: previousID
     response: {status: 204}
 `
@@ -253,6 +261,7 @@ func TestDiffReconcilesIdenticalCaptures(t *testing.T) {
 	service := loadRuleService(t, `version: 1
 rules:
   - id: invalid-member
+    enabled: true
     operationId: createMember
     response: {status: 200, body: {name: 42}}
 `)
@@ -283,6 +292,7 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: old-widget
+    enabled: true
     method: GET
     path: /widgets/{previous}
     response: {status: 204}
@@ -323,9 +333,11 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: read-status
+    enabled: true
     operationId: readStatus
     response: {status: 204}
   - id: update-status
+    enabled: true
     operationId: updateStatus
     response: {status: 204}
 `)
@@ -369,10 +381,12 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", contract, `version: 1
 rules:
   - id: read-a
+    enabled: true
     method: GET
     path: /a
     response: {status: 204}
   - id: read-b
+    enabled: true
     method: GET
     path: /b
     response: {status: 204}
@@ -439,9 +453,11 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: protected
+    enabled: true
     operationId: readProtected
     response: {status: 204}
   - id: public
+    enabled: true
     operationId: readPublic
     response: {status: 204}
 `)
@@ -485,9 +501,11 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: secure
+    enabled: true
     operationId: readSecure
     response: {status: 204}
   - id: public
+    enabled: true
     operationId: readPublic
     response: {status: 204}
 `)
@@ -539,12 +557,15 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: read-status
+    enabled: true
     operationId: readStatus
     response: {status: 204}
   - id: update-status
+    enabled: true
     operationId: updateStatus
     response: {status: 204}
   - id: read-local
+    enabled: true
     operationId: readLocal
     response: {status: 204}
 `)
@@ -592,9 +613,11 @@ paths:
 	root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: read-status
+    enabled: true
     operationId: readStatus
     response: {status: 204}
   - id: update-status
+    enabled: true
     operationId: updateStatus
     response: {status: 204}
 `)
@@ -652,9 +675,11 @@ paths:
 			root := writeRuleService(t, "version: 1\ncontract: ../contract.yaml\n", revision, `version: 1
 rules:
   - id: read-status
+    enabled: true
     operationId: readStatus
     response: {status: 204}
   - id: update-status
+    enabled: true
     operationId: updateStatus
     response: {status: 204}
 `)

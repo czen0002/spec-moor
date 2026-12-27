@@ -20,12 +20,14 @@ func TestServiceRecordsDirectionalHistory(t *testing.T) {
 	root := writeRuleService(t, startSettings+"validation: {mode: warning}\n", ruleContract, `version: 1
 rules:
   - id: echo
+    enabled: true
     operationId: createMember
     validationMode: disabled
     response:
       status: 200
       template: '{{toJson .Request.Body}}'
   - id: strict-echo
+    enabled: true
     operationId: createMember
     priority: 1
     validationMode: strict
@@ -185,6 +187,7 @@ components:
 const historyRules = `version: 1
 rules:
   - id: echo
+    enabled: true
     operationId: createMember
     validationMode: disabled
     response:
@@ -239,6 +242,7 @@ func TestHistoryRepresentsBinaryAndInvalidUTF8Bodies(t *testing.T) {
 	root := writeRuleService(t, settings, ruleContract, `version: 1
 rules:
   - id: binary
+    enabled: true
     operationId: createMember
     response:
       status: 200
@@ -274,6 +278,7 @@ func TestHistoryRepresentsPrintableBinaryMediaAndKeepsText(t *testing.T) {
 	root := writeRuleService(t, settings, ruleContract, `version: 1
 rules:
   - id: binary
+    enabled: true
     operationId: createMember
     response:
       status: 200
@@ -425,6 +430,7 @@ func TestListLogsFindsHistoricalMethodPathAfterOperationIDIsAdded(t *testing.T) 
 	root := writeRuleService(t, startSettings, prior, `version: 1
 rules:
   - id: no-content
+    enabled: true
     method: POST
     path: /members
     response: {status: 204}

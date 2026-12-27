@@ -56,10 +56,13 @@ func writeReconciliation(w io.Writer, result application.ReconciliationResult) e
 	var output strings.Builder
 	fmt.Fprintf(&output, "Reconciliation found %d conflict(s)\n", result.ConflictCount)
 	for _, rule := range result.OrphanedRules {
-		fmt.Fprintf(&output, "Orphaned Rule %q (%s)\n", rule.RuleID, rule.OperationAnchor)
+		fmt.Fprintf(&output, "%s: Orphaned Rule %q (%s, enabled=%t)\n", rule.Severity, rule.RuleID, rule.OperationAnchor, rule.Enabled)
+		if len(rule.SuggestedOperationAnchors) != 0 {
+			fmt.Fprintf(&output, "  Suggested Operations: %s\n", strings.Join(rule.SuggestedOperationAnchors, ", "))
+		}
 	}
 	for _, issue := range result.Violations {
-		fmt.Fprintf(&output, "%s: Rule %q (%s): %s\n", issue.Severity, issue.RuleID, issue.OperationAnchor, issue.Reason)
+		fmt.Fprintf(&output, "%s: Rule %q (%s): %s (%s)\n", issue.Severity, issue.RuleID, issue.OperationAnchor, issue.Reason, issue.Code)
 	}
 	for _, hint := range result.MigrationHints {
 		fmt.Fprintf(&output, "Rule %q can migrate from %s to %s\n", hint.RuleID, hint.OperationAnchor, hint.SuggestedOperationAnchor)

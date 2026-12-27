@@ -19,6 +19,7 @@ func TestStartServesFromBoundAddress(t *testing.T) {
 	root := writeRuleService(t, startSettings, contract, `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     match: {query: {configured: {exists: true}}}
     response: {status: 200, headers: {Content-Type: application/json}, body: rule}
@@ -39,11 +40,13 @@ func TestStartReportsAdvisoryDiagnostics(t *testing.T) {
 	root := writeRuleService(t, startSettings+"operations: {missing: {validationMode: warning}}\n", fallbackContract, `version: 1
 rules:
   - id: first
+    enabled: true
     operationId: sample
     validationMode: warning
     match: {headers: {Authorization: {exact: private-credential}}}
     response: {status: 200, headers: {Content-Type: application/json}, body: private-payload}
   - id: second
+    enabled: true
     operationId: sample
     match: {headers: {Authorization: {exact: private-credential}}}
     response: {status: 200, headers: {Content-Type: application/json}, body: rule}
@@ -87,6 +90,7 @@ func TestStartRejectsConflictingCandidateBeforeBinding(t *testing.T) {
 	root := writeRuleService(t, settings, fallbackContract, `version: 1
 rules:
   - id: conflicting
+    enabled: true
     operationId: sample
     response: {status: 200, headers: {Content-Type: application/json}, body: false}
 `)
@@ -134,6 +138,7 @@ func TestStartRoutesBeforeReadingAndReusesBufferedBody(t *testing.T) {
 			root := writeRuleService(t, startSettings+"validation: {mode: "+mode+"}\n", ruleContract, `version: 1
 rules:
   - id: echo
+    enabled: true
     operationId: createMember
     validationMode: disabled
     match: {body: [{path: '$.name', exact: Ada}]}
@@ -183,6 +188,7 @@ func TestStartAcknowledgesOnlyHonoredPreferences(t *testing.T) {
 	root := writeRuleService(t, startSettings, contract, `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     match: {query: {configured: {exists: true}}}
     response:
@@ -290,6 +296,7 @@ paths:
 	root := writeRuleService(t, startSettings, c, `version: 1
 rules:
   - id: explicit-hints
+    enabled: true
     operationId: sample
     match: {query: {hints: {exists: true}}}
     response: {status: 103}
@@ -363,6 +370,7 @@ func TestStartValidatesRuleWithoutConfiguredPreferenceAcknowledgement(t *testing
 	const rule = `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     response:
       status: 200
@@ -430,21 +438,26 @@ paths:
 	root := writeRuleService(t, startSettings, contract, `version: 1
 rules:
   - id: sample
+    enabled: true
     operationId: sampleHead
     response: {status: 200, headers: {Content-Length: '45'}}
   - id: accepted
+    enabled: true
     operationId: sampleHead
     match: {query: {status: {exact: '202'}}}
     response: {status: 202, headers: {Content-Length: invalid}}
   - id: no-content
+    enabled: true
     operationId: sampleHead
     match: {query: {status: {exact: '204'}}}
     response: {status: 204, headers: {Content-Length: '45'}}
   - id: reset-content
+    enabled: true
     operationId: sampleHead
     match: {query: {status: {exact: '205'}}}
     response: {status: 205, headers: {Content-Length: '45'}}
   - id: not-modified
+    enabled: true
     operationId: sampleHead
     match: {query: {status: {exact: '304'}}}
     response: {status: 304, headers: {Content-Length: '45'}}
@@ -486,6 +499,7 @@ paths:
 	const rule = `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     response: {status: 205, headers: {Content-Length: '0', Content-Type: text/plain}}
 `
@@ -522,6 +536,7 @@ func TestStartUsesRenderedLengthForRuleResponse(t *testing.T) {
 	const rule = `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     response:
       status: 200
@@ -552,6 +567,7 @@ func TestStartDefersTemplateContentLengthUntilRendering(t *testing.T) {
 	const rule = `version: 1
 rules:
   - id: configured
+    enabled: true
     operationId: sample
     response:
       status: 200
@@ -599,6 +615,7 @@ func TestStartKeepsInboundAndOutboundPolicyIndependent(t *testing.T) {
 	const rules = `version: 1
 rules:
   - id: advisory
+    enabled: true
     operationId: createMember
     validationMode: warning
     match: {query: {advisory: {exists: true}}}
@@ -606,6 +623,7 @@ rules:
       status: 200
       body: {name: 1}
   - id: strict
+    enabled: true
     operationId: createMember
     validationMode: strict
     response:
@@ -797,6 +815,7 @@ paths:
 	root := writeRuleService(t, startSettings, contract, `version: 1
 rules:
   - id: untyped
+    enabled: true
     operationId: untyped
     validationMode: disabled
     response: {status: 200, body: legacy}

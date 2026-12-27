@@ -30,15 +30,16 @@ var ErrTemplateRender = errors.New("the Rule response template failed to render"
 var ErrInlineBodyMediaType = errors.New("an inline response other than a string requires a JSON media type")
 
 type compiledResponse struct {
-	status   int
-	headers  http.Header
-	source   ResponseSource
-	inline   *config.InlineBody
-	fixture  []byte
-	template *template.Template
+	status         int
+	headers        http.Header
+	source         ResponseSource
+	inline         *config.InlineBody
+	fixture        []byte
+	fixtureMissing bool
+	template       *template.Template
 }
 
-func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compiledResponse, error) {
+func compileResponse(source config.RuleResponse, enabled bool, fixtures *fixtureLoader) (compiledResponse, error) {
 	response := compiledResponse{status: source.Status, headers: make(http.Header, len(source.Headers))}
 	for name, value := range source.Headers {
 		// The generator owns preference acknowledgements and net/http frames the body.
@@ -50,10 +51,16 @@ func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compi
 	}
 	switch {
 	case source.Body != nil:
-		response.source, response.inline = InlineResponse, source.Body
+		body := &config.InlineBody{JSON: bytes.Clone(source.Body.JSON)}
+		if source.Body.Text != nil {
+			text := *source.Body.Text
+			body.Text = &text
+		}
+		response.source, response.inline = InlineResponse, body
 	case source.Fixture != "":
 		data, err := fixtures.pin(source.Fixture)
-		if err != nil {
+		response.fixtureMissing = !enabled && errors.Is(err, errFixtureMissing)
+		if err != nil && !response.fixtureMissing {
 			return compiledResponse{}, err
 		}
 		response.source, response.fixture = FixtureResponse, data
@@ -69,6 +76,7 @@ func compileResponse(source config.RuleResponse, fixtures *fixtureLoader) (compi
 	return response, nil
 }
 
+func (r *Rule) FixtureMissing() bool   { return r.response.fixtureMissing }
 func (r *Rule) Status() int            { return r.response.status }
 func (r *Rule) HasBody() bool          { return r.Source() != EmptyResponse }
 func (r *Rule) Source() ResponseSource { return r.response.source }
@@ -105,6 +113,9 @@ func (r *Rule) ResponseHeaders(mediaType string) http.Header {
 // Render prepares independent headers and bytes for the negotiated media type.
 func (r *Rule) Render(request *Request, mediaType string) (http.Header, []byte, error) {
 	response := r.response
+	if response.fixtureMissing {
+		return nil, nil, errFixtureMissing
+	}
 	headers := r.ResponseHeaders(mediaType)
 	if !r.allowsBody() {
 		return headers, nil, nil

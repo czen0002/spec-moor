@@ -18,6 +18,7 @@ func TestReconcileKeepsMethodPathBindingWhenOperationGainsID(t *testing.T) {
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: old-path
+    enabled: true
     method: get
     path: /members
     response: {status: 204}
@@ -38,6 +39,7 @@ func TestReconcileKeepsOperationIDBindingWhenPathMoves(t *testing.T) {
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: stable-id
+    enabled: true
     operationId: listMembers
     response: {status: 204}
 `)
@@ -64,9 +66,11 @@ func TestReconcileMigratedContractBindings(t *testing.T) {
 			engine := loadRules(t, candidate, `version: 1
 rules:
   - id: stable-id
+    enabled: true
     operationId: listMembers
     response: {status: 200, body: 'directory'}
   - id: old-summary
+    enabled: true
     method: get
     path: /summary
     response: {status: 200, body: 'summary'}
@@ -124,13 +128,16 @@ func TestReconcileRanksOrphanedRuleSuggestionsWithoutRebinding(t *testing.T) {
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: orphaned-id
+    enabled: true
     operationId: legacy
     response: {status: 204}
   - id: orphaned-path
+    enabled: true
     method: delete
     path: /old/teams/summary
     response: {status: 204}
   - id: unknown-coordinates
+    enabled: true
     operationId: missing
     response: {status: 204}
 `)
@@ -164,6 +171,7 @@ func TestReconcileUsesNormalizedPathDistanceForOrphanedRuleSuggestions(t *testin
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: old-path
+    enabled: true
     method: get
     path: /cat
     response: {status: 204}
@@ -186,10 +194,12 @@ func TestReconcilePreservesTrailingSeparatorsInOrphanedRuleSuggestions(t *testin
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: old-get-path
+    enabled: true
     method: get
     path: /old/summary/
     response: {status: 204}
   - id: old-delete-path
+    enabled: true
     method: delete
     path: /old/summary/
     response: {status: 204}
@@ -214,6 +224,7 @@ func TestReconcileSuggestsIdenticalRootPathForOrphanedRule(t *testing.T) {
 	engine := loadRules(t, candidate, `version: 1
 rules:
   - id: old-root
+    enabled: true
     method: get
     path: /
     response: {status: 204}
@@ -224,5 +235,24 @@ rules:
 	}
 	if got := result.OrphanedRules[0].SuggestedOperationAnchors; !slices.Equal(got, []string{"POST /"}) {
 		t.Fatalf("suggestions for GET / = %v, want [POST /]", got)
+	}
+}
+
+func TestRuleActivationOrphanWithMissingFixture(t *testing.T) {
+	candidate := newContract(t, contract.OperationDefinition{ID: "current", Method: "GET", Path: "/items"})
+	engine := loadRules(t, candidate, `version: 1
+rules:
+  - {id: draft, enabled: false, method: GET, path: /old/items, response: {status: 200, fixture: pending.json}}
+`)
+	result, err := reconciliation.Evaluate(candidate, nil, engine, nil, nil, config.Disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Passed() || len(result.OrphanedRules) != 1 || result.OrphanedRules[0].Severity != "advisory" {
+		t.Fatal(result)
+	}
+	orphan := result.OrphanedRules[0]
+	if orphan.Enabled || !slices.Equal(orphan.SuggestedOperationAnchors, []string{"current"}) || len(result.Violations) != 1 || result.Violations[0].Code != "missing-fixture" || result.Violations[0].Severity != "advisory" {
+		t.Fatal(result)
 	}
 }

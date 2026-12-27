@@ -12,7 +12,10 @@ import (
 	"github.com/czen/specmoor/internal/validation"
 )
 
-const conflict = "conflict"
+const (
+	conflict = "conflict"
+	advisory = "advisory"
+)
 
 type Result struct {
 	ConflictCount     int                    `json:"conflictCount"`
@@ -26,6 +29,8 @@ func (r Result) Passed() bool { return r.ConflictCount == 0 }
 
 type OrphanedRule struct {
 	RuleID                    string   `json:"ruleId"`
+	Enabled                   bool     `json:"enabled"`
+	Severity                  string   `json:"severity"`
 	OperationAnchor           string   `json:"operationAnchor"`
 	SuggestedOperationAnchors []string `json:"suggestedOperationAnchors"`
 }
@@ -57,13 +62,24 @@ func Evaluate(candidate, baseline *contract.Contract, engine *rules.Engine, vali
 		AmbiguityWarnings: engine.MatcherWarnings(),
 	}
 	for _, rule := range engine.Rules() {
+		if rule.FixtureMissing() {
+			result.Violations = append(result.Violations, Issue{
+				RuleID: rule.ID(), OperationAnchor: rule.ConfiguredAnchor(),
+				Code: "missing-fixture", Reason: "referenced Fixture is missing", Severity: advisory,
+			})
+		}
 		op, bound := rule.Operation()
 		if !bound {
+			severity := advisory
+			if rule.Enabled() {
+				severity = conflict
+				result.ConflictCount++
+			}
 			result.OrphanedRules = append(result.OrphanedRules, OrphanedRule{
 				RuleID: rule.ID(), OperationAnchor: rule.ConfiguredAnchor(),
+				Enabled: rule.Enabled(), Severity: severity,
 				SuggestedOperationAnchors: suggestions(candidate, baseline, rule.ConfiguredAnchor()),
 			})
-			result.ConflictCount++
 			continue
 		}
 		if rule.ConfiguredAnchor() != op.Anchor() {
@@ -71,16 +87,21 @@ func Evaluate(candidate, baseline *contract.Contract, engine *rules.Engine, vali
 				RuleID: rule.ID(), OperationAnchor: rule.ConfiguredAnchor(), SuggestedOperationAnchor: op.Anchor(),
 			})
 		}
-		mode := validation.EffectiveMode(rule.ValidationMode(), operationModes[op.Anchor()], defaultMode)
+		mode := config.Strict
+		if rule.Enabled() {
+			mode = validation.EffectiveMode(rule.ValidationMode(), operationModes[op.Anchor()], defaultMode)
+		}
 		issues, err := checkRule(rule, &op, validator, mode)
 		if err != nil {
 			return Result{}, fmt.Errorf("reconcile Rule %q: %w", rule.ID(), err)
 		}
-		result.Violations = append(result.Violations, issues...)
 		for _, issue := range issues {
-			if issue.Severity == conflict {
+			if !rule.Enabled() {
+				issue.Severity = advisory
+			} else if issue.Severity == conflict {
 				result.ConflictCount++
 			}
+			result.Violations = append(result.Violations, issue)
 		}
 	}
 	return result, nil
@@ -93,7 +114,8 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 	var headers http.Header
 	var body []byte
 	fixedErr := representation.Err
-	if fixedErr == nil && rule.Source() != rules.TemplateResponse &&
+	metadataOnly := rule.Source() == rules.TemplateResponse || rule.FixtureMissing()
+	if fixedErr == nil && !metadataOnly &&
 		(mode != config.Disabled || rule.Source() == rules.InlineResponse) {
 		headers, body, fixedErr = rule.Render(nil, representation.MediaType)
 		if fixedErr != nil && !errors.Is(fixedErr, rules.ErrInlineBodyMediaType) {
@@ -117,7 +139,7 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 	switch {
 	case mode == config.Disabled:
 		return issues, nil
-	case fixedErr != nil || rule.Source() == rules.TemplateResponse:
+	case fixedErr != nil || metadataOnly:
 		findings, err = validator.ValidateResponseMetadata(op, selection.Status, rule.ResponseHeaders(representation.MediaType))
 	default:
 		findings, err = validator.ValidateResponse(op, selection.Status, headers, body)
@@ -126,7 +148,7 @@ func checkRule(rule *rules.Rule, op *contract.Operation, validator validation.Re
 		return nil, err
 	}
 	if mode == config.Warning {
-		issue.Severity = "advisory"
+		issue.Severity = advisory
 	}
 	for _, finding := range findings {
 		// A missing Content-Type caused by the fixed representation failure is already reported.

@@ -49,7 +49,7 @@ func writeDiff(w io.Writer, report application.DiffReport) error {
 		fmt.Fprintf(&output, "%s: %s\n", change.Code, change.Summary)
 	}
 	for _, impact := range report.ImpactedRules {
-		fmt.Fprintf(&output, "Impacted Rule %q (%s)\n", impact.RuleID, impact.OperationAnchor)
+		fmt.Fprintf(&output, "Impacted Rule %q (%s, enabled=%t)\n", impact.RuleID, impact.OperationAnchor, impact.Enabled)
 	}
 	if _, err := io.WriteString(w, output.String()); err != nil {
 		return err

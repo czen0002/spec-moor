@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/inputs"
+	"github.com/czen/specmoor/internal/runtime"
 )
 
 type registrationProbe struct {
@@ -163,4 +165,54 @@ paths:
 	case <-time.After(reloadDebounce):
 	}
 	resume <- struct{}{}
+}
+
+func TestRuleActivationHeldLease(t *testing.T) {
+	root := copyContractOwnershipExample(t, flightServiceExample)
+	options := StartOptions{StartDir: root}
+	cfg, err := resolveInput(Input{StartDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiles, releases int
+	compile := countContractCompiles(&compiles, &releases)
+	watcher := registrationProbe{update: func() {}}
+	prepared, err := prepareStartupService(t.Context(), options, compile, options.generationOverrides(), watcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := &runtime.Holder{}
+	holder.Swap(serviceSnapshot(prepared.service, "", nil))
+	t.Cleanup(holder.Close)
+	old, release, ok := holder.Acquire()
+	if !ok {
+		t.Fatal("initial Snapshot unavailable")
+	}
+	t.Cleanup(release)
+	rulePath := filepath.Join(cfg.Directory, "rules", "bookings.yaml")
+	source, err := os.ReadFile(rulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeContractOwnershipFile(t, rulePath, strings.Replace(string(source), "enabled: true", "enabled: false", 1))
+	var event Event
+	coordinator := reloadCoordinator{
+		startup: cfg, generation: options.generationOverrides(), compile: compile, watcher: watcher,
+		holder: holder, activePaths: prepared.capture.Paths(), report: func(e Event) { event = e },
+	}
+	if retry := coordinator.reload(t.Context()); retry || event.Type != "reload-accepted" || compiles != 2 || releases != 0 {
+		t.Fatalf("reload: %+v, %d compiles, %d releases", event, compiles, releases)
+	}
+	current, releaseNew, ok := holder.Acquire()
+	if !ok {
+		t.Fatal("replacement Snapshot unavailable")
+	}
+	defer releaseNew()
+	if current == old {
+		t.Fatal("toggle retained previous Snapshot")
+	}
+	release()
+	if releases != 1 {
+		t.Fatalf("released %d Contracts after last old reader", releases)
+	}
 }

@@ -10,6 +10,7 @@ import (
 )
 
 type RuleImpact struct {
+	Enabled         bool   `json:"enabled"`
 	RuleID          string `json:"ruleId"`
 	OperationAnchor string `json:"operationAnchor"`
 	ChangeIndexes   []int  `json:"changeIndexes"`
@@ -42,7 +43,7 @@ func ImpactedRules(baseline *contract.Contract, engine *rules.Engine, report spe
 		}
 		if len(indexes) != 0 {
 			slices.Sort(indexes)
-			impacts = append(impacts, RuleImpact{RuleID: rule.ID(), OperationAnchor: anchor, ChangeIndexes: slices.Compact(indexes)})
+			impacts = append(impacts, RuleImpact{RuleID: rule.ID(), Enabled: rule.Enabled(), OperationAnchor: anchor, ChangeIndexes: slices.Compact(indexes)})
 		}
 	}
 	slices.SortFunc(impacts, func(a, b RuleImpact) int { return cmp.Compare(a.RuleID, b.RuleID) })
