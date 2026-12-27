@@ -1,5 +1,17 @@
 # Development log
 
+## 1.16.0 (2026-12-27)
+
+Completed Milestone 1.1 ticket 01, Extract compiled Contract ownership (`d34a701`).
+
+- Allow the application to load an explicit Contract and its local references even when a nearby Service has invalid configuration.
+- Share defaults, Operation overrides, validation and generation between Contract-only loading and full Service loading. Only a full Service loads Rules and pins Fixtures.
+- Compile each revision once. Release rejected candidates immediately and keep a displaced Snapshot usable until its last reader finishes.
+
+Existing CLI commands and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0. The versioned CLI reported `specmoor version 1.16.0`.
+
 ## 1.15.0 (2026-12-22)
 
 Completed the Milestone 1 ticket 06 follow-up for OpenAPI 3.1 fallback responses (`544bc98`).
