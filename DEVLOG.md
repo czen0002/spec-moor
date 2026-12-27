@@ -1,5 +1,19 @@
 # Development log
 
+## 1.19.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 04, List and inspect Rules (`31c70cf`, `afcda78`, `a6e860c`).
+
+- Use `specmoor rules list` to see all configured Rules in filename and declaration order, including disabled and Orphaned Rules.
+- Use `specmoor rules inspect <id>` to check the Operation binding, source file, Fixture reference, matcher locations and operators, and Reconciliation findings. Inspection omits predicate values, template source and payloads.
+- Both commands discover a Service or accept `--config <dir>`. Use `--format json` for structured output. Warnings about competing Rules and unresolved Operation overrides go to stderr.
+
+Inspection of a known Rule exits 0 even when it reports conflicts. Use `specmoor validate` to check whether conflicts block activation. Unknown IDs and load failures exit 2 without a partial inventory.
+
+Existing commands and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The versioned CLI reported `specmoor version 1.19.0` and listed and inspected `booking-confirmed` in text and JSON without changing the Flight Booking sample.
+
 ## 1.18.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 03, List and inspect Operations (`0a4f4b1`).

@@ -1,6 +1,6 @@
 # SpecMoor
 
-**Current version [1.16.0](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
+**Current version [1.19.0](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
 
 SpecMoor runs one local mock HTTP **Service** from an OpenAPI 3.0 or 3.1 **Contract**. Use the Go CLI to try a client before the backend is ready, reproduce a response with a fixed seed, or check whether a Contract change breaks your **Rules**.
 
@@ -42,7 +42,7 @@ cd spec-moor
 CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(cat VERSION)" -o bin/specmoor ./cmd/specmoor
 export PATH="$PWD/bin:$PATH"
 specmoor --version
-# specmoor version 1.16.0
+# specmoor version 1.19.0
 ```
 
 The linker flag embeds [`VERSION`](VERSION). Without it, the CLI reports `dev`. To install into your Go bin directory instead, run the following from the repository root with that directory on your `PATH`.
