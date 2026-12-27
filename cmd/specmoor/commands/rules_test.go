@@ -197,7 +197,8 @@ func TestRuleDiscoveryErrors(t *testing.T) {
 	for _, test := range []struct {
 		name, contents, diagnostic string
 	}{
-		{"invalid YAML", "version: 1\nrules: SECRET-YAML\n", "invalid Rule configuration value"},
+		{"wrong YAML type", "version: 1\nrules: SECRET-YAML\n", "invalid Rule configuration value"},
+		{"malformed YAML", "version: 1\nrules: [SECRET-YAML-SYNTAX\n", "invalid Rule YAML"},
 		{"missing enabled Fixture", `version: 1
 rules:
   - id: missing-fixture
