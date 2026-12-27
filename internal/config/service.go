@@ -91,13 +91,18 @@ func LoadServiceInputs(startDir, explicitDir string, capture *inputs.Capture) (S
 	return service, nil
 }
 
-func readService(data []byte) (Service, error) {
-	service := Service{
+// DefaultService returns the engine defaults before loading Service configuration.
+func DefaultService() Service {
+	return Service{
 		Server:     Server{Host: "127.0.0.1", Port: 8080},
 		Validation: Validation{Mode: Strict, Security: "presence"},
 		Generation: Generation{MaxRetries: 3},
 		History:    History{MaxEntries: 10000, RedactSensitive: true},
 	}
+}
+
+func readService(data []byte) (Service, error) {
+	service := DefaultService()
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&service); err != nil {
