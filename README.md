@@ -124,14 +124,14 @@ specmoor logs --violations-only --limit 20
 
 ### Global Flags and Exit Codes
 
-- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. On `operations` and `inspect`, select a standalone Contract with `--contract` alone.
+- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. Use `--contract` without `--config` for standalone Operation discovery and message validation.
 - `specmoor --version` or `specmoor -v` prints the CLI version.
 - `--help` or `-h` shows help for any command.
 
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Success (including graceful shutdown of `start` on `SIGINT`/`SIGTERM`) |
-| `1` | Report failure (`validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
+| `1` | Report failure (offline message validation, `validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
 | `2` | Operational, configuration, Contract loading, or usage error |
 
 Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`.
@@ -174,6 +174,23 @@ specmoor --config .specmoor rules inspect booking-confirmed --format json
 ```
 
 Use Service discovery or `--config` to select the Service. Inspection exits `0` for a known Rule even if it reports conflicts, and `2` when the ID is unknown or the Service cannot load. Use `specmoor validate` to check for blocking Reconciliation conflicts.
+
+#### `specmoor validate-request <method> <path>` and `specmoor validate-response <anchor>`
+
+Check one HTTP message against its Contract. Both commands enforce strict validation in every Service mode. Request validation checks credential presence and stops before `Accept` negotiation. Use `--skip-security` to skip credential presence while keeping required parameters and other checks in force.
+
+From the Flight Booking sample directory, run these commands with the standalone Contract.
+
+```sh
+specmoor validate-request POST /bookings --contract openapi/api.yaml \
+  --query api_key=demo --header 'Content-Type: application/json' --body '{"flight":"SM101"}'
+specmoor validate-response createBooking --contract openapi/api.yaml --status 200 \
+  --header 'Content-Type: application/json' --body '{"status":"confirmed"}'
+```
+
+Omit `--contract` for Service discovery, or use `--config <dir>`. Both commands load only the Service settings and Contract. Use a concrete escaped request path and supply query parameters separately with `--query key=value`. Repeat `--query` and `--header 'Name: value'` to supply multiple values. For a response, use an Operation ID or a quoted method and path template such as `'POST /bookings'`, and supply `--status`.
+
+Supply `--body` once with literal text, `@file`, or `-` to read stdin. For a literal dash or a body beginning with `@`, pipe the bytes into `--body -`. The limit is 10 MiB. Include a `Content-Type` header when the Contract requires one. Use `--format json` for a structured report.
 
 #### `specmoor start`
 

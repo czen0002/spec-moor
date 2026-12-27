@@ -52,12 +52,17 @@ func testMain(m *testing.M) int {
 
 func runCLI(t *testing.T, dir string, wantCode int, args ...string) (string, string) {
 	t.Helper()
+	return runCLIInput(t, dir, nil, wantCode, args...)
+}
+
+func runCLIInput(t *testing.T, dir string, stdin io.Reader, wantCode int, args ...string) (string, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &stdout, &stderr
 	err := cmd.Run()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode {
 		t.Fatalf("specmoor %v: want exit %d, got %v\nstdout: %s\nstderr: %s", args, wantCode, err, &stdout, &stderr)
