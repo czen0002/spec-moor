@@ -27,8 +27,13 @@ type fixtureLoader struct {
 	directory string
 	capture   *inputs.Capture
 	root      *os.Root
-	byPath    map[string][]byte
+	byPath    map[string]fixtureLookup
 	files     []pinnedFixture
+}
+
+type fixtureLookup struct {
+	data []byte
+	err  error
 }
 
 type pinnedFixture struct {
@@ -36,7 +41,7 @@ type pinnedFixture struct {
 	data []byte
 }
 
-func (f *fixtureLoader) pin(path string) (data []byte, err error) {
+func (f *fixtureLoader) pin(path string) ([]byte, error) {
 	if !filepath.IsLocal(path) {
 		return nil, fmt.Errorf("Fixture %q must be relative to the Fixture root", path)
 	}
@@ -44,26 +49,34 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 	if name == "" || name == "." || name == ".." || strings.IndexByte(path, 0) >= 0 {
 		return nil, errors.New("Fixture path must name a regular file")
 	}
-	if f.capture != nil {
-		defer func() {
-			root := filepath.Join(f.directory, "fixtures")
-			f.capture.Record(inputs.Path{Name: path, Boundary: root}, data, err, func() ([]byte, error) {
-				check := fixtureLoader{directory: f.directory}
-				defer check.close()
-				return check.pin(path)
-			})
-		}()
+	if lookup, ok := f.byPath[path]; ok {
+		return lookup.data, lookup.err
 	}
+
+	data, err := f.read(path)
+	if f.byPath == nil {
+		f.byPath = make(map[string]fixtureLookup)
+	}
+	f.byPath[path] = fixtureLookup{data: data, err: err}
+	if f.capture != nil {
+		directory := f.directory
+		root := filepath.Join(directory, "fixtures")
+		f.capture.Record(inputs.Path{Name: path, Boundary: root}, data, err, func() ([]byte, error) {
+			check := fixtureLoader{directory: directory}
+			defer check.close()
+			return check.read(path)
+		})
+	}
+	return data, err
+}
+
+func (f *fixtureLoader) read(path string) ([]byte, error) {
 	if f.root == nil {
 		root, err := inputs.OpenFixtureRoot(filepath.Join(f.directory, "fixtures"))
 		if err != nil {
 			return nil, fmt.Errorf("open Fixture root: %w", fixtureLookupError(err))
 		}
 		f.root = root
-		f.byPath = make(map[string][]byte)
-	}
-	if data, ok := f.byPath[path]; ok {
-		return data, nil
 	}
 	// Reject non-regular files before opening them because opening a FIFO
 	// can block. Check the opened file as well before reading its contents.
@@ -88,7 +101,6 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 	}
 	for _, pinned := range f.files {
 		if os.SameFile(pinned.info, info) {
-			f.byPath[path] = pinned.data
 			return pinned.data, nil
 		}
 	}
@@ -97,7 +109,6 @@ func (f *fixtureLoader) pin(path string) (data []byte, err error) {
 		return nil, fmt.Errorf("read Fixture %q: %w", path, err)
 	}
 	f.files = append(f.files, pinnedFixture{info: info, data: contents})
-	f.byPath[path] = contents
 	return contents, nil
 }
 
