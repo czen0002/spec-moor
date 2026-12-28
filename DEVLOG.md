@@ -1,5 +1,20 @@
 # Development log
 
+## 1.21.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 06, Generate one validated response (`f3e18a5`, `6e02949`, `175f35b`).
+
+- Use `specmoor generate <anchor>` with an Operation ID or quoted method and path template. Select a standalone Contract with `--contract` or use Service discovery or `--config`. Generation skips Rules and Fixtures.
+- Omit `--status` for automatic selection or request a specific status from 200 to 599. An exact, ranged or default declaration must cover the requested status.
+- By default, `--source auto` prefers a Contract example unless the Service ignores examples. An invalid example triggers a warning on stderr and a fallback to schema synthesis. Use `--source example` to require a valid example or `--source schema --seed 42` for reproducible synthesis.
+- Redirect the raw response bytes or use `--format json` for the body, Operation anchor, status, content type, actual source and effective seed when used.
+
+Generation strictly validates the response, including required headers, before writing to stdout. Unsatisfied generation exits 1. Usage, loading and validator execution errors exit 2.
+
+HTTP fallback behavior and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The CLI reported `specmoor version 1.21.0` and ran both Flight Booking examples without changing the sample. Repeated runs with seed 42 produced identical bytes, and `validate-response` accepted the generated booking.
+
 ## 1.20.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 05, Validate individual requests and responses (`da49740`, `7b5db4a`).
