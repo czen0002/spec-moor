@@ -197,3 +197,32 @@ func TestScaffoldLossyNumber(t *testing.T) {
 	}
 	assertNoStarter(t, dir)
 }
+
+func TestScaffoldStartDir(t *testing.T) {
+	for _, paired := range []bool{false, true} {
+		dir := scaffoldService(t, scaffoldContract)
+		opts := application.GenerationOptions{Anchor: "sample"}
+		create := func(path string) (application.Created, error) {
+			input := application.Input{StartDir: dir, ConfigDir: path}
+			if paired {
+				return application.ScaffoldRule(input, opts, true)
+			}
+			return application.GenerateFixture(input, opts)
+		}
+		missing := filepath.FromSlash("missing/..")
+		if _, err := os.Stat(dir + string(filepath.Separator) + missing); os.IsNotExist(err) {
+			if _, err := create(missing); err == nil {
+				t.Error("missing intermediate path accepted")
+			}
+			assertNoStarter(t, dir)
+		}
+		created, err := create(filepath.FromSlash("rules/.."))
+		if err != nil || len(created.Paths) == 0 {
+			t.Fatalf("valid selector relative to StartDir: %+v, %v", created, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "fixtures/sample-200.json"))
+		if err != nil || string(data) != "[9007199254740993]" {
+			t.Fatalf("wrong Service: %q, %v", data, err)
+		}
+	}
+}

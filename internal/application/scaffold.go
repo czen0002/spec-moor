@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,6 +49,10 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (C
 		return Created{}, err
 	}
 	defer c.Close()
+	directory, err := publicationDirectory(in, c.Config.Directory)
+	if err != nil {
+		return Created{}, err
+	}
 	g, err := c.generate(opt)
 	result := Created{Warnings: g.Warnings}
 	if err != nil {
@@ -70,7 +76,7 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (C
 		}
 		files = append(files, file)
 	}
-	if err := inputs.Publish(c.Config.Directory, files); err != nil {
+	if err := inputs.Publish(directory, files); err != nil {
 		return result, err
 	}
 	if withRule {
@@ -80,6 +86,28 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (C
 		result.Paths = append(result.Paths, file.Directory+"/"+file.Name)
 	}
 	return result, nil
+}
+
+// Discovery cleans explicit selectors. A parent component after a symlink
+// can select a different Service, so compare the original spelling with the
+// loaded directory and keep it for the publisher's own identity check.
+func publicationDirectory(in Input, loaded string) (string, error) {
+	if in.ConfigDir == "" {
+		return loaded, nil
+	}
+	selected := in.ConfigDir
+	if !filepath.IsAbs(selected) && in.StartDir != "" {
+		selected = in.StartDir + string(filepath.Separator) + selected
+	}
+	original, err := os.Lstat(selected)
+	if err != nil || !original.IsDir() {
+		return "", errors.New("cannot verify selected Service directory")
+	}
+	actual, err := os.Lstat(loaded)
+	if err != nil || !os.SameFile(original, actual) {
+		return "", errors.New("selected Service directory differs from the loaded Service")
+	}
+	return selected, nil
 }
 
 var (

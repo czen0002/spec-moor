@@ -330,3 +330,60 @@ func TestScaffoldJourney(t *testing.T) {
 		})
 	}
 }
+
+func TestScaffoldConfigSelector(t *testing.T) {
+	for _, cmd := range [][]string{{"rules", "init", "createBooking", "--with-fixture"}, {"fixtures", "generate", "createBooking"}} {
+		for _, component := range []string{"link", "missing", "openapi"} {
+			t.Run(cmd[0]+"/"+component+"/relative", func(t *testing.T) {
+				checkScaffoldSelector(t, cmd, component, false)
+			})
+			t.Run(cmd[0]+"/"+component+"/absolute", func(t *testing.T) {
+				checkScaffoldSelector(t, cmd, component, true)
+			})
+		}
+	}
+}
+
+func checkScaffoldSelector(t *testing.T, cmd []string, component string, absolute bool) {
+	t.Helper()
+	dir, other := copyFlightContract(t), copyFlightContract(t)
+	for _, base := range []string{dir, other} {
+		runCLI(t, base, 0, "init", "--contract", "openapi/api.yaml")
+	}
+	if component == "link" {
+		if err := os.Symlink(filepath.Join(other, "openapi"), filepath.Join(dir, component)); err != nil {
+			t.Skip(err)
+		}
+	}
+	// Keep the actual traversal intact. Join would erase the case under test.
+	selector := filepath.FromSlash(component + "/../.specmoor")
+	full := dir + string(filepath.Separator) + selector
+	if absolute {
+		selector = full
+	}
+	local, remote := filepath.Join(dir, ".specmoor"), filepath.Join(other, ".specmoor")
+	before, elsewhere := scaffoldTree(t, local), scaffoldTree(t, remote)
+	// Windows can collapse ".." before following the link or checking
+	// whether a component exists. Exercise that native spelling too.
+	valid := component == "openapi"
+	if runtime.GOOS == "windows" {
+		got, err := os.Stat(full)
+		expected, statErr := os.Stat(local)
+		valid = err == nil && statErr == nil && os.SameFile(got, expected)
+	}
+	code := 2
+	if valid {
+		code = 0
+	}
+	out, diag := runCLI(t, dir, code, append(cmd, "--config", selector)...)
+	if !maps.Equal(elsewhere, scaffoldTree(t, remote)) {
+		t.Fatal("changed a different Service")
+	}
+	if valid {
+		if diag != "" || !strings.Contains(out, "fixtures/create-booking-200.json") || maps.Equal(before, scaffoldTree(t, local)) {
+			t.Fatal(out, diag)
+		}
+	} else if out != "" || diag == "" || !maps.Equal(before, scaffoldTree(t, local)) {
+		t.Fatalf("invalid selector changed the cleaned Service, stdout=%q stderr=%q", out, diag)
+	}
+}
