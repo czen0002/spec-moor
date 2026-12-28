@@ -83,7 +83,7 @@ func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (er
 			return fmt.Errorf("directory changed for %q", f.path())
 		}
 		if err := f.stage(); err != nil {
-			return fmt.Errorf("stage %q: %w", f.path(), err)
+			return err
 		}
 	}
 
@@ -133,11 +133,13 @@ func openDirectory(name string, lstat func(string) (os.FileInfo, error), open fu
 	if err != nil || !expected.IsDir() {
 		return nil, errors.New("expected a real directory")
 	}
-	root, err := open(name)
+	root, err := open(name + directoryOpenSuffix)
 	if err != nil {
 		return nil, err
 	}
-	if !sameDirectory(root, expected) {
+	// A link to the very directory we checked would pass SameFile alone.
+	current, err := lstat(name)
+	if err != nil || !current.IsDir() || !os.SameFile(current, expected) || !sameDirectory(root, expected) {
 		root.Close()
 		return nil, errors.New("directory changed while opening")
 	}
@@ -161,7 +163,8 @@ type stagedFile struct {
 func (f *stagedFile) path() string { return f.Directory + "/" + f.Name }
 
 func (f *stagedFile) confined(service *os.Root) bool {
-	parent, err := os.Lstat(service.Name())
+	// Strip the traversal suffix before checking for a substituted symlink.
+	parent, err := os.Lstat(filepath.Clean(service.Name()))
 	if err != nil || !sameDirectory(service, parent) {
 		return false
 	}
@@ -169,13 +172,23 @@ func (f *stagedFile) confined(service *os.Root) bool {
 	return err == nil && sameDirectory(f.root, dir)
 }
 
+func (f *stagedFile) stageError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if pathErr, ok := err.(*os.PathError); ok {
+		return fmt.Errorf("%s %q: %w", pathErr.Op, f.path(), pathErr.Err)
+	}
+	return fmt.Errorf("stage %q: %w", f.path(), err)
+}
+
 func (f *stagedFile) stage() (err error) {
 	name := ".#specmoor-" + rand.Text() + ".tmp"
 	writer, err := f.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return f.stageError(err)
 	}
-	defer func() { err = errors.Join(err, writer.Close()) }()
+	defer func() { err = errors.Join(f.stageError(err), f.stageError(writer.Close())) }()
 	f.temp = name
 	f.identity, err = writer.Stat()
 	if err != nil {

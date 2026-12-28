@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -174,6 +175,16 @@ func TestPublishCreateOnlyStageSubstitution(t *testing.T) {
 	}
 }
 
+func moveOpenDirectory(t *testing.T, from, to string) {
+	t.Helper()
+	err := os.Rename(from, to)
+	const sharingViolation = syscall.Errno(32) // Windows ERROR_SHARING_VIOLATION
+	if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, sharingViolation)) {
+		t.Skipf("Windows disallowed moving the open directory: %v", err)
+	}
+	mustPublishSetup(t, err)
+}
+
 func TestPublishCreateOnlyParentSwap(t *testing.T) {
 	for _, folder := range []string{"rules", "fixtures", "."} {
 		t.Run(folder, func(t *testing.T) {
@@ -184,7 +195,7 @@ func TestPublishCreateOnlyParentSwap(t *testing.T) {
 			err := publish(dir, pair, func(index int) error {
 				if index == 0 {
 					called = true
-					mustPublishSetup(t, os.Rename(parent, moved))
+					moveOpenDirectory(t, parent, moved)
 					mustPublishSetup(t, os.Symlink(outside, parent))
 				}
 				return nil
@@ -212,7 +223,7 @@ func TestPublishCreateOnlyMovedFixtureParent(t *testing.T) {
 	moved := filepath.Join(dir, "moved")
 	err := publish(dir, pair, func(index int) error {
 		if index == 1 {
-			mustPublishSetup(t, os.Rename(fixtures, moved))
+			moveOpenDirectory(t, fixtures, moved)
 			mustPublishSetup(t, os.Mkdir(fixtures, 0o700))
 			mustPublishSetup(t, os.WriteFile(filepath.Join(fixtures, "f.txt"), []byte("private"), 0o600))
 		}
@@ -304,5 +315,81 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("missing published path %q in %v", name, err)
 		}
+	}
+}
+
+func TestPublishCreateOnlyDirectorySubstitution(t *testing.T) {
+	for _, scope := range []string{"Service", "child"} {
+		for _, kind := range []string{"FIFO", "symlink to checked directory"} {
+			t.Run(scope+"/"+kind, func(t *testing.T) {
+				if kind == "FIFO" && runtime.GOOS == "windows" {
+					t.Skip("requires a POSIX FIFO")
+				}
+				dir := t.TempDir()
+				target := filepath.Join(dir, "rules")
+				mustPublishSetup(t, os.Mkdir(target, 0o700))
+				name, lstat, open := target, os.Lstat, os.OpenRoot
+				if scope == "child" {
+					parent, err := os.OpenRoot(dir)
+					mustPublishSetup(t, err)
+					defer parent.Close()
+					name, lstat, open = "rules", parent.Lstat, parent.OpenRoot
+				}
+				called := false
+				got, err := openDirectory(name, lstat, func(path string) (*os.Root, error) {
+					called = true
+					mustPublishSetup(t, os.Rename(target, filepath.Join(dir, "original")))
+					if kind != "FIFO" {
+						mustPublishSetup(t, os.Symlink("original", target))
+						return open(path)
+					}
+					mustPublishSetup(t, exec.Command("mkfifo", target).Run())
+					done := make(chan struct{})
+					var result *os.Root
+					var openErr error
+					go func() {
+						result, openErr = open(path)
+						close(done)
+					}()
+					select {
+					case <-done:
+					case <-time.After(2 * time.Second):
+						wake, err := os.OpenFile(target, os.O_RDWR, 0)
+						mustPublishSetup(t, err)
+						defer wake.Close()
+						select {
+						case <-done:
+							t.Error("directory open waited for a FIFO writer")
+						case <-time.After(2 * time.Second):
+							t.Fatal("directory open did not return")
+						}
+					}
+					return result, openErr
+				})
+				if got != nil {
+					got.Close()
+				}
+				if !called || err == nil {
+					t.Fatalf("expected rejection of substituted directory, got %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestPublishCreateOnlyWriterError(t *testing.T) {
+	dir := t.TempDir()
+	writer, err := os.Create(filepath.Join(dir, ".#stage"))
+	mustPublishSetup(t, err)
+	mustPublishSetup(t, writer.Close())
+	_, err = writer.Write([]byte("private"))
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("expected closed writer failure, got %v", err)
+	}
+	f := stagedFile{NewFile: NewFile{Directory: "fixtures", Name: "f.txt"}}
+	got := f.stageError(err)
+	if !errors.Is(got, os.ErrClosed) || !strings.Contains(got.Error(), "write") || !strings.Contains(got.Error(), "\"fixtures/f.txt\"") ||
+		strings.Contains(got.Error(), dir) || strings.Contains(got.Error(), ".#stage") || strings.Contains(got.Error(), "private") {
+		t.Fatalf("expected relative destination, operation and cause, got %v", got)
 	}
 }
