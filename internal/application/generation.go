@@ -6,6 +6,7 @@ import (
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
+	"github.com/czen/specmoor/internal/runtime"
 )
 
 // ResponseResult includes the selected Rule or fallback response and any honored preferences.
@@ -37,3 +38,14 @@ func (s *Service) evaluateMatchedResponse(request *http.Request, match contract.
 
 // EffectiveGenerationSeed returns the seed used for fallback synthesis.
 func (s *Service) EffectiveGenerationSeed() int64 { return s.generator.Seed() }
+
+func (result ResponseResult) runtimeResponse() runtime.Response {
+	source := string(result.FallbackSource)
+	if result.RuleID != "" {
+		source = "rule"
+	}
+	return runtime.Response{
+		Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err,
+		RuleID: result.RuleID, Source: source, InboundMode: result.InboundMode, OutboundMode: result.OutboundMode, Violations: result.Violations,
+	}
+}

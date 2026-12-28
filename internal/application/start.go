@@ -228,14 +228,7 @@ func serviceSnapshot(service *Service, mode config.ValidationMode, report func(E
 		if report != nil {
 			reportResponseWarnings(result, report)
 		}
-		source := string(result.FallbackSource)
-		if result.RuleID != "" {
-			source = "rule"
-		}
-		return runtime.Response{
-			Status: result.Status, Headers: result.Headers, Body: result.Body, Problem: result.Problem, Err: result.Err,
-			RuleID: result.RuleID, Source: source, InboundMode: result.InboundMode, OutboundMode: result.OutboundMode, Violations: result.Violations,
-		}
+		return result.runtimeResponse()
 	}, service.Close)
 }
 

@@ -42,14 +42,14 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, release, ok := h.holder.Acquire()
 	if !ok {
-		writeResponse(w, prepareResponse(Response{Problem: validation.ServiceUnavailableProblem()}, nil))
+		writeResponse(w, PrepareResponse(Response{Problem: validation.ServiceUnavailableProblem()}, nil))
 		return
 	}
 	defer release()
 
 	match := snapshot.contract.MatchRequest(r.Method, r.URL.EscapedPath())
 	evaluated, body := evaluate(w, r, snapshot, match)
-	response := prepareResponse(evaluated, match.Operation)
+	response := PrepareResponse(evaluated, match.Operation)
 	if h.history == nil {
 		writeResponse(w, response)
 		return
@@ -78,10 +78,11 @@ func evaluate(w http.ResponseWriter, r *http.Request, snapshot *Snapshot, match 
 			return Response{Problem: problem}, nil
 		}
 	}
-	return snapshot.evaluate(r, match, body, parsePrefer(r.Header.Values("Prefer"))), body
+	return snapshot.evaluate(r, match, body, ParsePrefer(r.Header.Values("Prefer"))), body
 }
 
-func prepareResponse(response Response, operation *contract.Operation) Response {
+// PrepareResponse maps an evaluated result to the HTTP status, headers and body.
+func PrepareResponse(response Response, operation *contract.Operation) Response {
 	// A standalone informational status cannot finish an HTTP exchange.
 	if response.Err != nil || (response.Problem == nil && (response.Status < 200 || response.Status > 599)) {
 		response.Problem = validation.GenerationFailureProblem(operation, nil)

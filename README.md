@@ -124,14 +124,14 @@ specmoor logs --violations-only --limit 20
 
 ### Global Flags and Exit Codes
 
-- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. Use `--contract` without `--config` for standalone Operation discovery, message validation, and response generation.
+- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. Use `--contract` without `--config` for standalone Operation discovery, message validation, response generation and simulation.
 - `specmoor --version` or `specmoor -v` prints the CLI version.
 - `--help` or `-h` shows help for any command.
 
 | Exit Code | Meaning |
 | --- | --- |
-| `0` | Success (including graceful shutdown of `start` on `SIGINT`/`SIGTERM`) |
-| `1` | Report failure (offline message validation, unsatisfied generation, `validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
+| `0` | Success (including completed HTTP error simulations and graceful shutdown of `start` on `SIGINT`/`SIGTERM`) |
+| `1` | Report failure (offline message validation, unsatisfied generation, `validate`, `simulate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
 | `2` | Operational, configuration, Contract loading, or usage error |
 
 Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`.
@@ -210,6 +210,20 @@ An explicit `--status` must be between 200 and 599 and match an exact, ranged, o
 The default `--format raw` writes the exact body bytes. `--format json` reports `operationAnchor`, `status`, `contentType`, `source`, and `body`, plus the effective `seed` for schema synthesis. The report preserves JSON values, represents text as a string, and encodes binary data with `"bodyEncoding":"base64"`. A bodyless response reports `"source":"empty"` and a null body.
 
 Exit `1` indicates unsatisfied generation, such as a missing required example or a required response header the generator cannot supply. Exit `2` indicates invalid arguments, an unknown Operation, or an operational error such as a Contract load or validator failure. Both exits leave stdout empty when generation fails.
+
+#### `specmoor simulate <method> <path>`
+
+Preview one HTTP response with the same routing, validation, Rule selection and response generation used by `start`. From the Flight Booking sample directory, try a standalone request or use the Service's configured Rules and Fixtures.
+
+```sh
+specmoor simulate GET /status --contract openapi/api.yaml
+specmoor simulate POST /bookings --query api_key=demo \
+  --header 'Content-Type: application/json' --body '{"flight":"SM101"}' --format json
+```
+
+To preview a disabled Rule, append `--enable-rule <id>` to the Service command. The candidate includes every other enabled Rule, so a higher-priority Rule can win. Each invocation reconciles the files currently on disk and leaves the running Service, configuration and history untouched.
+
+Repeat `--header` or `--query` for additional values. Use HTTP `Prefer` headers to request a declared status or named example. Supply a body inline, with `@file` or with `-` for stdin (10 MiB maximum). The report includes the winning Rule or fallback source, validation outcomes, HTTP status, masked response headers and response body. A completed simulation exits 0 even for an HTTP error such as 401 or 500. Blocking Reconciliation exits 1. Usage and loading errors exit 2.
 
 #### `specmoor start`
 

@@ -8,7 +8,8 @@ import (
 	"github.com/czen/specmoor/internal/validation"
 )
 
-func parsePrefer(lines []string) generator.Preference {
+// ParsePrefer selects the first supported code and example preferences.
+func ParsePrefer(lines []string) generator.Preference {
 	var preferred generator.Preference
 	for _, line := range lines {
 		for _, entry := range validation.SplitHeaderList(line) {
