@@ -1,5 +1,17 @@
 # Development log
 
+## 1.23.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 08, Publish new Service files without overwriting (`597bd49`, `91c6494`, `0cd79f8`, `a80c0e3`).
+
+- The internal `inputs.Publish` function creates a single Fixture, a single Rule or a Fixture followed by its Rule. It checks both destinations before staging a pair and exposes each file only after writing and closing it.
+- Publication uses exclusive hard links in verified Service directories. Existing entries survive competing writes. Publication fails safely if the filesystem lacks the required hard-link support.
+- If Rule publication fails, the publisher checks the Fixture’s identity and contents before removing it. When ownership or contents are uncertain, it preserves the file and reports its relative path. The pair is not an atomic transaction.
+
+Existing CLI commands and configuration formats are unchanged. No migration is required. Ticket 09 will add the scaffolding commands.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The CLI reported `specmoor version 1.23.0`. Before integration, all 14 focused publication tests passed across ten race-detector runs, and the inputs tests compiled with zero CGO for all five release targets.
+
 ## 1.22.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 07, Simulate one request with optional temporary activation (`903ac86`, `1ddb091`, `0941981`, `5ebe799`).
