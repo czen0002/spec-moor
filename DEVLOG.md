@@ -1,5 +1,20 @@
 # Development log
 
+## 1.20.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 05, Validate individual requests and responses (`da49740`, `7b5db4a`).
+
+- Use `specmoor validate-request <method> <path>` to check one request before Rule matching or response negotiation. Credential presence is required when declared by the Operation. `--skip-security` skips only that check.
+- Use `specmoor validate-response <anchor> --status N` to check the supplied status, headers, media type and body against an Operation ID or quoted method and path template.
+- Both commands enforce strict Contract validation even when the Service uses warning or disabled mode. Select a standalone Contract with `--contract` or use Service discovery or `--config`. Neither command loads Rules or Fixtures.
+- Supply up to 10 MiB with `--body` as inline text, `@file` or `-` for stdin. Duplicate or malformed request Content-Type headers fail before the body is read.
+
+Use `--format json` for a structured report. A passing check exits 0, a Contract Violation exits 1, and usage, loading or operational errors exit 2.
+
+Existing commands and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The versioned CLI reported `specmoor version 1.20.0` and validated the Flight Booking request and response in text and JSON without changing the sample.
+
 ## 1.19.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 04, List and inspect Rules (`31c70cf`, `afcda78`, `a6e860c`).
