@@ -7,13 +7,18 @@ import (
 )
 
 func (e Examples) defaultBody() []byte {
-	if e.Singular != nil {
-		return bytes.Clone(e.Singular)
+	body, _ := e.defaultExample(false)
+	return body
+}
+
+func (e Examples) defaultExample(includeUnencodable bool) ([]byte, bool) {
+	if e.Singular != nil || includeUnencodable && e.SingularPresent {
+		return bytes.Clone(e.Singular), true
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.Named)) {
-		if e.Named[name] != nil {
-			return bytes.Clone(e.Named[name])
+		if body := e.Named[name]; body != nil || includeUnencodable {
+			return bytes.Clone(body), true
 		}
 	}
-	return nil
+	return nil, false
 }

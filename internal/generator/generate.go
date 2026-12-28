@@ -3,6 +3,7 @@ package generator
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/czen/specmoor/internal/config"
@@ -55,10 +56,9 @@ func (g *Generator) Generate(op *contract.Operation, status int, source string) 
 	var warnings []string
 	var exampleViolations []validation.Violation
 	if target.MediaType != "" && (source == "example" || source == "auto" && !g.config.IgnoreExamples) {
-		body := g.content.Examples(target).defaultBody()
-		if body != nil {
-			target.setContentLength(headers, body)
-			exampleViolations, err = g.validator.ValidateResponse(op, target.Status, headers, body)
+		body, present := g.content.Examples(target).defaultExample(true)
+		if present {
+			exampleViolations, err = g.validateExample(target, headers, body)
 			switch {
 			case err != nil:
 				return Result{}, nil, fmt.Errorf("response validation failed: %w", err)
@@ -97,6 +97,18 @@ func (g *Generator) Generate(op *contract.Operation, status int, source string) 
 		result.Source = EmptyResponse
 	}
 	return result.serve(target, headers, trial.body, Preference{}), warnings, nil
+}
+
+func (g *Generator) validateExample(target Target, headers http.Header, body []byte) ([]validation.Violation, error) {
+	if body == nil {
+		return []validation.Violation{{
+			Kind:      validation.BodyViolation,
+			Direction: validation.OutboundDirection,
+			Reason:    "The response example cannot be encoded for the selected media type.",
+		}}, nil
+	}
+	target.setContentLength(headers, body)
+	return g.validator.ValidateResponse(target.Operation, target.Status, headers, body)
 }
 
 func generationResponse(op *contract.Operation, status int) (contract.ResponseSelection, error) {

@@ -17,10 +17,13 @@ type SchemaRenderer interface {
 	Render(Target, int64) ([]byte, error)
 }
 
-// Examples contains wire-encoded examples for a representation.
+// Examples contains inline examples for a representation. A named entry with
+// a nil body could not be encoded. SingularPresent also marks an unencodable
+// singular example. Examples with no inline value are omitted.
 type Examples struct {
-	Singular []byte
-	Named    map[string][]byte
+	Singular        []byte
+	SingularPresent bool
+	Named           map[string][]byte
 }
 
 type ResponseExamples interface {

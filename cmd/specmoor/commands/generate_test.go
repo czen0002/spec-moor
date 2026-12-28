@@ -136,6 +136,79 @@ func TestGenerationSourcesIsolationAndSeed(t *testing.T) {
 	}
 }
 
+func TestGenerationSourcesUnencodableExamples(t *testing.T) {
+	for _, fixture := range []struct {
+		name, examples string
+		invalid        bool
+	}{
+		{
+			name: "invalid singular before valid named",
+			examples: `              example: [incompatible]
+              examples:
+                alpha: {value: later}
+`,
+			invalid: true,
+		},
+		{
+			name: "invalid first named before valid named",
+			examples: `              examples:
+                zeta: {value: later}
+                alpha: {value: [incompatible]}
+`,
+			invalid: true,
+		},
+		{
+			name: "absent external value before valid named",
+			examples: `              examples:
+                alpha: {externalValue: absent-example.txt}
+                zeta: {value: later}
+`,
+		},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			dir := copyFlightContract(t)
+			write(t, filepath.Join(dir, "openapi", "api.yaml"), `openapi: 3.1.0
+info: {title: Text generation, version: '1'}
+paths:
+  /item:
+    get:
+      responses:
+        '200':
+          description: Example order
+          content:
+            text/plain:
+              schema: {type: string, enum: [generated, later], default: generated}
+`+fixture.examples)
+			for _, source := range []string{"auto", "example", "schema"} {
+				t.Run(source, func(t *testing.T) {
+					args := []string{"generate", "GET /item", "--contract", "openapi/api.yaml", "--source", source, "--seed", "42", "--format", "json"}
+					if fixture.invalid && source == "example" {
+						out, diag := runCLI(t, dir, 1, args...)
+						if out != "" || !strings.Contains(diag, "example") || strings.Contains(diag, "incompatible") {
+							t.Fatalf("stdout=%q stderr=%q", out, diag)
+						}
+						return
+					}
+					out, diag := runCLI(t, dir, 0, args...)
+					var got generatedReport
+					decode(t, out, &got)
+					wantSource := "example"
+					if fixture.invalid || source == "schema" {
+						wantSource = "schema"
+					}
+					warn := fixture.invalid && source == "auto"
+					if got.Source != wantSource || (diag != "") != warn || strings.Contains(diag, "incompatible") {
+						t.Fatalf("stdout=%q stderr=%q", out, diag)
+					}
+					if wantSource == "example" && string(got.Body) != `"later"` {
+						t.Fatalf("stdout=%q, want inline named example", out)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestGenerationSourcesResponses(t *testing.T) {
 	for _, test := range []struct {
 		name, responses, status, source string

@@ -272,12 +272,13 @@ func (v *requestValidator) Examples(target generator.Target) generator.Examples 
 	}
 	mediaType, _, _ := mime.ParseMediaType(target.MediaType)
 	result := generator.Examples{
-		Singular: exampleBytes(media.Example, mediaType),
-		Named:    make(map[string][]byte, media.Examples.Len()),
+		Singular:        exampleBytes(media.Example, mediaType),
+		SingularPresent: media.Example != nil,
+		Named:           make(map[string][]byte, media.Examples.Len()),
 	}
 	for name, example := range media.Examples.FromOldest() {
-		if body := exampleBytes(example.Value, mediaType); body != nil {
-			result.Named[name] = body
+		if example.Value != nil {
+			result.Named[name] = exampleBytes(example.Value, mediaType)
 		}
 	}
 	return result
