@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,9 +17,11 @@ const maxMessageBody = 10 * 1024 * 1024
 
 type messageFlags struct {
 	headers, query, bodies []string
+	request                bool
 }
 
 func (flags *messageFlags) register(cmd *cobra.Command, request bool) {
+	flags.request = request
 	f := cmd.Flags()
 	f.StringArrayVar(&flags.headers, "header", nil, "HTTP header in the form 'Name: value' (repeatable)")
 	f.StringArrayVar(&flags.bodies, "body", nil, "HTTP body as literal text, @file, or - for stdin")
@@ -60,6 +63,15 @@ func (flags *messageFlags) read(stdin io.Reader) (application.Message, error) {
 			return application.Message{}, errors.New("invalid --header (expected 'Name: value')")
 		}
 		msg.Header.Add(name, strings.Trim(value, " \t"))
+	}
+	if values := msg.Header.Values("Content-Type"); flags.request && len(values) > 0 {
+		if len(values) > 1 {
+			return application.Message{}, errors.New("Content-Type may only be specified once")
+		}
+		mediaType, _, err := mime.ParseMediaType(values[0])
+		if err != nil || !strings.Contains(mediaType, "/") || strings.Contains(mediaType, "*") {
+			return application.Message{}, errors.New("invalid Content-Type header")
+		}
 	}
 	for _, raw := range flags.query {
 		key, value, found := strings.Cut(raw, "=")
