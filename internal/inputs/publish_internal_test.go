@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func publishPair(t *testing.T) (string, []NewFile) {
@@ -218,6 +219,83 @@ func TestPublishCreateOnlyMovedFixtureParent(t *testing.T) {
 		requireEntries(t, path, 1)
 		if got, err := os.ReadFile(filepath.Join(path, "f.txt")); err != nil || string(got) != "private" {
 			t.Fatalf("lost unverified Fixture in %s", path)
+		}
+	}
+}
+
+func TestPublishCreateOnlyFIFOAtPin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX FIFO")
+	}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	mustPublishSetup(t, err)
+	defer root.Close()
+	f := stagedFile{root: root, temp: ".#stage"}
+	writer, err := root.OpenFile(f.temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	mustPublishSetup(t, err)
+	defer writer.Close()
+	f.identity, err = writer.Stat()
+	mustPublishSetup(t, err)
+	if !f.owns(f.temp) {
+		t.Fatal("missing initial stage")
+	}
+	// Replace the checked name immediately before acquiring its read handle.
+	mustPublishSetup(t, root.Remove(f.temp))
+	mustPublishSetup(t, exec.Command("mkfifo", filepath.Join(dir, f.temp)).Run())
+	done := make(chan error, 1)
+	go func() { done <- f.pinIdentity() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("accepted FIFO as the staged file")
+		}
+	case <-time.After(2 * time.Second):
+		// Release a blocking read so a regression cannot hang the test suite.
+		wake, err := root.OpenFile(f.temp, os.O_RDWR, 0)
+		mustPublishSetup(t, err)
+		defer wake.Close()
+		select {
+		case <-done:
+			t.Error("opening the stage waited for a FIFO writer")
+		case <-time.After(2 * time.Second):
+			t.Fatal("opening the stage did not return")
+		}
+	}
+	if f.pin != nil {
+		f.pin.Close()
+	}
+}
+
+func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
+	dir, pair := publishPair(t)
+	fixtures := filepath.Join(dir, "fixtures")
+	var replacement string
+	err := publish(dir, pair, func(index int) error {
+		if index == 1 {
+			for _, entry := range requireEntries(t, fixtures, 2) {
+				if entry.Name() != "f.txt" {
+					replacement = filepath.Join(fixtures, entry.Name())
+				}
+			}
+			mustPublishSetup(t, os.Remove(replacement))
+			mustPublishSetup(t, os.WriteFile(replacement, []byte("foreign"), 0o600))
+		}
+		return nil
+	})
+	if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "foreign") {
+		t.Fatalf("expected safe cleanup error, got %v", err)
+	}
+	if got, readErr := os.ReadFile(replacement); readErr != nil || string(got) != "foreign" {
+		t.Fatal("lost replacement during cleanup")
+	}
+	for _, f := range pair {
+		name := f.Directory + "/" + f.Name
+		if got, readErr := os.ReadFile(filepath.Join(dir, name)); readErr != nil || string(got) != string(f.Data) {
+			t.Fatalf("lost published %s", name)
+		}
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("missing published path %q in %v", name, err)
 		}
 	}
 }

@@ -63,9 +63,22 @@ func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (er
 		}
 		staged[i] = stagedFile{NewFile: f, root: root}
 	}
+	defer func() {
+		var cleanupErr error
+		for i := range staged {
+			cleanupErr = errors.Join(cleanupErr, staged[i].cleanup())
+		}
+		if cleanupErr != nil && err == nil {
+			// Publication succeeded. Make every final name explicit so a
+			// caller can distinguish this from a failed link and rollback.
+			for _, f := range staged {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("published %q", f.path()))
+			}
+		}
+		err = errors.Join(err, cleanupErr)
+	}()
 	for i := range staged {
 		f := &staged[i]
-		defer func() { err = errors.Join(err, f.cleanup()) }()
 		if !f.confined(service) {
 			return fmt.Errorf("directory changed for %q", f.path())
 		}
@@ -177,12 +190,17 @@ func (f *stagedFile) stage() (err error) {
 	if !f.owns(name) {
 		return errors.New("temporary file changed")
 	}
-	f.pin, err = f.root.Open(name)
+	return f.pinIdentity()
+}
+
+func (f *stagedFile) pinIdentity() error {
+	var err error
+	f.pin, err = f.root.OpenFile(f.temp, stageReadFlags, 0)
 	if err != nil {
 		return err
 	}
 	info, err := f.pin.Stat()
-	if err != nil || !os.SameFile(info, f.identity) {
+	if err != nil || !os.SameFile(info, f.identity) || !f.owns(f.temp) {
 		return errors.New("temporary file changed while opening")
 	}
 	return nil
