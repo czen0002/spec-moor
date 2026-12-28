@@ -270,6 +270,7 @@ rules:
 	runCLI(t, dir, 0, "validate-request", "POST", "/bookings", "--body", msg, "--header", "Content-Type: application/json", "--query", "api_key=private-query", "--header", "Accept: image/png")
 	for _, tc := range []simulationCase{
 		{"credential presence", "POST", "/bookings", msg, content, nil, 401, "error", "failed", "bypassed"},
+		{"case-sensitive method", "get", "/status", "", nil, nil, 405, "error", "bypassed", "bypassed"},
 		{"method not allowed", "PUT", "/bookings", "", nil, nil, 405, "error", "bypassed", "bypassed"},
 		{"HEAD suppresses Problem body", "HEAD", "/bookings", "", nil, nil, 405, "error", "bypassed", "bypassed"},
 		{"negotiation", "POST", "/bookings", msg, accept, url.Values{"api_key": {"private-query"}}, 406, "error", "failed", "bypassed"},
@@ -346,5 +347,47 @@ func TestOfflineSimulationBodyInputs(t *testing.T) {
 	out, diag = runCLI(t, dir, 2, append(base, "@missing-file", "--enable-rule", "draft")...)
 	if out != "" || !strings.Contains(diag, "--enable-rule") {
 		t.Fatal("standalone override must be rejected before reading body input")
+	}
+}
+
+func TestOfflineSimulationProxyCredentials(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	path := filepath.Join(dir, ".specmoor", "rules", "bookings.yaml")
+	write(t, path, strings.Replace(read(t, path), "      status: 200", "      status: 200\n      headers: {Proxy-Authorization: SENTINEL}", 1))
+	server := startCLI(t, dir, "--port", "0", "--watch=false")
+	address := server.event(t, "listener-ready").Address
+	body := `{"flight":"SM101"}`
+	req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+address+"/bookings?api_key=demo", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Proxy-Authorization") != "SENTINEL" {
+		t.Fatal("expected proxy credential in live Rule response")
+	}
+	server.stop(t)
+
+	for _, format := range []string{"json", "text"} {
+		t.Run(format, func(t *testing.T) {
+			out, diag := runCLI(t, dir, 0, "simulate", "POST", "/bookings", "--query", "api_key=demo", "--header", "Content-Type: application/json", "--body", body, "--format", format)
+			if strings.Contains(out+diag, "SENTINEL") {
+				t.Fatal("simulation exposed the proxy credential")
+			}
+			if format == "json" {
+				var got simulatedResponse
+				decode(t, out, &got)
+				if got.Headers.Get("Proxy-Authorization") != "[REDACTED]" {
+					t.Fatal("missing masked proxy credential")
+				}
+			} else if !strings.Contains(out, "Proxy-Authorization: [REDACTED]") {
+				t.Fatal("missing masked proxy credential")
+			}
+		})
 	}
 }

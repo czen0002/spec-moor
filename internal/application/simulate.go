@@ -24,7 +24,7 @@ func Simulate(in Input, msg Message, enableID string) (Simulation, error) {
 	if in.ContractPath != "" && enableID != "" {
 		return Simulation{}, errors.New("temporary Rule activation requires a Service")
 	}
-	req, err := http.NewRequest(strings.ToUpper(msg.Method), msg.Path, nil)
+	req, err := http.NewRequest(msg.Method, msg.Path, nil)
 	if err != nil || !strings.HasPrefix(msg.Path, "/") || strings.HasPrefix(msg.Path, "//") || req.URL.EscapedPath() != msg.Path {
 		return Simulation{}, errors.New("invalid request method or path")
 	}
@@ -62,6 +62,10 @@ func Simulate(in Input, msg Message, enableID string) (Simulation, error) {
 	metadata := persistence.Entry{ResponseHeaders: response.Headers.Clone()}
 	metadata.ClassifyCredentials(service.Contract)
 	metadata.MaskCredentials(service.Contract)
+	// Simulation always masks proxy credentials in the displayed response.
+	for i := range metadata.ResponseHeaders["Proxy-Authorization"] {
+		metadata.ResponseHeaders["Proxy-Authorization"][i] = "[REDACTED]"
+	}
 	response.Headers = metadata.ResponseHeaders
 	sim.Response, sim.RuleID, sim.Source = response, response.RuleID, response.Source
 	return sim, nil
