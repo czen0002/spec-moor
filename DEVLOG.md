@@ -1,5 +1,17 @@
 # Development log
 
+## 1.24.0 (2026-12-29)
+
+Completed Milestone 1.1 with ticket 09, Scaffold disabled Rules and independent Fixtures (`b00bd74`, `30523e5`). All ten offline commands are now available for Contract discovery, message validation, response generation, simulation and Rule and Fixture management.
+
+- Use `specmoor rules init <anchor>` to create a disabled Rule with an inline response. Add `--with-fixture` to publish a separate Fixture before the Rule. Preview the result with `simulate --enable-rule <id>` and edit the YAML to activate it.
+- Use `specmoor fixtures generate <anchor>` to create a Fixture independently, even when existing Rules cannot load.
+- Both commands require a Service and share `--status`, `--source` and `--seed` with `generate`. They validate the response strictly, check the selected Service directory and never overwrite existing files. A pair uses two separate writes. Check stderr for any residual file if the second write fails.
+
+Ticket 09 requires no additional migration. When upgrading from before 1.17.0, add an unquoted `enabled: true` to each existing Rule to preserve its behavior, or `enabled: false` to keep it inactive. Run `specmoor validate` after editing.
+
+`make check`, `go vet ./...` and the native watcher and SQLite WAL smoke tests passed on macOS arm64 with Go 1.27.0 after integration. `make cross-build` passed for all five release targets. The native CLI reported `specmoor version 1.24.0`.
+
 ## 1.23.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 08, Publish new Service files without overwriting (`597bd49`, `91c6494`, `0cd79f8`, `a80c0e3`).
