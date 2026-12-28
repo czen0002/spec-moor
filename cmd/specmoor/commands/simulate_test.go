@@ -391,3 +391,80 @@ func TestOfflineSimulationProxyCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestOfflineSimulationValidationOutcomes(t *testing.T) {
+	dir := copyFlightContract(t)
+	write(t, filepath.Join(dir, ".specmoor", "service.yaml"), `version: 1
+contract: ../openapi/api.yaml
+validation: {mode: strict}
+operations:
+  invalidExample: {validationMode: warning}
+`)
+	write(t, filepath.Join(dir, "openapi", "api.yaml"), `openapi: 3.1.0
+info: {title: Simulation, version: '1'}
+paths:
+  /example:
+    get:
+      operationId: invalidExample
+      parameters:
+        - {name: detail, in: query, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Unusable example schema
+          content:
+            application/json: {schema: {type: string, pattern: 'private-['}, example: private-example-value}
+  /synthesis:
+    get:
+      operationId: invalidHeader
+      responses:
+        '200':
+          description: Unusable header schema
+          headers:
+            Content-Length: {schema: {type: string, pattern: 'private-['}}
+          content:
+            application/json: {schema: {type: string}}
+  /modeled:
+    get:
+      operationId: modeled
+      responses:
+        '500':
+          description: Modeled failure
+          content:
+            application/json: {schema: {type: string}, example: unavailable}
+`)
+	server := startCLI(t, dir, "--port", "0", "--watch=false")
+	address := server.event(t, "listener-ready").Address
+	for _, tc := range []struct{ path, mode, inbound, outbound string }{
+		{"/example", "warning", "warned", "failed"},
+		{"/synthesis", "strict", "passed", "failed"},
+		{"/modeled", "strict", "passed", "passed"},
+	} {
+		body, mediaType := request(t, "GET", address, tc.path, "", 500)
+		if tc.outbound == "failed" {
+			if mediaType != "application/problem+json" || !strings.Contains(body, "response-generation-failed") || strings.Contains(body, "private-") {
+				t.Fatalf("unexpected HTTP response on %s: %s", tc.path, body)
+			}
+		} else if strings.TrimSpace(body) != `"unavailable"` {
+			t.Fatalf("expected modeled HTTP 500 body, got %s", body)
+		}
+		for _, format := range []string{"json", "text"} {
+			t.Run(strings.TrimPrefix(tc.path, "/")+"/"+format, func(t *testing.T) {
+				out, diag := runCLI(t, dir, 0, "simulate", "GET", tc.path, "--format", format)
+				if diag != "" || strings.Contains(out, "private-") || strings.Contains(out, "error parsing regexp") {
+					t.Fatalf("unexpected simulation diagnostic: %s %s", out, diag)
+				}
+				if format == "json" {
+					var got simulatedResponse
+					decode(t, out, &got)
+					assertSameJSON(t, got.Body, []byte(body))
+					if got.Status != 500 || got.InboundMode != tc.mode || got.InboundOutcome != tc.inbound || got.OutboundMode != tc.mode || got.OutboundOutcome != tc.outbound {
+						t.Fatalf("expected inbound %s and outbound %s: %s", tc.inbound, tc.outbound, out)
+					}
+				} else if !strings.Contains(out, "HTTP 500") || !strings.Contains(out, "Inbound: "+tc.mode+" "+tc.inbound) || !strings.Contains(out, "Outbound: "+tc.mode+" "+tc.outbound) {
+					t.Fatalf("expected inbound %s and outbound %s: %s", tc.inbound, tc.outbound, out)
+				}
+			})
+		}
+	}
+	server.stop(t)
+}

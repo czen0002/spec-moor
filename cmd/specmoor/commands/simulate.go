@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/czen/specmoor/internal/application"
+	"github.com/czen/specmoor/internal/runtime"
 	"github.com/czen/specmoor/internal/validation"
 	"github.com/spf13/cobra"
 )
@@ -91,11 +92,16 @@ type simulationReport struct {
 	BodyEncoding    string                     `json:"bodyEncoding,omitempty"`
 }
 
-func validationOutcome(mode application.ValidationMode, direction string, findings []validation.Violation) string {
+func validationOutcome(mode application.ValidationMode, direction string, response runtime.Response) string {
 	if mode == "" || mode == "disabled" {
 		return "bypassed"
 	}
-	for _, v := range findings {
+	// A validator can fail before producing any findings. Once outbound
+	// validation has started, a Problem means the response was rejected.
+	if direction == validation.OutboundDirection && response.Problem != nil {
+		return "failed"
+	}
+	for _, v := range response.Violations {
 		if v.Direction == direction {
 			if mode == "warning" {
 				return "warned"
@@ -115,8 +121,8 @@ func writeSimulation(out io.Writer, format string, sim application.Simulation) e
 	}
 	report := simulationReport{
 		OperationAnchor: sim.OperationAnchor, EnabledRuleID: sim.EnabledRuleID, RuleID: sim.RuleID, Source: sim.Source,
-		InboundMode: r.InboundMode, OutboundMode: r.OutboundMode, InboundOutcome: validationOutcome(r.InboundMode, validation.InboundDirection, findings),
-		OutboundOutcome: validationOutcome(r.OutboundMode, validation.OutboundDirection, findings), Violations: findings,
+		InboundMode: r.InboundMode, OutboundMode: r.OutboundMode, InboundOutcome: validationOutcome(r.InboundMode, validation.InboundDirection, r),
+		OutboundOutcome: validationOutcome(r.OutboundMode, validation.OutboundDirection, r), Violations: findings,
 		Status: r.Status, Headers: r.Headers, Body: body, BodyEncoding: encoding,
 	}
 	if format == "json" {
