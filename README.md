@@ -124,14 +124,14 @@ specmoor logs --violations-only --limit 20
 
 ### Global Flags and Exit Codes
 
-- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. Use `--contract` without `--config` for standalone Operation discovery and message validation.
+- `--config <dir>` selects a Service configuration directory. For `init`, it sets the destination (default `./.specmoor`). Commands that use a Service search upward for `.specmoor/service.yaml` when the flag is omitted. Use `--contract` without `--config` for standalone Operation discovery, message validation, and response generation.
 - `specmoor --version` or `specmoor -v` prints the CLI version.
 - `--help` or `-h` shows help for any command.
 
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Success (including graceful shutdown of `start` on `SIGINT`/`SIGTERM`) |
-| `1` | Report failure (offline message validation, `validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
+| `1` | Report failure (offline message validation, unsatisfied generation, `validate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
 | `2` | Operational, configuration, Contract loading, or usage error |
 
 Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`.
@@ -191,6 +191,25 @@ specmoor validate-response createBooking --contract openapi/api.yaml --status 20
 Omit `--contract` for Service discovery, or use `--config <dir>`. Both commands load only the Service settings and Contract. Use a concrete escaped request path and supply query parameters separately with `--query key=value`. Repeat `--query` and `--header 'Name: value'` to supply multiple values. For a response, use an Operation ID or a quoted method and path template such as `'POST /bookings'`, and supply `--status`.
 
 Supply `--body` once with literal text, `@file`, or `-` to read stdin. For a literal dash or a body beginning with `@`, pipe the bytes into `--body -`. The limit is 10 MiB. Include a `Content-Type` header when the Contract requires one. Use `--format json` for a structured report.
+
+#### `specmoor generate <anchor>`
+
+Generate one strictly validated response for an Operation. Pass its ID or a quoted method and path template. Use `--contract` for a standalone Contract, `--config` to select a Service directory, or omit both for Service discovery. Generation needs only the Contract and, for a Service, its settings.
+
+From the Flight Booking sample directory, run these commands.
+
+```sh
+specmoor generate getStatus --contract openapi/api.yaml
+specmoor generate 'POST /bookings' --contract openapi/api.yaml --source schema --seed 42 --format json
+```
+
+An explicit `--status` must be between 200 and 599 and match an exact, ranged, or default response declaration. With the flag omitted, generation chooses the lowest declared 2xx, then uses 200 for `2XX` or `default`, then tries the lowest remaining concrete final status.
+
+`--source auto` prefers the singular example or the first named example in lexical order. It uses the schema when no example is available or the Service ignores examples, and warns on stderr before falling back from an invalid example. `--source example` requires a valid example even if the Service ignores examples. `--source schema` uses the schema directly. For synthesis, `--seed` overrides the Service seed. A zero seed uses a nonzero process seed.
+
+The default `--format raw` writes the exact body bytes. `--format json` reports `operationAnchor`, `status`, `contentType`, `source`, and `body`, plus the effective `seed` for schema synthesis. The report preserves JSON values, represents text as a string, and encodes binary data with `"bodyEncoding":"base64"`. A bodyless response reports `"source":"empty"` and a null body.
+
+Exit `1` indicates unsatisfied generation, such as a missing required example or a required response header the generator cannot supply. Exit `2` indicates invalid arguments, an unknown Operation, or an operational error such as a Contract load or validator failure. Both exits leave stdout empty when generation fails.
 
 #### `specmoor start`
 

@@ -15,6 +15,9 @@ import (
 // ErrUnsupportedMedia identifies a representation the renderer cannot synthesize.
 var ErrUnsupportedMedia = errors.New("unsupported response media type for synthesis")
 
+// ErrUncompiledResponseSchema identifies a response schema unavailable to validation.
+var ErrUncompiledResponseSchema = errors.New("the response body schema could not be compiled")
+
 // Preference contains the supported values parsed from the request's Prefer header.
 type Preference struct {
 	Code    int
@@ -60,14 +63,21 @@ type Generator struct {
 }
 
 func New(settings config.Generation, content responseContent, validator validation.ResponseValidator) Generator {
-	if settings.Seed == 0 {
-		settings.Seed = processSeed
-	}
-	return Generator{content: content, validator: validator, config: settings}
+	g := Generator{content: content, validator: validator, config: settings}
+	return g.WithSeed(settings.Seed)
 }
 
 // Seed returns the effective base seed for this Snapshot.
 func (g Generator) Seed() int64 { return g.config.Seed }
+
+// WithSeed returns a copy with a seed override for a single invocation.
+func (g Generator) WithSeed(seed int64) Generator {
+	if seed == 0 {
+		seed = processSeed
+	}
+	g.config.Seed = seed
+	return g
+}
 
 // Respond selects and validates the fallback for an Operation with no matching Rule.
 // The mode controls Accept and outbound enforcement for examples.
@@ -87,10 +97,7 @@ func (g Generator) Respond(op *contract.Operation, accept []string, mode config.
 		return result.reject(representation.Problem)
 	}
 	target := Target{Operation: op, Status: selection.Status, MediaType: representation.MediaType}
-	headers := make(http.Header)
-	if target.MediaType != "" {
-		headers.Set("Content-Type", target.MediaType)
-	}
+	headers := target.responseHeaders()
 	var applied Preference
 	if preferred.Code == selection.Status && selection.Declaration.Key != "default" {
 		applied.Code = preferred.Code
@@ -140,27 +147,66 @@ func (g Generator) example(result Result, target Target, headers http.Header, bo
 
 func (g Generator) generate(result Result, target Target, headers http.Header, applied Preference) Result {
 	result.Source = GeneratedResponse
-	var finalViolations []validation.Violation
+	trial, err := g.synthesize(target, headers, false)
+	if trial.validated {
+		result.OutboundMode = config.Strict
+	}
+	switch {
+	case err == nil:
+		return result.serve(target, headers, trial.body, applied)
+	case errors.Is(err, ErrUnsupportedMedia):
+		return result.reject(validation.UnsupportedResponseMediaProblem(target.Operation))
+	default:
+		result.Violations = append(result.Violations, trial.violations...)
+		return result.reject(validation.GenerationFailureProblem(target.Operation, trial.violations))
+	}
+}
+
+var errCandidatesExhausted = errors.New("no generated candidate satisfied the Contract")
+
+type synthesisResult struct {
+	body       []byte
+	violations []validation.Violation
+	validated  bool
+}
+
+// The HTTP fallback retries validator errors within the existing budget.
+// Offline generation treats them as operational failures immediately.
+func (g Generator) synthesize(target Target, headers http.Header, stopOnValidationError bool) (synthesisResult, error) {
+	var trial synthesisResult
 	for attempt := 0; attempt <= g.config.MaxRetries; attempt++ {
 		var candidate []byte
 		if target.MediaType != "" {
-			candidate, result.Err = g.content.Render(target, attemptSeed(g.config.Seed, target, attempt))
-			if errors.Is(result.Err, ErrUnsupportedMedia) {
-				return result.reject(validation.UnsupportedResponseMediaProblem(target.Operation))
+			var err error
+			candidate, err = g.content.Render(target, attemptSeed(g.config.Seed, target, attempt))
+			if errors.Is(err, ErrUnsupportedMedia) || stopOnValidationError && errors.Is(err, ErrUncompiledResponseSchema) {
+				return trial, err
 			}
-			if result.Err != nil {
+			if err != nil {
 				continue
 			}
 		}
 		target.setContentLength(headers, candidate)
-		result.OutboundMode = config.Strict
-		finalViolations, result.Err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
-		if result.Err == nil && len(finalViolations) == 0 {
-			return result.serve(target, headers, candidate, applied)
+		var err error
+		trial.validated = true
+		trial.violations, err = g.validator.ValidateResponse(target.Operation, target.Status, headers, candidate)
+		if err == nil && len(trial.violations) == 0 {
+			trial.body = candidate
+			return trial, nil
+		}
+		if err != nil && stopOnValidationError {
+			return trial, err
 		}
 	}
-	result.Violations = append(result.Violations, finalViolations...)
-	return result.reject(validation.GenerationFailureProblem(target.Operation, finalViolations))
+	return trial, errCandidatesExhausted
+}
+
+func (t Target) responseHeaders() http.Header {
+	headers := make(http.Header)
+	if t.MediaType != "" {
+		headers.Set("Content-Type", t.MediaType)
+	}
+	return headers
 }
 
 func (t Target) setContentLength(headers http.Header, body []byte) {

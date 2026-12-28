@@ -24,8 +24,11 @@ func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, 
 		return nil, generator.ErrUnsupportedMedia
 	}
 	media, schema := v.generationMedia(target)
-	if media == nil || schema.declared && (schema.model == nil || schema.compiled == nil) {
+	if media == nil {
 		return nil, errGeneration
+	}
+	if schema.declared && (schema.model == nil || schema.compiled == nil) {
+		return nil, generator.ErrUncompiledResponseSchema
 	}
 	if !schema.declared && mediaType == "text/plain" {
 		return []byte{}, nil

@@ -27,7 +27,7 @@ func Execute(ctx context.Context, version string) int {
 	root.PersistentFlags().StringVar(&configDir, "config", "", "Service configuration directory")
 	root.AddCommand(initCommand(&configDir), validateCommand(&configDir), startCommand(&configDir), logsCommand(&configDir), diffCommand(&configDir))
 	root.AddCommand(operationsCommand(&configDir), inspectCommand(&configDir), rulesCommand(&configDir))
-	root.AddCommand(validateRequestCommand(&configDir), validateResponseCommand(&configDir))
+	root.AddCommand(validateRequestCommand(&configDir), validateResponseCommand(&configDir), generateCommand(&configDir))
 	if err := root.ExecuteContext(ctx); err != nil {
 		var outcome reportFailure
 		if errors.As(err, &outcome) {
