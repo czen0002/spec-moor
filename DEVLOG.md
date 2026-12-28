@@ -1,5 +1,19 @@
 # Development log
 
+## 1.22.0 (2026-12-28)
+
+Completed Milestone 1.1 ticket 07, Simulate one request with optional temporary activation (`903ac86`, `1ddb091`, `0941981`, `5ebe799`).
+
+- Use `specmoor simulate <method> <path>` to preview one HTTP response from the Service files on disk. Pass `--contract <file>` to simulate with strict defaults and no Rules.
+- Use `--enable-rule <id>` to enable one disabled Rule in memory before Reconciliation. Normal matching precedence applies, so another Rule can win. A preview leaves files, live Snapshots and history unchanged.
+- Request a status or named example through the HTTP `Prefer` header. Text and `--format json` reports show the winning Rule or fallback source, validation outcomes, HTTP status, masked response headers and response body.
+
+A completed simulation exits 0 even when the HTTP status is 4xx or 5xx. Blocking Reconciliation exits 1. Usage, loading and operational errors exit 2.
+
+Existing commands and configuration formats are unchanged. No migration is required.
+
+`make check` and `go vet ./...` passed on macOS arm64 with Go 1.27.0 after integration. The CLI reported `specmoor version 1.22.0` and ran both Flight Booking examples without changing the sample. A temporary Rule preview matched actual activation at seed 42. The CLI also distinguished validator failures from validated HTTP 500 responses.
+
 ## 1.21.0 (2026-12-28)
 
 Completed Milestone 1.1 ticket 06, Generate one validated response (`f3e18a5`, `6e02949`, `175f35b`).
