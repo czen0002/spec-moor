@@ -468,3 +468,43 @@ paths:
 	}
 	server.stop(t)
 }
+
+func TestOfflineSimulationInformationalResponseValidation(t *testing.T) {
+	dir := copyFlightContract(t)
+	write(t, filepath.Join(dir, "openapi", "api.yaml"), `openapi: 3.1.0
+info: {title: Informational responses, version: '1'}
+paths:
+  /hints:
+    get:
+      operationId: hints
+      responses:
+        '103': {description: Early Hints}
+`)
+	write(t, filepath.Join(dir, ".specmoor", "service.yaml"), `version: 1
+contract: ../openapi/api.yaml
+validation: {mode: strict}
+`)
+	write(t, filepath.Join(dir, ".specmoor", "rules", "hints.yaml"), `version: 1
+rules:
+  - id: early-hints
+    enabled: true
+    operationId: hints
+    validationMode: strict
+    response: {status: 103}
+`)
+	out, _ := runCLI(t, dir, 0, "validate-response", "hints", "--status", "103", "--format", "json")
+	checkOfflineReport(t, out, true, "hints", 0, "")
+
+	out, _ = runCLI(t, dir, 0, "simulate", "GET", "/hints", "--format", "json")
+	var got simulatedResponse
+	decode(t, out, &got)
+	var problem struct{ Type string }
+	decode(t, string(got.Body), &problem)
+	if got.Status != 500 || got.RuleID != "early-hints" || got.Source != "error" ||
+		problem.Type != "https://specmoor.dev/problems/response-generation-failed" {
+		t.Fatalf("expected response preparation to return a generation Problem: %s", out)
+	}
+	if got.OutboundMode != "strict" || got.OutboundOutcome != "passed" || len(got.Violations) != 0 {
+		t.Fatalf("expected successful outbound validation of the Rule response: %s", out)
+	}
+}

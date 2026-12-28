@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/czen/specmoor/internal/adapters/libopenapi"
+	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/persistence"
 	"github.com/czen/specmoor/internal/runtime"
 )
@@ -15,6 +16,7 @@ import (
 type Simulation struct {
 	OperationAnchor, EnabledRuleID, RuleID, Source string
 	Response                                       runtime.Response
+	OutboundValidationFailed                       bool
 	Reconciliation                                 *ReconciliationResult
 	Warnings                                       []string
 }
@@ -54,6 +56,9 @@ func Simulate(in Input, msg Message, enableID string) (Simulation, error) {
 	if op != nil {
 		sim.OperationAnchor = op.Anchor()
 	}
+	// Capture validation failures before response preparation can add a Problem.
+	sim.OutboundValidationFailed = (evaluated.OutboundMode == config.Strict || evaluated.OutboundMode == config.Warning) &&
+		(evaluated.Err != nil || evaluated.Problem != nil)
 	response := runtime.PrepareResponse(evaluated.runtimeResponse(), op)
 	if req.Method == http.MethodHead {
 		response.Body = nil
