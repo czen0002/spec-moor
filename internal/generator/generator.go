@@ -58,11 +58,11 @@ type Result struct {
 
 type Generator struct {
 	content   responseContent
-	validator validation.ResponseValidator
+	validator validation.ResponseMetadataValidator
 	config    config.Generation
 }
 
-func New(settings config.Generation, content responseContent, validator validation.ResponseValidator) Generator {
+func New(settings config.Generation, content responseContent, validator validation.ResponseMetadataValidator) Generator {
 	g := Generator{content: content, validator: validator, config: settings}
 	return g.WithSeed(settings.Seed)
 }
@@ -164,7 +164,7 @@ func (g Generator) generate(result Result, target Target, headers http.Header, a
 
 var errCandidatesExhausted = errors.New("no generated candidate satisfied the Contract")
 
-type synthesisResult struct {
+type responseAttempt struct {
 	body       []byte
 	violations []validation.Violation
 	validated  bool
@@ -172,8 +172,8 @@ type synthesisResult struct {
 
 // The HTTP fallback retries validator errors within the existing budget.
 // Offline generation treats them as operational failures immediately.
-func (g Generator) synthesize(target Target, headers http.Header, stopOnValidationError bool) (synthesisResult, error) {
-	var trial synthesisResult
+func (g Generator) synthesize(target Target, headers http.Header, stopOnValidationError bool) (responseAttempt, error) {
+	var trial responseAttempt
 	for attempt := 0; attempt <= g.config.MaxRetries; attempt++ {
 		var candidate []byte
 		if target.MediaType != "" {

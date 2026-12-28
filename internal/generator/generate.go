@@ -54,21 +54,20 @@ func (g *Generator) Generate(op *contract.Operation, status int, source string) 
 	result := Result{OutboundMode: config.Strict}
 
 	var warnings []string
-	var exampleViolations []validation.Violation
+	var example responseAttempt
 	if target.MediaType != "" && (source == "example" || source == "auto" && !g.config.IgnoreExamples) {
 		body, present := g.content.Examples(target).defaultExample(true)
 		if present {
-			exampleViolations, err = g.validateExample(target, headers, body)
+			example.validated = body != nil
+			example.violations, err = g.validateExample(target, headers, body)
 			switch {
 			case err != nil:
 				return Result{}, nil, fmt.Errorf("response validation failed: %w", err)
-			case len(exampleViolations) == 0:
+			case len(example.violations) == 0:
 				result.Source = ExampleResponse
 				return result.serve(target, headers, body, Preference{}), nil, nil
 			case source == "example":
-				return Result{}, nil, &GenerationFailure{
-					detail: "The response example does not satisfy the Contract.", violations: exampleViolations,
-				}
+				return Result{}, nil, g.generationFailure(target, headers, "The response example does not satisfy the Contract.", example)
 			default:
 				warnings = []string{"warning: the response example does not satisfy the Contract. Generating from the schema."}
 			}
@@ -84,10 +83,10 @@ func (g *Generator) Generate(op *contract.Operation, status int, source string) 
 		if errors.Is(err, ErrUnsupportedMedia) {
 			problem = validation.UnsupportedResponseMediaProblem(op)
 		}
-		if len(trial.violations) == 0 {
-			trial.violations = exampleViolations
+		if !trial.validated {
+			trial = example
 		}
-		return Result{}, warnings, &GenerationFailure{detail: problem.Detail, violations: trial.violations}
+		return Result{}, warnings, g.generationFailure(target, headers, problem.Detail, trial)
 	}
 	if err != nil {
 		return Result{}, warnings, fmt.Errorf("response validation failed: %w", err)
@@ -97,6 +96,17 @@ func (g *Generator) Generate(op *contract.Operation, status int, source string) 
 		result.Source = EmptyResponse
 	}
 	return result.serve(target, headers, trial.body, Preference{}), warnings, nil
+}
+
+func (g *Generator) generationFailure(target Target, headers http.Header, detail string, attempt responseAttempt) error {
+	if !attempt.validated {
+		metadata, err := g.validator.ValidateResponseMetadata(target.Operation, target.Status, headers)
+		if err != nil {
+			return fmt.Errorf("response validation failed: %w", err)
+		}
+		attempt.violations = append(attempt.violations, metadata...)
+	}
+	return &GenerationFailure{detail: detail, violations: attempt.violations}
 }
 
 func (g *Generator) validateExample(target Target, headers http.Header, body []byte) ([]validation.Violation, error) {

@@ -60,6 +60,30 @@ func TestGenerationSourcesValidatorErrors(t *testing.T) {
 	}
 }
 
+func TestGenerationSourcesMetadataValidationError(t *testing.T) {
+	op := generationOperation(t)
+	want := errors.New("response metadata validation unavailable")
+	boundary := &metadataErrorBoundary{err: want}
+	g := generator.New(config.Generation{Seed: 42}, boundary, boundary)
+	got, warnings, err := g.Generate(&op, 0, "schema")
+	if !errors.Is(err, want) || got.Body != nil || len(warnings) != 0 || boundary.validated != 0 {
+		t.Fatalf("response=%+v warnings=%v err=%v validation calls=%d", got, warnings, err, boundary.validated)
+	}
+}
+
+type metadataErrorBoundary struct {
+	generationBoundary
+	err error
+}
+
+func (b *metadataErrorBoundary) Render(generator.Target, int64) ([]byte, error) {
+	return nil, generator.ErrUnsupportedMedia
+}
+
+func (b *metadataErrorBoundary) ValidateResponseMetadata(*contract.Operation, int, http.Header) ([]validation.Violation, error) {
+	return nil, b.err
+}
+
 type retryBoundary struct {
 	generationBoundary
 	passOn int

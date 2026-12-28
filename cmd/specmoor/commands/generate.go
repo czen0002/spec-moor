@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/czen/specmoor/internal/application"
 	"github.com/spf13/cobra"
@@ -20,7 +21,7 @@ type generationReport struct {
 }
 
 func generateCommand(configDir *string) *cobra.Command {
-	var contractPath, format string
+	var contractPath, format, statusFlag string
 	var options application.GenerationOptions
 	var seed int64
 	cmd := &cobra.Command{
@@ -33,8 +34,12 @@ func generateCommand(configDir *string) *cobra.Command {
 			if options.Source != "auto" && options.Source != "schema" && options.Source != "example" {
 				return errors.New("--source must be auto, schema or example")
 			}
-			if cmd.Flags().Changed("status") && (options.Status < 200 || options.Status > 599) {
-				return errors.New("--status must be an HTTP status from 200 to 599")
+			if cmd.Flags().Changed("status") {
+				status, err := strconv.Atoi(statusFlag)
+				if err != nil || status < 200 || status > 599 {
+					return errors.New("--status must be an HTTP status from 200 to 599")
+				}
+				options.Status = status
 			}
 			in, err := commandInput(cmd, *configDir, contractPath)
 			if err != nil {
@@ -58,7 +63,7 @@ func generateCommand(configDir *string) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&contractPath, "contract", "", "Select a standalone Contract file")
-	flags.IntVar(&options.Status, "status", 0, "HTTP response status (default: select automatically)")
+	flags.StringVar(&statusFlag, "status", "", "HTTP response status (default: select automatically)")
 	flags.StringVar(&options.Source, "source", "auto", "Response source (auto, schema or example)")
 	flags.Int64Var(&seed, "seed", 0, "Override the generation seed")
 	flags.StringVar(&format, "format", "raw", "Output format (raw or json)")

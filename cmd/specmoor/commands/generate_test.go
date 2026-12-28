@@ -215,9 +215,11 @@ func TestGenerationSourcesResponses(t *testing.T) {
 		code, wantStatus                int
 		wantMedia, wantSource, wantBody string
 		wantEncoding, diagnostic        string
+		requiredHeader                  string
 	}{
 		{name: "only range needs status", responses: "{'4XX': {description: error}}", code: 1, diagnostic: "status"},
 		{name: "explicit matches range", responses: "{'4XX': {description: error}}", status: "404", wantStatus: 404, wantSource: "empty", wantBody: "null"},
+		{name: "zero-padded status is decimal", responses: "{'4XX': {description: error}}", status: "0404", wantStatus: 404, wantSource: "empty", wantBody: "null"},
 		{name: "exact wins over range", responses: "{'400': {description: exact}, '4XX': {description: range, content: {application/json: {example: 4}}}}", status: "400", wantStatus: 400, wantSource: "empty", wantBody: "null"},
 		{name: "range wins over default", responses: "{default: {description: default}, '5XX': {description: range, content: {application/json: {example: 5}}}}", status: "503", wantStatus: 503, wantMedia: "application/json", wantSource: "example", wantBody: "5"},
 		{name: "default preserves wire status", responses: "{default: {description: default}}", status: "503", wantStatus: 503, wantSource: "empty", wantBody: "null"},
@@ -232,10 +234,34 @@ func TestGenerationSourcesResponses(t *testing.T) {
 		{name: "empty response validates required header", responses: "{'204': {description: empty, headers: {X-Required: {required: true, schema: {type: string}}}}}", code: 1, diagnostic: "X-Required"},
 		{name: "schema validates required header", responses: "{'200': {description: required header, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/json: {schema: {type: integer, const: 1}}}}}", code: 1, diagnostic: "X-Required"},
 		{name: "unsupported synthesis", responses: "{'200': {description: binary, content: {application/octet-stream: {schema: {type: string}}}}}", code: 1, diagnostic: "unsupported"},
-		{name: "example failure retains required header when rendering is unsupported", responses: "{'200': {description: binary, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/octet-stream: {example: present}}}}", code: 1, diagnostic: "X-Required"},
+		{
+			name: "unsupported schema synthesis validates response headers", source: "schema", code: 1,
+			responses:  "{'200': {description: binary, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/octet-stream: {schema: {type: string}}}}}",
+			diagnostic: "unsupported", requiredHeader: "X-Required",
+		},
+		{
+			name: "example failure retains required header when rendering is unsupported", code: 1,
+			responses:  "{'200': {description: binary, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/octet-stream: {example: present}}}}",
+			diagnostic: "unsupported", requiredHeader: "X-Required",
+		},
+		{
+			name: "unencodable example retains required header when rendering is unsupported", code: 1,
+			responses:  "{'200': {description: binary, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/octet-stream: {example: [invalid]}}}}",
+			diagnostic: "unsupported", requiredHeader: "X-Required",
+		},
+		{
+			name: "unencodable explicit example validates response headers", source: "example", code: 1,
+			responses:  "{'200': {description: binary, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/octet-stream: {example: [invalid]}}}}",
+			diagnostic: "cannot be encoded", requiredHeader: "X-Required",
+		},
 		{name: "example validation cannot execute", responses: "{'200': {description: invalid schema, content: {application/json: {schema: {type: string, pattern: '['}, example: present}}}}", code: 2, diagnostic: "response validation"},
 		{name: "schema validation cannot execute", responses: "{'200': {description: invalid schema, content: {application/json: {schema: {type: string, pattern: '['}}}}}", source: "schema", code: 2, diagnostic: "response validation"},
 		{name: "impossible synthesis", responses: "{'200': {description: impossible, content: {application/json: {schema: {type: integer, minimum: 5, maximum: 3}}}}}", code: 1, diagnostic: "could not be generated"},
+		{
+			name: "exhausted schema rendering validates response headers", source: "schema", code: 1,
+			responses:  "{'200': {description: impossible, headers: {X-Required: {required: true, schema: {type: string}}}, content: {application/json: {schema: {type: integer, minimum: 5, maximum: 3}}}}}",
+			diagnostic: "could not be generated", requiredHeader: "X-Required",
+		},
 		{name: "JSON null", responses: "{'200': {description: nullable, content: {application/json: {schema: {type: 'null'}, example: null}}}}", wantStatus: 200, wantMedia: "application/json", wantSource: "example", wantBody: "null"},
 		{name: "JSON array preserves large integers", responses: "{'200': {description: array, content: {application/json: {example: [9007199254740993]}}}}", wantStatus: 200, wantMedia: "application/json", wantSource: "example", wantBody: "[9007199254740993]"},
 		{name: "JSON synthesis preserves large integer", responses: "{'200': {description: integer, content: {application/vnd.test+json: {schema: {type: integer, const: 9007199254740993}}}}}", wantStatus: 200, wantMedia: "application/vnd.test+json", wantSource: "schema", wantBody: "9007199254740993"},
@@ -255,7 +281,8 @@ func TestGenerationSourcesResponses(t *testing.T) {
 			}
 			out, diag := runCLI(t, dir, test.code, args...)
 			if test.code != 0 {
-				if out != "" || !strings.Contains(diag, test.diagnostic) {
+				if out != "" || !strings.Contains(diag, test.diagnostic) ||
+					test.requiredHeader != "" && strings.Count(diag, test.requiredHeader) != 1 {
 					t.Fatalf("stdout=%q stderr=%q", out, diag)
 				}
 				return
@@ -287,6 +314,8 @@ func TestGenerationSourcesRejectsUsage(t *testing.T) {
 		{"zero status", []string{"--status", "0"}, "--status"},
 		{"informational status", []string{"--status", "199"}, "--status"},
 		{"out-of-range status", []string{"--status", "600"}, "--status"},
+		{"zero-padded out-of-range status", []string{"--status", "0600"}, "--status"},
+		{"hexadecimal status", []string{"--status", "0xc8"}, "--status"},
 		{"malformed status", []string{"--status", "abc"}, "--status"},
 		{"malformed seed", []string{"--seed", "abc"}, "--seed"},
 		{"unknown source", []string{"--source", "other"}, "--source"},

@@ -78,6 +78,10 @@ func (b *generationBoundary) ValidateResponse(_ *contract.Operation, _ int, _ ht
 	return []validation.Violation{{Direction: validation.OutboundDirection, Reason: "The generated number must be larger."}}, nil
 }
 
+func (b *generationBoundary) ValidateResponseMetadata(*contract.Operation, int, http.Header) ([]validation.Violation, error) {
+	return nil, b.validationErr
+}
+
 func TestExamplePrecedenceAndPreference(t *testing.T) {
 	c, err := contract.New(contract.SourceBundle{}, []contract.OperationDefinition{{
 		ID: "readExample", Method: http.MethodGet, Path: "/example",
