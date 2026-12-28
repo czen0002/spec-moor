@@ -30,6 +30,13 @@ func mustPublishSetup(t *testing.T, err error) {
 	}
 }
 
+// Move open files aside so their names can be reused immediately even on
+// Windows, where deletion may be pending until the last handle is closed.
+func movePinnedFile(t *testing.T, path string) {
+	t.Helper()
+	mustPublishSetup(t, os.Rename(path, filepath.Join(t.TempDir(), "original")))
+}
+
 func requireEntries(t *testing.T, path string, count int) []os.DirEntry {
 	t.Helper()
 	entries, err := os.ReadDir(path)
@@ -74,17 +81,17 @@ func TestPublishCreateOnlyRollback(t *testing.T) {
 				case "edited":
 					mustPublishSetup(t, os.WriteFile(fixture, []byte("changed"), 0o600))
 				case "replaced", "identical replacement":
-					mustPublishSetup(t, os.Remove(fixture))
+					movePinnedFile(t, fixture)
 					data := "foreign"
 					if change == "identical replacement" {
 						data = "private"
 					}
 					mustPublishSetup(t, os.WriteFile(fixture, []byte(data), 0o600))
 				case "symlink":
-					mustPublishSetup(t, os.Remove(fixture))
+					movePinnedFile(t, fixture)
 					mustPublishSetup(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), fixture))
 				case "FIFO":
-					mustPublishSetup(t, os.Remove(fixture))
+					movePinnedFile(t, fixture)
 					mustPublishSetup(t, exec.Command("mkfifo", fixture).Run())
 				}
 				return injected
@@ -142,7 +149,7 @@ func TestPublishCreateOnlyStageSubstitution(t *testing.T) {
 				if index == 1 {
 					stage = filepath.Join(rules, requireEntries(t, rules, 1)[0].Name())
 					if change != "edit" {
-						mustPublishSetup(t, os.Remove(stage))
+						movePinnedFile(t, stage)
 					}
 					if change == "link" {
 						return os.Symlink(filepath.Join(t.TempDir(), "absent"), stage)
@@ -278,7 +285,7 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 					replacement = filepath.Join(fixtures, entry.Name())
 				}
 			}
-			mustPublishSetup(t, os.Remove(replacement))
+			movePinnedFile(t, replacement)
 			mustPublishSetup(t, os.WriteFile(replacement, []byte("foreign"), 0o600))
 		}
 		return nil
