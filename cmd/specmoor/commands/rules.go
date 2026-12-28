@@ -14,11 +14,11 @@ import (
 func rulesCommand(configDir *string) *cobra.Command {
 	var format string
 	cmd := &cobra.Command{
-		Use: "rules", Short: "Discover Rules in a Service", Args: cobra.NoArgs,
+		Use: "rules", Short: "Discover and create Rules in a Service", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.PersistentFlags().StringVar(&format, "format", "text", "Output format (text or json)")
-	cmd.AddCommand(rulesListCommand(configDir, &format), ruleInspectCommand(configDir, &format))
+	cmd.AddCommand(rulesListCommand(configDir, &format), ruleInspectCommand(configDir, &format), scaffoldCommand(configDir, &format, true))
 	return cmd
 }
 

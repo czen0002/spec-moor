@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/inputs"
 )
 
@@ -116,4 +117,64 @@ func (f *fixtureLoader) close() {
 	if f.root != nil {
 		f.root.Close()
 	}
+}
+
+// CheckFixtureDestination prevents a paired starter from supplying a missing
+// Fixture to an enabled Rule. Disabled dependencies may be repaired on disk.
+func CheckFixtureDestination(directory, name string, defs []config.Rule) error {
+	root, err := inputs.OpenFixtureRoot(filepath.Join(directory, "fixtures"))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	base, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	for _, def := range defs {
+		path := def.Response.Fixture
+		if !def.Enabled || path == "" {
+			continue
+		}
+		conflict, err := referencesDestination(root, base, path, name)
+		if err != nil {
+			return errors.New("cannot verify an enabled Rule's Fixture path")
+		}
+		if conflict {
+			return errors.New("the new Fixture would supply a missing dependency of an enabled Rule")
+		}
+	}
+	return nil
+}
+
+// Let os.Root resolve parent components under confinement. Follow a final
+// dangling link explicitly so that its missing destination is checked too.
+func referencesDestination(root *os.Root, base os.FileInfo, path, name string) (bool, error) {
+	for range 64 {
+		dir, file := filepath.Split(path)
+		info, err := root.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			if !strings.EqualFold(file, name) {
+				return false, nil
+			}
+			if dir == "" {
+				return true, nil
+			}
+			parent, err := root.Stat(dir)
+			if errors.Is(err, fs.ErrNotExist) {
+				return false, nil
+			}
+			return err == nil && os.SameFile(parent, base), err
+		}
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return false, err
+		}
+		target, err := root.Readlink(path)
+		if err != nil || target == "" || os.IsPathSeparator(target[0]) || filepath.VolumeName(target) != "" {
+			return false, errors.New("invalid Fixture link")
+		}
+		// Cleaning before lookup would collapse ".." across symlinks.
+		path = dir + target
+	}
+	return false, errors.New("too many Fixture links")
 }

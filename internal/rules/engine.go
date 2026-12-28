@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"path/filepath"
@@ -90,9 +91,27 @@ func LoadInputs(directory string, c *contract.Contract, capture *inputs.Capture)
 
 // Compile builds an immutable engine from decoded Rule definitions in declaration order.
 func Compile(directory string, c *contract.Contract, defs []config.Rule, capture *inputs.Capture) (*Engine, error) {
-	engine := &Engine{byOperation: make(map[contract.Operation][]*Rule)}
 	fixtures := fixtureLoader{directory: directory, capture: capture}
 	defer fixtures.close()
+	return compileRules(c, defs, &fixtures)
+}
+
+// CompileStarter compiles one decoded candidate. Its only possible Fixture
+// reference is already pinned in memory, so no disk lookup is necessary.
+func CompileStarter(c *contract.Contract, def config.Rule, fixture []byte) (*Rule, error) {
+	var fixtures fixtureLoader
+	if path := def.Response.Fixture; path != "" {
+		fixtures.byPath = map[string]fixtureLookup{path: {data: bytes.Clone(fixture)}}
+	}
+	engine, err := compileRules(c, []config.Rule{def}, &fixtures)
+	if err != nil {
+		return nil, err
+	}
+	return engine.rules[0], nil
+}
+
+func compileRules(c *contract.Contract, defs []config.Rule, fixtures *fixtureLoader) (*Engine, error) {
+	engine := &Engine{byOperation: make(map[contract.Operation][]*Rule)}
 	ids := make(map[string]struct{}, len(defs))
 	for _, definition := range defs {
 		if _, exists := ids[definition.ID]; exists {
@@ -103,7 +122,7 @@ func Compile(directory string, c *contract.Contract, defs []config.Rule, capture
 		if err != nil {
 			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
 		}
-		response, err := compileResponse(definition.Response, definition.Enabled, &fixtures)
+		response, err := compileResponse(definition.Response, definition.Enabled, fixtures)
 		if err != nil {
 			return nil, fmt.Errorf("%s: Rule %q: %w", definition.Filename, definition.ID, err)
 		}

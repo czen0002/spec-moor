@@ -1,6 +1,6 @@
 # SpecMoor
 
-**Current version [1.20.0](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
+**[Current version](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
 
 SpecMoor runs one local mock HTTP **Service** from an OpenAPI 3.0 or 3.1 **Contract**. Use the Go CLI to try a client before the backend is ready, reproduce a response with a fixed seed, or check whether a Contract change breaks your **Rules**.
 
@@ -42,7 +42,6 @@ cd spec-moor
 CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(cat VERSION)" -o bin/specmoor ./cmd/specmoor
 export PATH="$PWD/bin:$PATH"
 specmoor --version
-# specmoor version 1.20.0
 ```
 
 The linker flag embeds [`VERSION`](VERSION). Without it, the CLI reports `dev`. To install into your Go bin directory instead, run the following from the repository root with that directory on your `PATH`.
@@ -92,6 +91,34 @@ curl -i "$base/bookings?api_key=demo" \
 
 The JSON log shows the matched Rule for the successful booking and the inbound Contract Violation for the failed one. The query value appears as `api_key=[REDACTED]`. Stop the server with Ctrl+C.
 
+### Preview a new Rule offline
+
+Build the CLI and put it on your `PATH`. From the repository root, copy just the Flight Booking Contract to a temporary directory so the bundled Rule cannot win the preview.
+
+```sh
+demo=$(mktemp -d)
+cp -R testdata/e2e/flight-service/openapi "$demo/"
+cd "$demo"
+
+specmoor operations --contract openapi/api.yaml
+specmoor inspect 'POST /bookings' --contract openapi/api.yaml
+specmoor validate-request POST /bookings --contract openapi/api.yaml \
+  --query api_key=demo --header 'Content-Type: application/json' --body '{"flight":"SM101"}'
+specmoor validate-response createBooking --contract openapi/api.yaml --status 200 \
+  --header 'Content-Type: application/json' --body '{"status":"confirmed"}'
+specmoor generate createBooking --contract openapi/api.yaml --source schema --seed 42 --format json
+
+specmoor init --contract openapi/api.yaml
+specmoor rules init createBooking --status 200 --with-fixture --seed 42 --format json
+specmoor rules list
+specmoor rules inspect create-booking-200
+specmoor simulate POST /bookings --enable-rule create-booking-200 \
+  --query api_key=demo --header 'Content-Type: application/json' --body '{"flight":"SM101"}'
+specmoor fixtures generate getStatus --source example
+```
+
+The booking Rule starts disabled. Edit `.specmoor/fixtures/create-booking-200.json` to contain `{"status":"waitlisted"}` and repeat the simulation. Look for `Winning Rule: create-booking-200`. To activate it, change `enabled: false` to `enabled: true` in `.specmoor/rules/create-booking-200.yaml` and run `specmoor validate`. When a Service is watching, wait for `reload-accepted`. The separate `getStatus` Fixture is available for later use.
+
 ### Use your own Contract
 
 With `specmoor` on your `PATH`, run these commands from the directory containing your `openapi/` folder. Substitute the path to your Contract.
@@ -134,7 +161,7 @@ specmoor logs --violations-only --limit 20
 | `1` | Report failure (offline message validation, unsatisfied generation, `validate`, `simulate` or `start` Reconciliation conflicts, or `diff` with `--fail-on-conflict` / `--fail-on-breaking`) |
 | `2` | Operational, configuration, Contract loading, or usage error |
 
-Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`.
+Command results go to `stdout`. Warnings, runtime events and error diagnostics go to `stderr`. Offline reports accept `--format text` (default) or `--format json`. For `generate`, choose `raw` (default) or `json`. Treat generated and simulated bodies as potentially sensitive.
 
 ### Commands
 
@@ -161,6 +188,8 @@ specmoor inspect 'POST /bookings' --contract openapi/api.yaml --format json
 
 Omit `--contract` to discover an initialized Service, or select its directory with `--config`. Service counts include enabled and disabled Rules bound to each Operation. When Rule definitions cannot be loaded, the command still reports Contract information and prints a warning to stderr. JSON uses `null` for an unavailable `ruleCount` and omits the field for a standalone Contract. Use `--format json` for structured output.
 
+JSON lists `operations[]` with `anchor`, optional `id`, `method`, `path` and Service `ruleCount`. Inspection returns one Operation with `security`, `requestMediaTypes` and `responseKeys`.
+
 #### `specmoor rules list` and `specmoor rules inspect <id>`
 
 List configured Rules in filename and declaration order, including disabled and Orphaned Rules. Inspect a Rule by ID to see whether its Operation is bound, its file and Fixture reference, its matcher locations and operators, and its Reconciliation findings.
@@ -174,6 +203,8 @@ specmoor --config .specmoor rules inspect booking-confirmed --format json
 ```
 
 Use Service discovery or `--config` to select the Service. Inspection exits `0` for a known Rule even if it reports conflicts, and `2` when the ID is unknown or the Service cannot load. Use `specmoor validate` to check for blocking Reconciliation conflicts.
+
+In JSON, `rules[]` contains `id`, `enabled`, `anchor`, `priority`, `source` and `status`. Inspection adds `bound`, `filename`, optional `fixture`, `matchers` and `findings`.
 
 #### `specmoor validate-request <method> <path>` and `specmoor validate-response <anchor>`
 
@@ -190,7 +221,7 @@ specmoor validate-response createBooking --contract openapi/api.yaml --status 20
 
 Omit `--contract` for Service discovery, or use `--config <dir>`. Both commands load only the Service settings and Contract. Use a concrete escaped request path and supply query parameters separately with `--query key=value`. Repeat `--query` and `--header 'Name: value'` to supply multiple values. For a response, use an Operation ID or a quoted method and path template such as `'POST /bookings'`, and supply `--status`.
 
-Supply `--body` once with literal text, `@file`, or `-` to read stdin. For a literal dash or a body beginning with `@`, pipe the bytes into `--body -`. The limit is 10 MiB. Include a `Content-Type` header when the Contract requires one. Use `--format json` for a structured report.
+Supply `--body` once with literal text, `@file`, or `-` to read stdin. For a literal dash or a body beginning with `@`, pipe the bytes into `--body -`. The limit is 10 MiB. Include a `Content-Type` header when the Contract requires one. Use `--format json` for `passed`, `violations`, the matched `operationAnchor` and any `problem`.
 
 #### `specmoor generate <anchor>`
 
@@ -211,6 +242,21 @@ The default `--format raw` writes the exact body bytes. `--format json` reports 
 
 Exit `1` indicates unsatisfied generation, such as a missing required example or a required response header the generator cannot supply. Exit `2` indicates invalid arguments, an unknown Operation, or an operational error such as a Contract load or validator failure. Both exits leave stdout empty when generation fails.
 
+#### `specmoor rules init <anchor>` and `specmoor fixtures generate <anchor>`
+
+Use Service discovery or `--config <dir>`. Both commands support the same `--status`, `--source auto|schema|example` and `--seed` options as `generate`. Choose an Operation ID or quoted method and path template. The canonical anchor and selected status determine the filename and Rule ID, so `createBooking` and `'POST /bookings'` target the same files.
+
+- `rules init` creates a version 1 Rule with `enabled: false`, priority zero, no predicates and an inline JSON value or text string. A bodyless status produces an empty response. Add `--with-fixture` to store the payload separately. Use this option for binary data or if inline YAML would change the generated bytes.
+- `fixtures generate` creates just the payload and skips Rule loading. JSON uses `.json`, text uses `.txt` and other bytes use `.bin`. A bodyless response cannot supply a Fixture.
+
+Both commands default to text. With `--format json`, paths are relative to the configuration directory in creation order. Only Rule creation includes `ruleId`.
+
+```json
+{"ruleId":"create-booking-200","paths":["fixtures/create-booking-200.json","rules/create-booking-200.yaml"]}
+```
+
+**Troubleshooting.** Missing required response headers or an unsatisfied source selection stop generation with exit 1. Check the selected status and Contract. Duplicate Rule IDs, existing destinations and unsafe paths fail with exit 2. Inspect existing files before retrying. Rule creation also refuses a Fixture that would supply a known missing dependency of an enabled Rule. Each file appears complete. A pair uses two separate writes, so check stderr for any file left after a failed second write. Neither command prompts or overwrites.
+
 #### `specmoor simulate <method> <path>`
 
 Preview one HTTP response with the same routing, validation, Rule selection and response generation used by `start`. From the Flight Booking sample directory, try a standalone request or use the Service's configured Rules and Fixtures.
@@ -224,6 +270,8 @@ specmoor simulate POST /bookings --query api_key=demo \
 To preview a disabled Rule, append `--enable-rule <id>` to the Service command. The candidate includes every other enabled Rule, so a higher-priority Rule can win. Each invocation reconciles the files currently on disk and leaves the running Service, configuration and history untouched.
 
 Repeat `--header` or `--query` for additional values. Use HTTP `Prefer` headers to request a declared status or named example. Supply a body inline, with `@file` or with `-` for stdin (10 MiB maximum). The report includes the winning Rule or fallback source, validation outcomes, HTTP status, masked response headers and response body. A completed simulation exits 0 even for an HTTP error such as 401 or 500. Blocking Reconciliation exits 1. Usage and loading errors exit 2.
+
+Simulation JSON reports `operationAnchor`, `enabledRuleId` and `ruleId` when applicable. Compare `source`, `inboundMode`, `outboundMode`, `inboundOutcome`, `outboundOutcome`, `violations`, `status`, `headers` and `body`. Unreached modes are omitted. Binary responses include `bodyEncoding`. Blocked candidates return the Reconciliation report instead.
 
 #### `specmoor start`
 
@@ -388,7 +436,7 @@ Generated responses must pass validation in every mode. SpecMoor can synthesize 
 ## Project Structure & Documentation
 
 ```text
-cmd/specmoor/          # Cobra CLI (init, operations, inspect, rules, start, validate, diff, logs)
+cmd/specmoor/          # Cobra CLI for offline commands and HTTP serving
 internal/
 ├── application/       # Service commands, Operation discovery, and reload coordination
 ├── config/            # service.yaml and rules/*.yaml loading, validation, upward discovery
