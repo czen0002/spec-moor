@@ -1,6 +1,6 @@
 # SpecMoor
 
-**[Current version](VERSION)** · [Development log](DEVLOG.md) · [Release verification](RELEASE_VERIFICATION.md)
+**[Current version](VERSION)** · [Development log](DEVLOG.md) · [1.24.1 verification](RELEASE_VERIFICATION.md#1241-2026-12-29)
 
 SpecMoor runs one local mock HTTP **Service** from an OpenAPI 3.0 or 3.1 **Contract**. Use the Go CLI to try a client before the backend is ready, reproduce a response with a fixed seed, or check whether a Contract change breaks your **Rules**.
 
@@ -18,6 +18,8 @@ If you have the separate `docs/guides/` directory, it contains these longer guid
 ## Key Capabilities
 
 - **Read-only Contracts.** Load OpenAPI 3.0.x and 3.1.x with local YAML and JSON `$ref` files. SpecMoor rejects Swagger 2.0 and remote references.
+- **Offline discovery and validation.** List and inspect Operations and Rules, strictly validate a single request or response, or generate a validated response from an example or schema.
+- **Rule creation and simulation.** Create a disabled Rule with an inline response or a separate Fixture, or generate a Fixture on its own. [Preview a new Rule offline](#preview-a-new-rule-offline) with `simulate --enable-rule` without changing the Service or its history.
 - **Request and response validation.** Choose `strict`, `warning` or `disabled` for each Service or Operation. HTTP errors use RFC 9457 Problem Details and omit raw payloads and credentials.
 - **Rules and Fixtures.** Match path parameters, query parameters, headers or JSONPath values. Return an inline body, a Fixture or a Go `text/template` response.
 - **Fallback responses.** When no Rule matches, SpecMoor uses a Contract example or generates data from the schema. Set a nonzero seed to reproduce generated responses across restarts.
@@ -44,7 +46,7 @@ export PATH="$PWD/bin:$PATH"
 specmoor --version
 ```
 
-The linker flag embeds [`VERSION`](VERSION). Without it, the CLI reports `dev`. To install into your Go bin directory instead, run the following from the repository root with that directory on your `PATH`.
+The linker flag embeds [`VERSION`](VERSION) from the checked-out revision. For the 1.24.1 candidate, expect `specmoor version 1.24.1`. Without the flag, the CLI reports `dev`. To install into your Go bin directory instead, run the following from the repository root with that directory on your `PATH`.
 
 ```sh
 CGO_ENABLED=0 go install -trimpath -ldflags "-X main.version=$(cat VERSION)" ./cmd/specmoor
@@ -57,7 +59,7 @@ To build release binaries for all supported platforms into `dist/`, run `make cr
 
 ### Try the Flight Booking Service
 
-The [sample Service](testdata/e2e/flight-service) includes a multi-file OpenAPI 3.0.3 Contract, a Rule and a Fixture. From the repository root, run the following commands.
+The [sample Service](testdata/e2e/flight-service) includes a multi-file OpenAPI 3.0.3 Contract, an enabled Rule and a Fixture. From the repository root, run the following commands. Keep the sample's local history under `.specmoor/.local/` out of version control.
 
 ```sh
 ./bin/specmoor validate --config testdata/e2e/flight-service/.specmoor --format json
@@ -129,7 +131,7 @@ specmoor validate
 specmoor start
 ```
 
-`init` reads the Contract and creates the following files and directories. The first start adds `.local/` for request history.
+`init` reads the Contract and creates `service.yaml`, `rules/`, `fixtures/` and `.gitignore` under `.specmoor/`. The first start uses `.local/` for history. On macOS, creating a Rule or Fixture can create that directory earlier.
 
 ```text
 .specmoor/
@@ -137,7 +139,7 @@ specmoor start
 ├── service.yaml    # points to ../openapi/api.yaml
 ├── rules/          # optional Rule YAML files
 ├── fixtures/       # optional Fixture payload files
-└── .local/         # history.db and SQLite WAL files
+└── .local/         # SQLite history and retained copies on macOS
 ```
 
 Send requests to the address in `listener-ready` using paths from your Contract's `paths` section. SpecMoor uses those paths directly, without a prefix from `servers`. Inspect history from the Service directory during or after the run.
@@ -265,7 +267,7 @@ Both commands default to text. With `--format json`, paths are relative to the c
 
 Publication makes each complete file visible in one step. If the filesystem lacks the required support, the command exits 2 without overwriting an existing destination.
 
-- On Linux, the destination filesystem must support anonymous temporary files (`O_TMPFILE`) and exclusive hard links. SpecMoor publishes directly from its open file descriptor. If the kernel does not allow linking from the descriptor with `AT_EMPTY_PATH`, this requires procfs at `/proc/self/fd`. Closing an unpublished descriptor discards the temporary file without removing any named entry.
+- On Linux, the destination filesystem must support anonymous temporary files (`O_TMPFILE`) and exclusive hard links. If the kernel does not allow linking from the descriptor with `AT_EMPTY_PATH`, SpecMoor needs procfs at `/proc/self/fd`. If staging reports `operation not supported` on a shared mount, try a copy of the Service on a native Linux filesystem that supports both operations. Changing `TMPDIR` alone leaves the destination filesystem unchanged.
 - On macOS, the Service directory, its `.local/` directory and each destination directory must be on the same APFS volume. SpecMoor creates `.local/` if needed and refuses symlinks at that location. It clones each verified file from its open descriptor with `fclonefileat`, then checks the new file’s contents and tracks its separate identity.
 - On Windows, the filesystem must support an atomic rename by handle without replacement. This consumes the temporary name in the same operation.
 
@@ -471,22 +473,21 @@ internal/
 └── adapters/          # Isolated third-party wrappers (libopenapi, oasdiff, jsonpath)
 testdata/              # OpenAPI 3.0.3 / 3.1.0 Contract fixtures and end-to-end sample Services
 scripts/               # Zero-CGO audit, cross-build, notice bundling, and native smoke scripts
-docs/go-spike-report.md # Library behavior and benchmarks
 ```
 
 ### Further reading
 
 - [`DEVLOG.md`](DEVLOG.md) — Development history and verification log
-- [`docs/go-spike-report.md`](docs/go-spike-report.md) — Empirical library behavior and benchmarks
 - [`RELEASE_VERIFICATION.md`](RELEASE_VERIFICATION.md) — Recorded cross-build and native smoke test results
 
-Local design documents, when available, include `docs/GLOSSARY.md`, `docs/milestone-1-architecture-and-plan-3.0.md` and the decision records under `docs/adr/`.
+Separate local documentation, when available, includes `docs/spike/go-spike-report.md` for library behavior and benchmarks, `docs/GLOSSARY.md`, `docs/milestone-1-architecture-and-plan-3.0.md` and the decision records under `docs/adr/`.
 
 ### Roadmap
 
-- **Milestone 1 (Complete)**: Go Core Engine + CLI for a single **Service**.
-- **Milestone 1.5 (Planned)**: Lightweight Go MCP server layered over `internal/application`.
-- **Milestone 2 (Planned)**: Local Desktop GUI and multi-Service **Workspaces**.
+- **Milestone 1 (complete)** — Go Core Engine and CLI for a single **Service**.
+- **Milestone 1.1 (complete)** — Offline Operation and Rule discovery, strict message validation, response generation, simulation, and creation of disabled Rules and independent Fixtures.
+- **Milestone 1.5 (planned)** — Lightweight Go MCP server over `internal/application`.
+- **Milestone 2 (planned)** — Local desktop GUI and multi-Service **Workspaces**.
 
 ## Development
 
@@ -511,7 +512,7 @@ Run `sh scripts/test-verify-nocgo-files.sh` to verify how the zero-CGO audit han
 
 ## Release
 
-Run `make cross-build` from the repository root with the Go version in [`go.mod`](go.mod). This builds the CLI with the version in [`VERSION`](VERSION) and runs the production and test dependency audit for each target.
+Use a clean checkout of the revision you want to verify and the Go version in [`go.mod`](go.mod). From its root, run `make cross-build` to audit production and test dependencies and build five zero-CGO binaries stamped with [`VERSION`](VERSION). This replaces the generated binaries, notices and build log in `dist/`.
 
 | Target | Binary in `dist/` |
 | --- | --- |
@@ -523,11 +524,11 @@ Run `make cross-build` from the repository root with the Go version in [`go.mod`
 
 `dist/release-build.log` records the toolchain, build host, per-target checks, and binary build metadata. Ship the files and directory listed in [Third-party notices](THIRD_PARTY_NOTICES.md) with every binary. When upgrading Go or a dependency, review its current notice material and update `scripts/go-release-notices.txt` or `scripts/release-notices.txt` as applicable.
 
-Run `make native-smoke` on macOS, Linux, and Windows to verify the native file watcher and SQLite WAL. On Windows with Git Bash, run `sh scripts/native-smoke.sh`. Save `dist/native-smoke.log` from each host or run the [Release smoke tests workflow](.github/workflows/release-smoke.yml) and download its three logs. The logs identify the architecture tested on each OS.
+Run `sh scripts/test-cross-build.sh` to check failure handling and rebuild all five targets. The deliberate exit `17` tests a failed dependency listing. Check that the real build passes and the script exits `0`. Record SHA-256 checksums of the final binaries and check `--version` on matching hosts.
 
-Run `sh scripts/test-cross-build.sh` to build and verify the release's version, targets, zero-CGO metadata, and bundled license material.
+At the same commit, run `make native-smoke` on macOS and Linux and `sh scripts/native-smoke.sh` in Git Bash on Windows. Save each host's `dist/native-smoke.log` with the commit SHA. The [Release smoke tests workflow](.github/workflows/release-smoke.yml) covers the watcher and SQLite WAL only. Verify Rule and Fixture creation separately on each platform.
 
-See [release verification](RELEASE_VERIFICATION.md) for recorded results.
+See [1.24.1 verification](RELEASE_VERIFICATION.md#1241-2026-12-29) for checksums, platform results and outstanding checks.
 
 ## License
 
