@@ -31,7 +31,7 @@ func publish(serviceDir string, files []NewFile, beforePublish func(int) error) 
 		return errors.New("cannot verify Service directory")
 	}
 	defer selected.Close()
-	return selected.publish(files, beforePublish)
+	return selected.publish(files, beforePublish, nil)
 }
 
 // ServiceDirectory pins the selected Service for the lifetime of a creation
@@ -84,11 +84,14 @@ func (d *ServiceDirectory) HasConfig() error {
 	return err
 }
 
-func (d *ServiceDirectory) Publish(files []NewFile) error {
-	return d.publish(files, nil)
+// Publish returns Service-relative paths of private copies retained on success.
+func (d *ServiceDirectory) Publish(files []NewFile) ([]string, error) {
+	var retained []string
+	err := d.publish(files, nil, func(path string) { retained = append(retained, path) })
+	return retained, err
 }
 
-func (d *ServiceDirectory) publish(files []NewFile, beforePublish func(int) error) (err error) {
+func (d *ServiceDirectory) publish(files []NewFile, beforePublish func(int) error, retain func(string)) (err error) {
 	if !d.Current() {
 		return errors.New("Service directory changed")
 	}
@@ -118,10 +121,18 @@ func (d *ServiceDirectory) publish(files []NewFile, beforePublish func(int) erro
 		}
 		staged[i] = stagedFile{NewFile: f, root: root}
 	}
+	local, err := openStageDirectory(service, staged)
+	if err != nil {
+		return err
+	}
+	if local != nil {
+		defer local.Close()
+	}
 	defer func() {
 		var cleanupErr error
 		for i := range staged {
-			cleanupErr = errors.Join(cleanupErr, staged[i].cleanup())
+			f := &staged[i]
+			cleanupErr = errors.Join(cleanupErr, f.cleanup(service, err == nil, retain))
 		}
 		if cleanupErr != nil && err == nil {
 			// Publication succeeded. Make every final name explicit so a
@@ -134,6 +145,7 @@ func (d *ServiceDirectory) publish(files []NewFile, beforePublish func(int) erro
 	}()
 	for i := range staged {
 		f := &staged[i]
+		f.local = local
 		if !f.confined(service) {
 			return fmt.Errorf("directory changed for %q", f.path())
 		}
@@ -167,8 +179,7 @@ func promoteFiles(service *os.Root, staged []stagedFile, beforePublish func(int)
 			}
 		}
 		f := &staged[i]
-		// Consume the stage atomically without replacing a racing destination.
-		// Hard-linking would require a separate, unsafe unlink of the stage.
+		// The native operation must never replace a racing destination.
 		if err := f.promote(service); err != nil {
 			return fmt.Errorf("publish %q: %w", f.path(), err)
 		}
@@ -208,11 +219,14 @@ func sameDirectory(root *os.Root, expected os.FileInfo) bool {
 
 type stagedFile struct {
 	NewFile
-	root     *os.Root
-	temp     string
-	identity os.FileInfo
-	pin      *os.File
-	digest   [sha256.Size]byte
+	root          *os.Root
+	local         *os.Root // macOS private copies, separate from the destination
+	clone         *os.File // APFS creates a new inode
+	cloneIdentity os.FileInfo
+	temp          string
+	identity      os.FileInfo
+	pin           *os.File
+	digest        [sha256.Size]byte
 }
 
 func (f *stagedFile) path() string { return f.Directory + "/" + f.Name }
@@ -222,6 +236,12 @@ func (f *stagedFile) confined(service *os.Root) bool {
 	parent, err := os.Lstat(filepath.Clean(service.Name()))
 	if err != nil || !sameDirectory(service, parent) {
 		return false
+	}
+	if f.local != nil {
+		local, err := service.Lstat(".local")
+		if err != nil || !sameDirectory(f.local, local) {
+			return false
+		}
 	}
 	dir, err := service.Lstat(f.Directory)
 	return err == nil && sameDirectory(f.root, dir)
@@ -237,9 +257,16 @@ func (f *stagedFile) stageError(err error) error {
 	return fmt.Errorf("stage %q: %w", f.path(), err)
 }
 
-func (f *stagedFile) stage() (err error) {
-	name := ".#specmoor-" + rand.Text() + ".tmp"
-	writer, err := f.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+func (f *stagedFile) stageRoot() *os.Root {
+	if f.local != nil {
+		return f.local
+	}
+	return f.root
+}
+
+func (f *stagedFile) stageNamed() (err error) {
+	name := ".#specmoor-" + f.Directory + "-" + rand.Text() + ".tmp"
+	writer, err := f.stageRoot().OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return f.stageError(err)
 	}
@@ -263,7 +290,7 @@ func (f *stagedFile) stage() (err error) {
 
 func (f *stagedFile) pinIdentity() error {
 	var err error
-	f.pin, err = f.root.OpenFile(f.temp, stageReadFlags, 0)
+	f.pin, err = f.stageRoot().OpenFile(f.temp, stageReadFlags, 0)
 	if err != nil {
 		return err
 	}
@@ -275,36 +302,49 @@ func (f *stagedFile) pinIdentity() error {
 }
 
 func (f *stagedFile) owns(name string) bool {
-	info, err := f.root.Lstat(name)
-	return err == nil && info.Mode().IsRegular() && os.SameFile(f.identity, info)
+	root, identity := f.root, f.identity
+	if name == f.temp {
+		root = f.stageRoot()
+	} else if f.clone != nil {
+		identity = f.cloneIdentity
+	}
+	info, err := root.Lstat(name)
+	return err == nil && info.Mode().IsRegular() && os.SameFile(identity, info)
 }
 
 func (f *stagedFile) unchanged(service *os.Root, name string) bool {
-	info, err := f.pin.Stat()
+	pin := f.pin
+	if name == f.Name && f.clone != nil {
+		pin = f.clone
+	}
+	info, err := pin.Stat()
 	size := int64(len(f.Data))
 	if err != nil || info.Size() != size {
 		return false
 	}
 	hash := sha256.New()
-	n, err := io.Copy(hash, io.NewSectionReader(f.pin, 0, size+1))
+	n, err := io.Copy(hash, io.NewSectionReader(pin, 0, size+1))
 	return err == nil && n == size && [sha256.Size]byte(hash.Sum(nil)) == f.digest &&
-		f.confined(service) && f.owns(name)
+		f.confined(service) && (name == "" || f.owns(name))
 }
 
 func (f *stagedFile) promote(service *os.Root) error {
-	// The native calls take one directory handle and two local leaf names.
-	// Open "." via the pinned child, never by resolving its path again.
+	return f.promoteVia(service, publishExclusive)
+}
+
+func (f *stagedFile) promoteVia(service *os.Root, promote func(*os.File, *stagedFile) error) error {
+	// Open the destination directory via the pinned child.
 	dir, err := f.root.Open(".")
 	if err != nil {
 		return errors.New("cannot open publication directory")
 	}
 	defer dir.Close()
-	// Unix still resolves the source by name. Check immediately before
-	// promotion, then verify the final identity and bytes in promoteFiles.
+	// Validate the source immediately before native publication. Verify
+	// the final identity and bytes again in promoteFiles.
 	if !f.unchanged(service, f.temp) {
 		return errors.New("staged file changed")
 	}
-	return renameExclusive(dir, f)
+	return promote(dir, f)
 }
 
 func (f *stagedFile) rollback(service *os.Root) error {
@@ -317,14 +357,27 @@ func (f *stagedFile) rollback(service *os.Root) error {
 	return fmt.Errorf("could not safely remove %q", f.path())
 }
 
-func (f *stagedFile) cleanup() error {
-	if f.pin != nil {
-		defer f.pin.Close()
+func (f *stagedFile) closePins() {
+	if f.clone != nil {
+		f.clone.Close()
 	}
+	if f.pin != nil {
+		f.pin.Close()
+	}
+}
+
+func (f *stagedFile) cleanup(service *os.Root, success bool, retain func(string)) error {
+	defer f.closePins()
 	if f.temp == "" {
 		return nil
 	}
-	if _, err := f.root.Lstat(f.temp); errors.Is(err, os.ErrNotExist) {
+	if f.local != nil && success && f.unchanged(service, f.temp) {
+		if retain != nil {
+			retain(".local/" + f.temp)
+		}
+		return nil
+	}
+	if _, err := f.stageRoot().Lstat(f.temp); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return f.residual(f.temp, f.owns)
@@ -334,6 +387,9 @@ func (f *stagedFile) residual(name string, verify func(string) bool) error {
 	// Evidence can help diagnose a failure, but even a pinned inode cannot
 	// make a subsequent unlink conditional. Never remove either pathname.
 	path := f.Directory + "/" + name
+	if f.local != nil && name == f.temp {
+		path = ".local/" + name
+	}
 	if f.identity != nil && verify(name) {
 		return fmt.Errorf("preserved %q for inspection", path)
 	}

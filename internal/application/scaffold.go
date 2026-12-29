@@ -85,7 +85,11 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool, lo
 	if !capture.Current() {
 		return result, errors.New("Service inputs changed before publication")
 	}
-	if err := directory.Publish(files); err != nil {
+	retained, err := directory.Publish(files)
+	for _, path := range retained {
+		result.Warnings = append(result.Warnings, "retained private staging copy "+path)
+	}
+	if err != nil {
 		return result, err
 	}
 	if withRule {

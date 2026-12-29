@@ -14,6 +14,84 @@ import (
 	"github.com/czen/specmoor/internal/config"
 )
 
+func checkStageNotices(t *testing.T, service, diag string, finals ...string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		if diag != "" {
+			t.Fatalf("unexpected diagnostic %q", diag)
+		}
+		return
+	}
+	lines := strings.Split(strings.TrimSuffix(diag, "\n"), "\n")
+	if len(lines) != len(finals) {
+		t.Fatalf("expected one stage notice per file, got %q", diag)
+	}
+	for i, final := range finals {
+		path, ok := strings.CutPrefix(lines[i], "retained private staging copy ")
+		if !ok || filepath.Dir(path) != ".local" || !strings.HasPrefix(path, ".local/.#specmoor-"+filepath.Dir(final)+"-") || !strings.HasSuffix(path, ".tmp") {
+			t.Fatalf("unexpected staging diagnostic %q", lines[i])
+		}
+		stage, target := filepath.Join(service, path), filepath.Join(service, final)
+		a, err := os.Lstat(stage)
+		b, statErr := os.Lstat(target)
+		if err != nil || statErr != nil || !a.Mode().IsRegular() || a.Mode().Perm() != 0o600 || os.SameFile(a, b) || read(t, stage) != read(t, target) {
+			t.Fatal("expected separate private staging copy with matching bytes", err, statErr)
+		}
+	}
+}
+
+func TestScaffoldMacOS(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("APFS staging")
+	}
+	for _, kind := range []string{"success", "symlink", "blocked", "mkdir denied"} {
+		t.Run(kind, func(t *testing.T) {
+			dir, outside := copyFlightContract(t), t.TempDir()
+			runCLI(t, dir, 0, "init", "--contract", "openapi/api.yaml")
+			service := filepath.Join(dir, ".specmoor")
+			local := filepath.Join(service, ".local")
+			code := 2
+			switch kind {
+			case "success":
+				code = 0
+			case "symlink":
+				if err := os.Symlink(outside, local); err != nil {
+					t.Fatal(err)
+				}
+			case "blocked":
+				write(t, local, "preserve")
+			case "mkdir denied":
+				if os.Geteuid() == 0 {
+					t.Skip("root bypasses directory write restrictions")
+				}
+				if err := os.Chmod(service, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(service, 0o700)
+			}
+			out, diag := runCLI(t, dir, code, "rules", "init", "createBooking", "--with-fixture", "--format", "json")
+			if code == 0 {
+				if out != `{"ruleId":"create-booking-200","paths":["fixtures/create-booking-200.json","rules/create-booking-200.yaml"]}`+"\n" {
+					t.Fatal(out)
+				}
+				checkStageNotices(t, service, diag, "fixtures/create-booking-200.json", "rules/create-booking-200.yaml")
+				return
+			}
+			if out != "" || !strings.Contains(diag, ".local") || strings.Contains(diag, dir) || strings.Contains(diag, outside) {
+				t.Fatal(out, diag)
+			}
+			for _, path := range []string{outside, filepath.Join(service, "fixtures"), filepath.Join(service, "rules")} {
+				if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+					t.Fatal("unexpected files", entries, err)
+				}
+			}
+			if kind == "blocked" && read(t, local) != "preserve" {
+				t.Fatal("changed existing file")
+			}
+		})
+	}
+}
+
 func TestScaffold(t *testing.T) {
 	t.Run("paired", func(t *testing.T) {
 		dir := copyFlightContract(t)
@@ -23,7 +101,8 @@ func TestScaffold(t *testing.T) {
 		if !strings.Contains(data, "enabled: false") || !strings.Contains(data, "create-booking-200.json") {
 			t.Fatal(data)
 		}
-		if diag != "" || !strings.Contains(out, "fixtures/create-booking-200.json") || !strings.Contains(out, "rules/create-booking-200.yaml") {
+		checkStageNotices(t, filepath.Join(dir, ".specmoor"), diag, "fixtures/create-booking-200.json", "rules/create-booking-200.yaml")
+		if !strings.Contains(out, "fixtures/create-booking-200.json") || !strings.Contains(out, "rules/create-booking-200.yaml") {
 			t.Fatal(out, diag)
 		}
 		defs, err := config.LoadRules(filepath.Join(dir, ".specmoor"))
@@ -48,7 +127,8 @@ func TestScaffold(t *testing.T) {
 			Paths  []string
 		}
 		decode(t, out, &report)
-		if diag != "" || report.RuleID != "get-status-200" || !slices.Equal(report.Paths, []string{"rules/get-status-200.yaml"}) {
+		checkStageNotices(t, filepath.Join(dir, ".specmoor"), diag, "rules/get-status-200.yaml")
+		if report.RuleID != "get-status-200" || !slices.Equal(report.Paths, []string{"rules/get-status-200.yaml"}) {
 			t.Fatal(out, diag)
 		}
 		defs, err := config.LoadRules(filepath.Join(dir, ".specmoor"))
@@ -57,7 +137,8 @@ func TestScaffold(t *testing.T) {
 			t.Fatal(defs, err)
 		}
 		out, diag = runCLI(t, dir, 0, "fixtures", "generate", "getStatus", "--source", "example")
-		if diag != "" || !strings.Contains(out, "fixtures/get-status-200.json") ||
+		checkStageNotices(t, filepath.Join(dir, ".specmoor"), diag, "fixtures/get-status-200.json")
+		if !strings.Contains(out, "fixtures/get-status-200.json") ||
 			read(t, filepath.Join(dir, ".specmoor/fixtures/get-status-200.json")) != `"example"` {
 			t.Fatal(out, diag)
 		}
@@ -210,7 +291,8 @@ func TestScaffoldJourneyIsolation(t *testing.T) {
 		checkJourneyPrivacy(t, diag)
 	}
 	out, diag := runCLI(t, dir, 0, "fixtures", "generate", "createBooking", "--format", "json", "--seed", "42", "--source", "schema")
-	if diag != "" || strings.TrimSpace(out) != `{"paths":["fixtures/create-booking-200.json"]}` {
+	checkStageNotices(t, filepath.Join(dir, ".specmoor"), diag, "fixtures/create-booking-200.json")
+	if strings.TrimSpace(out) != `{"paths":["fixtures/create-booking-200.json"]}` {
 		t.Fatal(out, diag)
 	}
 }
@@ -237,7 +319,8 @@ func TestScaffoldJourney(t *testing.T) {
 				Paths  []string
 			}
 			decode(t, out, &created)
-			if diag != "" || created.RuleID != id || !slices.Equal(created.Paths, []string{"fixtures/" + id + ".json", "rules/" + id + ".yaml"}) {
+			checkStageNotices(t, filepath.Join(dir, ".specmoor"), diag, "fixtures/"+id+".json", "rules/"+id+".yaml")
+			if created.RuleID != id || !slices.Equal(created.Paths, []string{"fixtures/" + id + ".json", "rules/" + id + ".yaml"}) {
 				t.Fatal(out, diag)
 			}
 			server.event(t, "reload-accepted")
@@ -380,7 +463,12 @@ func checkScaffoldSelector(t *testing.T, cmd []string, component string, absolut
 		t.Fatal("changed a different Service")
 	}
 	if valid {
-		if diag != "" || !strings.Contains(out, "fixtures/create-booking-200.json") || maps.Equal(before, scaffoldTree(t, local)) {
+		paths := []string{"fixtures/create-booking-200.json"}
+		if cmd[0] == "rules" {
+			paths = append(paths, "rules/create-booking-200.yaml")
+		}
+		checkStageNotices(t, local, diag, paths...)
+		if !strings.Contains(out, "fixtures/create-booking-200.json") || maps.Equal(before, scaffoldTree(t, local)) {
 			t.Fatal(out, diag)
 		}
 	} else if out != "" || diag == "" || !maps.Equal(before, scaffoldTree(t, local)) {

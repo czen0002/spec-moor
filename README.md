@@ -263,11 +263,17 @@ Both commands default to text. With `--format json`, paths are relative to the c
 
 **Troubleshooting.** Missing required response headers or an unsatisfied source selection stop generation with exit 1. Check the selected status and Contract. Duplicate Rule IDs, existing destinations and unsafe paths fail with exit 2. Inspect existing files before retrying. Rule creation also refuses a Fixture that would supply a known missing dependency of an enabled Rule. Neither command prompts or overwrites.
 
-Publication requires a filesystem that supports an atomic rename without replacement. Each complete file moves into place in one step, consuming its temporary name. The previous hard-link approach required a separate cleanup that could delete another writer’s replacement. Unsupported filesystems fail safely with exit 2.
+Publication makes each complete file visible in one step. If the filesystem lacks the required support, the command exits 2 without overwriting an existing destination.
 
-A pair publishes the Fixture first and the Rule second. On failure, check stderr for relative paths of retained files. These can include a published Fixture and hidden `.#specmoor-*.tmp` files, even when they appear unchanged. A second writer could replace a file between inspection and deletion, so SpecMoor leaves those entries for you to inspect before retrying. Rule discovery ignores temporary files.
+- On Linux, the destination filesystem must support anonymous temporary files (`O_TMPFILE`) and exclusive hard links. SpecMoor publishes directly from its open file descriptor. If the kernel does not allow linking from the descriptor with `AT_EMPTY_PATH`, this requires procfs at `/proc/self/fd`. Closing an unpublished descriptor discards the temporary file without removing any named entry.
+- On macOS, the Service directory, its `.local/` directory and each destination directory must be on the same APFS volume. SpecMoor creates `.local/` if needed and refuses symlinks at that location. It clones each verified file from its open descriptor with `fclonefileat`, then checks the new file’s contents and tracks its separate identity.
+- On Windows, the filesystem must support an atomic rename by handle without replacement. This consumes the temporary name in the same operation.
 
-Use a Service directory you trust. On macOS and Linux, the rename still selects its source by name. If another process replaces a temporary file between the final check and the rename, its replacement can move to the destination. SpecMoor checks the published file’s identity and contents, reports a detected change and leaves the file in place. The exclusive rename protects existing destinations even in this case.
+On macOS, each successful publication retains a private copy of the generated data under `.local/.#specmoor-*.tmp`. The command prints each Service-relative staging path to stderr. Success still exits 0 and JSON stdout lists only the published files. These copies can contain response data. Keep `.local/` out of version control and inspect the reported copies before removing them when no writer is active.
+
+A pair publishes the Fixture first and the Rule second. On failure, check stderr for relative paths of retained files. These can include a published Fixture and, on systems using named stages, hidden `.#specmoor-*.tmp` files, even when they appear unchanged. A second writer could replace a file between inspection and deletion, so SpecMoor leaves those entries for you to inspect before retrying. Rule discovery ignores temporary files.
+
+Use a Service directory you trust. Replacing a staging name cannot redirect publication to the replacement. Other processes with write access can still modify the open file’s contents or replace a destination after publication. On macOS, tracking the clone’s identity starts when SpecMoor first inspects it after creation. An identical replacement before that inspection can be indistinguishable from the clone.
 
 #### `specmoor simulate <method> <path>`
 

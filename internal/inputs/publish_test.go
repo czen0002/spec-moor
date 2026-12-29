@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -148,7 +149,29 @@ func TestPublishCreateOnlyConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) == 2 {
+	if runtime.GOOS == "darwin" {
+		stages, err := os.ReadDir(filepath.Join(dir, ".local"))
+		if err != nil || len(stages) < 1 || len(stages) > 2 {
+			t.Fatalf("unexpected staging copies: %v, %v", stages, err)
+		}
+		winners := 0
+		for _, stage := range stages {
+			path := ".local/" + stage.Name()
+			got, err := os.ReadFile(filepath.Join(dir, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(got, a.file.Data) {
+				winners++
+			} else if !bytes.Equal(got, b.file.Data) || !strings.Contains(b.err.Error(), path) {
+				t.Fatalf("unreported or incomplete losing stage %q: %v", path, b.err)
+			}
+		}
+		if winners != 1 {
+			t.Fatalf("expected one private copy of the winning Rule, got %d", winners)
+		}
+	}
+	if runtime.GOOS == "windows" && len(entries) == 2 {
 		stage := entries[0].Name()
 		if !strings.HasPrefix(stage, ".#specmoor-") || !strings.HasSuffix(stage, ".tmp") || !strings.Contains(b.err.Error(), "rules/"+stage) {
 			t.Fatalf("unexpected race residue: %v, %v", entries, b.err)

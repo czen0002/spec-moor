@@ -17,7 +17,7 @@ type renameInformation struct {
 	name            [windows.MAX_PATH]uint16
 }
 
-func renameExclusive(dir *os.File, f *stagedFile) error {
+func publishExclusive(dir *os.File, f *stagedFile) error {
 	temp, err := windows.NewNTUnicodeString(f.temp)
 	if err != nil {
 		return err

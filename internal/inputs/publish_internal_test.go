@@ -47,10 +47,38 @@ func requireEntries(t *testing.T, path string, count int) []os.DirEntry {
 	return entries
 }
 
+func localStage(t *testing.T, dir, folder string) string {
+	t.Helper()
+	entries := requireEntries(t, filepath.Join(dir, ".local"), 2)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".#specmoor-"+folder+"-") && strings.HasSuffix(entry.Name(), ".tmp") {
+			return filepath.Join(dir, ".local", entry.Name())
+		}
+	}
+	t.Fatalf("no retained %s stage in %v", folder, entries)
+	return ""
+}
+
 // A failed promotion leaves its closed stage for inspection. Check the
 // specific residue, including its complete bytes and relative diagnostic.
-func requireStage(t *testing.T, root, folder string, count int, data []byte, err error) {
+func requireStage(t *testing.T, service, root, folder string, count int, data []byte, err error) {
 	t.Helper()
+	if runtime.GOOS == "darwin" {
+		requireEntries(t, root, count-1)
+		stage := localStage(t, service, folder)
+		got, readErr := os.ReadFile(stage)
+		if readErr != nil || string(got) != string(data) || !strings.Contains(err.Error(), ".local/"+filepath.Base(stage)) {
+			t.Fatalf("missing or incorrect private stage report for %s: %v", folder, err)
+		}
+		return
+	}
+	if runtime.GOOS == "linux" {
+		requireEntries(t, root, count-1)
+		if strings.Contains(err.Error(), ".#specmoor-") {
+			t.Fatalf("reported a nonexistent stage: %v", err)
+		}
+		return
+	}
 	for _, entry := range requireEntries(t, root, count) {
 		if !strings.HasPrefix(entry.Name(), ".#specmoor-") || !strings.HasSuffix(entry.Name(), ".tmp") {
 			continue
@@ -78,6 +106,13 @@ func TestPublishCreateOnlyRollback(t *testing.T) {
 			err := publish(dir, pair, func(index int) error {
 				if index == 0 {
 					for _, folder := range []string{rules, fixtures} {
+						if runtime.GOOS == "darwin" {
+							localStage(t, dir, filepath.Base(folder))
+						}
+						if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+							requireEntries(t, folder, 0)
+							continue
+						}
 						stage := requireEntries(t, folder, 1)[0]
 						if strings.HasSuffix(stage.Name(), ".yaml") {
 							t.Fatal("staging visible to Rule discovery")
@@ -121,12 +156,12 @@ func TestPublishCreateOnlyRollback(t *testing.T) {
 				if got, err := os.ReadFile(rule); err != nil || string(got) != "winner" {
 					t.Fatal("lost competing Rule")
 				}
-				requireStage(t, rules, "rules", 2, pair[1].Data, err)
+				requireStage(t, dir, rules, "rules", 2, pair[1].Data, err)
 			} else {
 				if !errors.Is(err, injected) {
 					t.Fatalf("lost error: %v", err)
 				}
-				requireStage(t, rules, "rules", 1, pair[1].Data, err)
+				requireStage(t, dir, rules, "rules", 1, pair[1].Data, err)
 			}
 			if !strings.Contains(filepath.ToSlash(err.Error()), "fixtures/f.txt") {
 				t.Fatalf("missing residual path: %v", err)
@@ -161,8 +196,15 @@ func TestPublishCreateOnlyStageSubstitution(t *testing.T) {
 			var stage string
 			err := publish(dir, pair, func(index int) error {
 				if index == 1 {
-					stage = filepath.Join(rules, requireEntries(t, rules, 1)[0].Name())
-					if change != "edit" {
+					if runtime.GOOS == "linux" {
+						requireEntries(t, rules, 0)
+						stage = filepath.Join(rules, ".#specmoor-decoy.tmp")
+					} else if runtime.GOOS == "darwin" {
+						stage = localStage(t, dir, "rules")
+					} else {
+						stage = filepath.Join(rules, requireEntries(t, rules, 1)[0].Name())
+					}
+					if change != "edit" && runtime.GOOS != "linux" {
 						movePinnedFile(t, stage)
 					}
 					if change == "link" {
@@ -172,16 +214,25 @@ func TestPublishCreateOnlyStageSubstitution(t *testing.T) {
 				}
 				return nil
 			})
-			if err == nil || stage == "" {
-				t.Fatalf("expected rejection of stage substitution, got %v", err)
+			if runtime.GOOS == "linux" {
+				mustPublishSetup(t, err)
+				requireEntries(t, rules, 2)
+				if got, readErr := os.ReadFile(filepath.Join(rules, "r.yaml")); readErr != nil || string(got) != string(pair[1].Data) {
+					t.Fatal("decoy became a Rule")
+				}
+			} else {
+				prefix, count := "rules/", 1
+				if runtime.GOOS == "darwin" {
+					prefix, count = ".local/", 0
+				}
+				if err == nil || stage == "" || !strings.Contains(err.Error(), "fixtures/f.txt") || !strings.Contains(err.Error(), prefix+filepath.Base(stage)) {
+					t.Fatalf("missing stage substitution diagnostic: %v", err)
+				}
+				requireEntries(t, rules, count)
 			}
 			requireEntries(t, filepath.Join(dir, "fixtures"), 1)
-			if got, readErr := os.ReadFile(filepath.Join(dir, "fixtures/f.txt")); readErr != nil || string(got) != "private" || !strings.Contains(err.Error(), "fixtures/f.txt") {
+			if got, readErr := os.ReadFile(filepath.Join(dir, "fixtures/f.txt")); readErr != nil || string(got) != "private" {
 				t.Fatalf("missing retained Fixture: %v", err)
-			}
-			requireEntries(t, rules, 1)
-			if !strings.Contains(err.Error(), "rules/"+filepath.Base(stage)) {
-				t.Fatal(err)
 			}
 			info, statErr := os.Lstat(stage)
 			mustPublishSetup(t, statErr)
@@ -232,7 +283,11 @@ func TestPublishCreateOnlyParentSwap(t *testing.T) {
 				} else if folder == name {
 					path = moved
 				}
-				requireStage(t, path, name, 1, pair[i].Data, err)
+				service := dir
+				if folder == "." {
+					service = moved
+				}
+				requireStage(t, service, path, name, 1, pair[i].Data, err)
 			}
 		})
 	}
@@ -253,7 +308,7 @@ func TestPublishCreateOnlyMovedFixtureParent(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "fixtures/f.txt") {
 		t.Fatalf("missing residual path: %v", err)
 	}
-	requireStage(t, filepath.Join(dir, "rules"), "rules", 1, pair[1].Data, err)
+	requireStage(t, dir, filepath.Join(dir, "rules"), "rules", 1, pair[1].Data, err)
 	for _, path := range []string{fixtures, moved} {
 		requireEntries(t, path, 1)
 		if got, err := os.ReadFile(filepath.Join(path, "f.txt")); err != nil || string(got) != "private" {
@@ -312,9 +367,19 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 	var replacement string
 	err := publish(dir, pair, func(index int) error {
 		if index == 0 {
-			replacement = filepath.Join(fixtures, requireEntries(t, fixtures, 1)[0].Name())
+			if runtime.GOOS == "linux" {
+				requireEntries(t, fixtures, 0)
+				replacement = filepath.Join(fixtures, ".#specmoor-decoy.tmp")
+			} else if runtime.GOOS == "darwin" {
+				replacement = localStage(t, dir, "fixtures")
+			} else {
+				replacement = filepath.Join(fixtures, requireEntries(t, fixtures, 1)[0].Name())
+			}
 		} else {
-			// Success consumes the stage. A new entry may reuse its name.
+			// Only Windows consumes the stage. Reuse the original name.
+			if runtime.GOOS == "darwin" {
+				movePinnedFile(t, replacement)
+			}
 			requireEntries(t, fixtures, 1)
 			file, err := os.OpenFile(replacement, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 			mustPublishSetup(t, err)
@@ -324,10 +389,16 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 		}
 		return nil
 	})
-	if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "foreign") {
+	if runtime.GOOS == "linux" {
+		mustPublishSetup(t, err)
+	} else if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "foreign") {
 		t.Fatalf("expected safe cleanup error, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "fixtures/"+filepath.Base(replacement)) {
+	prefix := "fixtures/"
+	if runtime.GOOS == "darwin" {
+		prefix = ".local/"
+	}
+	if err != nil && !strings.Contains(err.Error(), prefix+filepath.Base(replacement)) {
 		t.Fatal(err)
 	}
 	if got, readErr := os.ReadFile(replacement); readErr != nil || string(got) != "foreign" {
@@ -338,7 +409,7 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 		if got, readErr := os.ReadFile(filepath.Join(dir, name)); readErr != nil || string(got) != string(f.Data) {
 			t.Fatalf("lost published %s", name)
 		}
-		if !strings.Contains(err.Error(), name) {
+		if err != nil && !strings.Contains(err.Error(), name) {
 			t.Errorf("missing published path %q in %v", name, err)
 		}
 	}
@@ -432,8 +503,8 @@ func TestPublishCreateOnlyAfterVerification(t *testing.T) {
 				mustPublishSetup(t, err)
 				defer root.Close()
 				f := stagedFile{NewFile: pair[0], root: root}
-				mustPublishSetup(t, f.stage())
-				defer f.pin.Close()
+				mustPublishSetup(t, f.stageNamed())
+				defer f.closePins()
 				name := f.temp
 				if kind == "Fixture" {
 					name = f.Name

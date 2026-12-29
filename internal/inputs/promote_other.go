@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func renameExclusive(*os.File, *stagedFile) error {
+func publishExclusive(*os.File, *stagedFile) error {
 	return errors.New("exclusive file publication is unsupported")
 }
