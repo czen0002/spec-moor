@@ -2,7 +2,9 @@
 
 ## 1.24.1 (2026-12-29)
 
-**Hold for native Windows verification.** The candidate is
+**Hold release.** A concurrent reader could not open a newly published
+Fixture on Windows Server 2025. See [Windows publication failure](#windows-publication-failure).
+The candidate is
 `28b50b3ec38f604ef3b2485946c6778098728775`, including the review fixes
 in `9130c84` and `3522d50`. The builds below are local release candidates.
 No tag or release was published.
@@ -43,10 +45,12 @@ The linked `main.version` string was `1.24.1` in every binary. Each successful
 | darwin/amd64 | Pass / pass | Cross-compiled only | `1e0127f14902d58caa9b21bca3b7a791aa2bff09b4114a1c744329f6fc6098d5` |
 | linux/amd64 | Pass / pass | Version passed under translation on arm64 | `4f53763c9338c8673b4b50ae05063eab4618345ccd9cc6070a516c21fc8b385b` |
 | linux/arm64 | Pass / pass | Native pass | `11601c9a9cd3ef19c341bfda31734f4073f3ef1eed990184b205130b347a847c` |
-| windows/amd64 | Pass / pass | Cross-compiled only | `ac03f293c44a20c2941c495ee611c18b70530f1c7d0a99b49b5263694c05d413` |
+| windows/amd64 | Pass / pass | Native version and CLI pass, publication test failed | `ac03f293c44a20c2941c495ee611c18b70530f1c7d0a99b49b5263694c05d413` |
 
 The arm64 Mac rejected the Intel executable before launch (`bad CPU type`,
-shell exit 127). Native amd64 execution remains unverified on all three OSes.
+shell exit 127). The Linux amd64 smoke job ran Go tests only. The Windows
+runner rebuilt the executable from the pinned candidate and verified that
+its SHA-256 matched the archived binary.
 
 The MIT `LICENSE` and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 matched the checkout. The union of the binaries' dependencies matched all 41
@@ -58,8 +62,12 @@ Distribute both top-level files and the complete directory with each binary.
 
 ### Native watcher and SQLite WAL
 
-Both local hosts used the candidate above, Go 1.27.0 and `CGO_ENABLED=0`.
-Linux ran [`sh scripts/native-smoke.sh`](scripts/native-smoke.sh) from a Git
+The local checks and [Release smoke tests run 52515354076](https://github.com/czen0002/spec-moor/actions/runs/52515354076)
+used the candidate above, Go 1.27.0 and `CGO_ENABLED=0`. The run's head SHA
+matched the candidate on `verify/1.24.1-28b50b3`. All three jobs passed.
+Each downloaded log confirmed both named tests ran and passed.
+
+Local Linux ran [`sh scripts/native-smoke.sh`](scripts/native-smoke.sh) from a Git
 archive of that commit in an unprivileged OrbStack container. The Go tools
 were built from the installed Go 1.27.0 sources for native Linux arm64 execution.
 
@@ -67,24 +75,26 @@ were built from the installed Go 1.27.0 sources for native Linux arm64 execution
 | --- | --- | --- | --- |
 | macOS 27.3.1 arm64 | Pass (0.48 s) | Pass (0.02 s) | `native-smoke.log` |
 | Linux 7.3.7-orbstack arm64, Alpine 3.23.3 | Pass (0.48 s) | Pass (0.03 s) | `linux-native-smoke.log` |
-| Windows amd64 | Pending | Pending | No matching runner or log |
+| [macOS 15 arm64](https://github.com/czen0002/spec-moor/actions/runs/52515354076/job/162471077908) | Pass (0.49 s) | Pass (0.04 s) | `smoke/native-smoke-macos-15/native-smoke.log` |
+| [Ubuntu 24.04 amd64](https://github.com/czen0002/spec-moor/actions/runs/52515354076/job/162471077699) | Pass (0.47 s) | Pass (0.02 s) | `smoke/native-smoke-ubuntu-24.04/native-smoke.log` |
+| [Windows Server 2025 amd64](https://github.com/czen0002/spec-moor/actions/runs/52515354076/job/162471078032) | Pass (0.40 s) | Pass (0.25 s) | `smoke/native-smoke-windows-2025/native-smoke.log` |
 
-Both logs show `TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced`
-and `TestHistoryPrunesBeforeReadinessAndOnCommit` running and passing.
-Windows uses `TestStartReloadsAfterReconciliationRejectsChangedFixture`
-and the same WAL test.
+The macOS and Linux watcher test was `TestStartTracksFixtureTargetAfterItsDirectoryIsReplaced`.
+Windows ran `TestStartReloadsAfterReconciliationRejectsChangedFixture`.
+All three platforms ran `TestHistoryPrunesBeforeReadinessAndOnCommit` for WAL.
+The smoke workflow does not test Rule or Fixture creation.
 
 ### Rule and Fixture creation
 
-These checks ran separately from the smoke script on macOS and Linux.
-Both commands exited 0 on each host.
+These checks ran separately from the smoke script. Both commands exited 0
+on macOS and Linux. On Windows the first exited 1 and the second exited 0.
 
 ```sh
 CGO_ENABLED=0 go test -count=1 -v -run '^TestPublishCreateOnly' ./internal/inputs
 CGO_ENABLED=0 go test -count=1 -v -run '^TestScaffold' ./internal/application ./cmd/specmoor/commands
 ```
 
-On disposable Flight Booking copies, both native release binaries ran
+On disposable Flight Booking copies, the macOS, Linux and Windows binaries ran
 `rules init getStatus --with-fixture --format json` successfully (exit 0).
 The JSON listed `fixtures/get-status-200.json` before `rules/get-status-200.yaml`.
 The Fixture contained `"ready"` and the Rule had `enabled: false`. Retrying
@@ -107,8 +117,27 @@ exited 2 and left both files byte-for-byte unchanged.
   without changing JSON stdout. A `.local` symlink was rejected with exit 2.
   Non-APFS, cross-volume and inaccessible-volume cases used simulated
   filesystem metadata. No physical second volume was tested.
-- **Windows.** Handle-based publication and scaffolding are pending.
-  No Windows tests ran, so there are no observed Windows skips to report.
+
+#### Windows publication failure
+
+The [Windows verification run](https://github.com/czen0002/spec-moor/actions/runs/52515498519)
+used workflow-only commit `71f1730f8734f14f90573837d87b14d0a618eb11`
+on `verify/windows-1.24.1-28b50b3`. The [Windows Server 2025 job](https://github.com/czen0002/spec-moor/actions/runs/52515498519/job/162471562189)
+checked out and exported candidate `28b50b3`. Its host log confirmed the
+full candidate SHA, Go 1.27.0, `windows/amd64` and `CGO_ENABLED=0`.
+
+The first command above failed in [`TestPublishCreateOnlyVisibleBytes`](internal/inputs/publish_test.go#L106).
+While publication was in progress, a reader opening `fixtures/ok.json`
+received a Windows sharing violation. The test reported zero bytes because
+the open failed. The log does not establish that the file was empty or
+partially written. The separate competing-writer test passed.
+
+The publication suite skipped four POSIX FIFO cases and four cases where
+Windows prevented moving an open directory. The scaffolding suite passed
+with 18 cases skipped because Windows prevented moving the open Service
+directory. It also skipped the macOS-only APFS test. The
+executable passed the version, creation, retry, checksum and validation
+checks. No named stages remained in the disposable Service.
 
 ### Evidence and next steps
 
@@ -118,16 +147,14 @@ It holds the five [release binaries](README.md#release), notices, `SHA256SUMS`,
 `mac-publication.log`, `linux-tests.log`, CLI logs and `readme.log`.
 From that directory, `shasum -a 256 -c SHA256SUMS` verified all five files.
 
-At verification time GitHub's `main` was 34 commits behind at `18e9caa`.
-The candidate was unavailable there and no matching CI run was found.
-Neither [workflow trigger path](.github/workflows/release-smoke.yml) changed.
-With separate push and dispatch approvals, push a testing branch and
-verify that its head matches the candidate before dispatching the workflow.
-Check all three job results and logs against its head SHA. Alternatively,
-run `sh scripts/native-smoke.sh` in Git Bash on a native Windows checkout
-of the candidate. Run the publication commands separately on Windows,
-record any skips and check the Windows binary's version. Reverify affected
-checks if the proposed release commit or artifacts change.
+Hosted run metadata and downloaded logs are under `hosted-52515354076/`
+in that archive. See `smoke/` for the hosted smoke logs and
+`windows/windows-1241-verification/` for `host.log`, `publication.log`,
+`scaffold.log` and `cli.log`.
+
+Investigate the Windows sharing violation before distribution. Reproduce
+it with the publication command above on native Windows, then rerun the
+failed check and the release gates against the corrected candidate.
 
 ## 1.15.0 · 2026-12-25
 
