@@ -2,12 +2,16 @@
 
 ## 1.24.1 (2026-12-29)
 
-**Hold release.** A concurrent reader could not open a newly published
-Fixture on Windows Server 2025. See [Windows publication failure](#windows-publication-failure).
-The candidate is
+**The [integrated candidate](#integrated-candidate-2026-12-30) passed local verification.**
+Use the rebuilt binaries for `7b4e7bc`. All five match the checksums for
+the [Windows fix](#windows-fix-follow-up-2026-12-30) at `561ee37`, which
+passed the three-platform smoke tests and both Windows regressions
+50 times each. No tag or release was published.
+
+The original candidate was
 `28b50b3ec38f604ef3b2485946c6778098728775`, including the review fixes
-in `9130c84` and `3522d50`. The builds below are local release candidates.
-No tag or release was published.
+in `9130c84` and `3522d50`. **Do not distribute those binaries.**
+They failed a [Windows publication test](#windows-publication-failure).
 
 ### Candidate checks
 
@@ -126,7 +130,7 @@ on `verify/windows-1.24.1-28b50b3`. The [Windows Server 2025 job](https://github
 checked out and exported candidate `28b50b3`. Its host log confirmed the
 full candidate SHA, Go 1.27.0, `windows/amd64` and `CGO_ENABLED=0`.
 
-The first command above failed in [`TestPublishCreateOnlyVisibleBytes`](internal/inputs/publish_test.go#L106).
+The first command above failed in [`TestPublishCreateOnlyVisibleBytes`](internal/inputs/publish_test.go#L89).
 While publication was in progress, a reader opening `fixtures/ok.json`
 received a Windows sharing violation. The test reported zero bytes because
 the open failed. The log does not establish that the file was empty or
@@ -139,7 +143,7 @@ directory. It also skipped the macOS-only APFS test. The
 executable passed the version, creation, retry, checksum and validation
 checks. No named stages remained in the disposable Service.
 
-### Evidence and next steps
+### Original candidate evidence
 
 The local archive is `dist/evidence/1.24.1/28b50b3-20261229T114115Z/`.
 It holds the five [release binaries](README.md#release), notices, `SHA256SUMS`,
@@ -152,9 +156,116 @@ in that archive. See `smoke/` for the hosted smoke logs and
 `windows/windows-1241-verification/` for `host.log`, `publication.log`,
 `scaffold.log` and `cli.log`.
 
-Investigate the Windows sharing violation before distribution. Reproduce
-it with the publication command above on native Windows, then rerun the
-failed check and the release gates against the corrected candidate.
+### Windows fix follow-up (2026-12-30)
+
+A [controlled Windows run](https://github.com/czen0002/spec-moor/actions/runs/52520274775/job/162487672584)
+added a regression test to the original `28b50b3` sources. With a handle
+holding the same access rights as the publisher, the confined Fixture
+reader succeeded and the Rule reader failed with a sharing violation.
+The original visibility test used an ordinary file read for both files.
+[Windows can expose the new name before the rename handle closes](https://devblogs.microsoft.com/oldnewthing/20211022-00/?p=105822/).
+
+Fix commit `561ee37fca6e0fc0a5d850a925522e6f0288c1b0` uses a directory
+handle to read a Windows input after a sharing violation. The visibility
+test now uses the Service's read paths and still checks complete bytes
+and Fixture-before-Rule ordering. External readers that deny delete
+sharing can still encounter this Windows behavior during a rename.
+
+The same macOS host and toolchain passed `make check`, `go vet ./...`,
+both script self-tests, `make cross-build` and `make native-smoke` on
+the fix commit. The [publication and scaffolding commands](#rule-and-fixture-creation)
+and CLI creation and retry checks passed on macOS arm64 and on Linux
+arm64 as UID 10001 on tmpfs. Both Linux anonymous staging tests ran.
+The concurrent visibility test also passed 50 consecutive runs on macOS.
+
+#### Rebuilt binaries at `561ee37`
+
+Both builds produced identical SHA-256 values for each target. All five
+passed dependency audits and contained `main.version=1.24.1` with Go 1.27.0
+and `CGO_ENABLED=0`. The 41-module inventory, both top-level notice files
+and all 73 files under `licenses/` matched the original archive.
+
+| Target | Executable check | SHA-256 |
+| --- | --- | --- |
+| darwin/arm64 | Native pass | `dcc259123ffbc54efef7656ef0e0786d2316307b391b31a1553e3e5f31ba8b7f` |
+| darwin/amd64 | Cross-compiled only | `ded9224dcc41a5051bcfb8f6e4bf616772cd53ec6a892e2df7448a33557bb005` |
+| linux/amd64 | Version passed under translation on arm64 | `ca9ffee9fd64d1c2a50f0aaa1b4904c5666126e5bcef9b807f07e2db77e3d868` |
+| linux/arm64 | Native pass | `630c719c89f06f6e1658f78202bd6d2e83069998bde773b2c7e284de285a559d` |
+| windows/amd64 | Native pass | `0b63f4300212b9bc12ce51043af357dcb062ab69a7118637d164b8c33fe7e5ca` |
+
+#### Hosted watcher and SQLite WAL
+
+The [hosted smoke rerun](https://github.com/czen0002/spec-moor/actions/runs/52625559533)
+targeted `verify/windows-readers-561ee37`. Its head SHA matched the full
+fix commit above. All three jobs passed. The [first macOS job](https://github.com/czen0002/spec-moor/actions/runs/52625559533/job/162850653856)
+was cancelled in the queue before any steps ran. Only that job needed a
+retry. All three downloaded logs confirm Go 1.27.0 and `CGO_ENABLED=0`.
+
+| Hosted runner | Watcher | SQLite WAL |
+| --- | --- | --- |
+| [macOS 15 arm64](https://github.com/czen0002/spec-moor/actions/runs/52625559533/job/162859210899) | Pass (0.48 s) | Pass (0.03 s) |
+| [Ubuntu 24.04 amd64](https://github.com/czen0002/spec-moor/actions/runs/52625559533/job/162850654484) | Pass (0.47 s) | Pass (0.02 s) |
+| [Windows Server 2025 amd64](https://github.com/czen0002/spec-moor/actions/runs/52625559533/job/162850654452) | Pass (1.31 s) | Pass (0.11 s) |
+
+#### Native Windows publication and CLI
+
+The [separate verification run](https://github.com/czen0002/spec-moor/actions/runs/52633133121)
+used workflow-only commit `bd6e64e8e4b0931db72a47891817e7bb939e2bf9`
+on `verify/windows-1.24.1-28b50b3`. The [Windows Server 2025 job](https://github.com/czen0002/spec-moor/actions/runs/52633133121/job/162876232607)
+confirmed the full fix SHA and tree `a5ed0fe66e95fa693992310a52894a47c766e365`
+before exporting the sources. It ran Go 1.27.0 on `windows/amd64` with
+`CGO_ENABLED=0`.
+
+Both publication and scaffolding commands exited 0. Windows skipped
+four POSIX FIFO cases, four open-directory moves, 18 open Service
+replacement cases and the macOS-only APFS check. The separate regression
+command passed all 50 runs of each test with no skips, including both
+Rule and Fixture reads while the rename handle remained open.
+
+```sh
+CGO_ENABLED=0 go test -count=50 -v -run '^TestPublishCreateOnly(ReadDuringRename|VisibleBytes)$' ./internal/inputs
+```
+
+The native executable matched the rebuilt Windows SHA-256 above and
+printed exactly `specmoor version 1.24.1`. On a disposable Flight Booking
+Service, `rules init getStatus --with-fixture --format json` exited 0
+and listed the Fixture before the disabled Rule. A retry exited 2 with
+empty stdout and both files unchanged. No named stages remained, and
+`validate --format json` passed.
+
+#### Fix evidence
+
+The fix archive is `dist/evidence/1.24.1/windows-fix-20261229T122422Z/`.
+See `results.log`, `bundle/SHA256SUMS`, `bundle-checks.log`, `smoke/`
+and `windows/windows-1241-verification/`.
+
+### Integrated candidate (2026-12-30)
+
+Local `main` merged the fix at `7b4e7bc5d884574b463e5467e21d8dcaef1c31c2`.
+Only `README.md` and `RELEASE_VERIFICATION.md` differed from `561ee37`.
+The hosted runs and native Windows results above apply to `561ee37`.
+No remote workflow ran on the merge commit.
+
+A clean, detached checkout passed `make check`, `go vet ./...`, both
+script self-tests, `make cross-build` and `make native-smoke` on the same
+macOS arm64 host with Go 1.27.0. The injected exit 17 was expected.
+Both real builds matched all five SHA-256 values in the fix table.
+The inventory and license files also matched. The Git whitespace check
+from `1eb78c8` through `7b4e7bc` passed.
+
+Native macOS and Linux arm64 both passed the watcher, WAL, publication,
+scaffolding and CLI creation and retry checks. Linux used an offline
+Alpine 3.23.3 container on Linux 7.3.7-orbstack as UID 10001 with tmpfs
+and `/proc/self/fd`. Both anonymous staging tests passed. Only the
+macOS APFS check skipped on Linux. The Linux amd64 version check ran
+under translation. The Intel macOS binary remains cross-compiled only.
+
+The integrated archive is `dist/evidence/1.24.1/7b4e7bc-20261229T231254Z/`.
+See `merge.log`, `results.log`, `native.log`, `linux.log`, `mac-cli.log`,
+`linux-cli.log` and `bundle-checks.log`. From its `bundle/` directory,
+`shasum -a 256 -c SHA256SUMS` verifies all five binaries. Include
+`LICENSE`, `THIRD_PARTY_NOTICES.md` and the full `licenses/` directory
+with each binary.
 
 ## 1.15.0 · 2026-12-25
 
