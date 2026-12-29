@@ -137,7 +137,7 @@ func TestOfflineValidationRequestTarget(t *testing.T) {
 components:
 `, 1))
 	args := []string{"--contract", "openapi/api.yaml", "--format", "json"}
-	out, _ := runCLI(t, dir, 0, append([]string{"validate-request", "get", "/lookup/first%2Fsecond",
+	out, _ := runCLI(t, dir, 0, append([]string{"validate-request", "GET", "/lookup/first%2Fsecond",
 		"--query", "tag=first,second", "--query", "tag=third", "--header", "X-Number: 1", "--header", "x-number: 2",
 		"--header", `X-Filter: "first,second"`}, args...)...)
 	checkOfflineReport(t, out, true, "GET /lookup/{segment}", 0, "")
@@ -272,5 +272,100 @@ func checkOfflineReport(t *testing.T, out string, passed bool, anchor string, st
 		return finding.Kind == kind && finding.Direction == direction
 	}) {
 		t.Fatalf("expected %s finding: %s", kind, out)
+	}
+}
+
+func TestOfflineValidationRequestJSON(t *testing.T) {
+	for _, version := range []string{"3.0.3", "3.1.0"} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "api.yaml"), "openapi: "+version+"\n"+`info: {title: Requests, version: '1'}
+paths:
+  /messages:
+    post:
+      operationId: send
+      requestBody:
+        required: true
+        content:
+          application/json: {}
+          application/vnd.sample+json: {schema: {}}
+          application/typed+json: {schema: {type: object, properties: {flight: {type: string}}}}
+          text/plain: {}
+      responses: {'204': {description: Sent}}
+  /optional:
+    post:
+      operationId: optional
+      requestBody:
+        content: {application/json: {}}
+      responses: {'204': {description: Sent}}
+`)
+		for _, tc := range []struct {
+			name, media, body string
+			valid             bool
+		}{
+			{"invalid UTF-8", "application/typed+json", "{\"flight\":\"offline-secret\xff\"}", false},
+			{"malformed", "application/json", "offline-secret", false},
+			{"adjacent", "application/json; charset=utf-8", "{}{}", false},
+			{"whitespace", "application/vnd.sample+json", " \t\n", false},
+			{"null", "application/json", "null", true},
+			{"number", "application/vnd.sample+json", " 42\n", true},
+			{"string", "application/json", `"ok"`, true},
+			{"text", "text/plain", "offline-secret", true},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				code, status, kind := 1, 400, "body"
+				if tc.valid {
+					code, status, kind = 0, 0, ""
+				}
+				out, diag := runCLIInput(t, dir, strings.NewReader(tc.body), code, "validate-request", "POST", "/messages", "--contract", "api.yaml", "--format", "json", "--header", "Content-Type: "+tc.media, "--header", "Authorization: Bearer offline-secret", "--body", "-")
+				checkOfflineReport(t, out, tc.valid, "send", status, kind)
+				if diag != "" || strings.Contains(out, "offline-secret") {
+					t.Fatal(out, diag)
+				}
+			})
+		}
+		out, _ := runCLI(t, dir, 0, "validate-request", "POST", "/optional", "--contract", "api.yaml", "--format", "json", "--header", "Content-Type: application/json")
+		checkOfflineReport(t, out, true, "optional", 0, "")
+	}
+}
+
+func TestOfflineValidationRequestMethod(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	out, _ := runCLI(t, dir, 0, "validate-request", "GET", "/status", "--format", "json")
+	checkOfflineReport(t, out, true, "getStatus", 0, "")
+	out, _ = runCLI(t, dir, 1, "validate-request", "get", "/status", "--format", "json")
+	checkOfflineReport(t, out, false, "", 405, "")
+	if !strings.Contains(out, "/method-not-allowed") {
+		t.Fatal(out)
+	}
+}
+
+func TestOfflineValidationOverrideWarnings(t *testing.T) {
+	dir := copyFlightContract(t)
+	installFlightRules(t, dir)
+	cfg := filepath.Join(dir, ".specmoor", "service.yaml")
+	write(t, cfg, read(t, cfg)+"  missing: {validationMode: warning}\n")
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		code, status int
+	}{
+		{"request pass", []string{"validate-request", "GET", "/status"}, 0, 0},
+		{"request fail", []string{"validate-request", "GET", "/status", "--query", "detail=invalid"}, 1, 400},
+		{"response pass", []string{"validate-response", "get /status", "--status", "200", "--header", "Content-Type: application/json", "--body", `"ready"`}, 0, 0},
+		{"response fail", []string{"validate-response", "getStatus", "--status", "404"}, 1, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append(tc.args, "--format", "json")
+			out, diag := runCLI(t, dir, tc.code, args...)
+			checkOfflineReport(t, out, tc.code == 0, "getStatus", tc.status, "")
+			if strings.TrimSpace(diag) != `unresolved Operation override "missing"` || strings.Contains(out, "missing") || strings.Contains(strings.ToLower(out), `"warnings"`) {
+				t.Errorf("stdout=%s stderr=%s", out, diag)
+			}
+			standalone, diag := runCLI(t, dir, tc.code, append(args, "--contract", "openapi/api.yaml")...)
+			if diag != "" || standalone != out {
+				t.Fatal(standalone, diag)
+			}
+		})
 	}
 }

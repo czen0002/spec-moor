@@ -47,6 +47,23 @@ func requireEntries(t *testing.T, path string, count int) []os.DirEntry {
 	return entries
 }
 
+// A failed promotion leaves its closed stage for inspection. Check the
+// specific residue, including its complete bytes and relative diagnostic.
+func requireStage(t *testing.T, root, folder string, count int, data []byte, err error) {
+	t.Helper()
+	for _, entry := range requireEntries(t, root, count) {
+		if !strings.HasPrefix(entry.Name(), ".#specmoor-") || !strings.HasSuffix(entry.Name(), ".tmp") {
+			continue
+		}
+		got, readErr := os.ReadFile(filepath.Join(root, entry.Name()))
+		if readErr != nil || string(got) != string(data) || !strings.Contains(err.Error(), folder+"/"+entry.Name()) {
+			t.Fatalf("missing or incorrect stage report for %s: %v", folder, err)
+		}
+		return
+	}
+	t.Fatalf("missing stage in %s", folder)
+}
+
 func TestPublishCreateOnlyRollback(t *testing.T) {
 	for _, change := range []string{"unchanged", "edited", "replaced", "identical replacement", "symlink", "FIFO", "competing Rule"} {
 		t.Run(change, func(t *testing.T) {
@@ -104,16 +121,12 @@ func TestPublishCreateOnlyRollback(t *testing.T) {
 				if got, err := os.ReadFile(rule); err != nil || string(got) != "winner" {
 					t.Fatal("lost competing Rule")
 				}
-				requireEntries(t, rules, 1)
+				requireStage(t, rules, "rules", 2, pair[1].Data, err)
 			} else {
 				if !errors.Is(err, injected) {
 					t.Fatalf("lost error: %v", err)
 				}
-				requireEntries(t, rules, 0)
-			}
-			if change == "unchanged" || change == "competing Rule" {
-				requireEntries(t, fixtures, 0)
-				return
+				requireStage(t, rules, "rules", 1, pair[1].Data, err)
 			}
 			if !strings.Contains(filepath.ToSlash(err.Error()), "fixtures/f.txt") {
 				t.Fatalf("missing residual path: %v", err)
@@ -131,7 +144,7 @@ func TestPublishCreateOnlyRollback(t *testing.T) {
 					t.Fatal("lost replacement FIFO")
 				}
 			default:
-				want := map[string]string{"edited": "changed", "replaced": "foreign", "identical replacement": "private"}[change]
+				want := map[string]string{"unchanged": "private", "competing Rule": "private", "edited": "changed", "replaced": "foreign", "identical replacement": "private"}[change]
 				if got, err := os.ReadFile(fixture); err != nil || string(got) != want {
 					t.Fatal("lost unrelated data")
 				}
@@ -162,14 +175,22 @@ func TestPublishCreateOnlyStageSubstitution(t *testing.T) {
 			if err == nil || stage == "" {
 				t.Fatalf("expected rejection of stage substitution, got %v", err)
 			}
-			requireEntries(t, filepath.Join(dir, "fixtures"), 0)
-			if change == "edit" {
-				requireEntries(t, rules, 0)
-			} else {
-				requireEntries(t, rules, 1)
-				if _, err := os.Lstat(stage); err != nil {
-					t.Fatalf("removed foreign entry: %v", err)
+			requireEntries(t, filepath.Join(dir, "fixtures"), 1)
+			if got, readErr := os.ReadFile(filepath.Join(dir, "fixtures/f.txt")); readErr != nil || string(got) != "private" || !strings.Contains(err.Error(), "fixtures/f.txt") {
+				t.Fatalf("missing retained Fixture: %v", err)
+			}
+			requireEntries(t, rules, 1)
+			if !strings.Contains(err.Error(), "rules/"+filepath.Base(stage)) {
+				t.Fatal(err)
+			}
+			info, statErr := os.Lstat(stage)
+			mustPublishSetup(t, statErr)
+			if change == "link" {
+				if info.Mode()&os.ModeSymlink == 0 {
+					t.Fatal("lost replacement link")
 				}
+			} else if got, readErr := os.ReadFile(stage); readErr != nil || string(got) != "foreign" {
+				t.Fatal("lost foreign data")
 			}
 		})
 	}
@@ -204,14 +225,14 @@ func TestPublishCreateOnlyParentSwap(t *testing.T) {
 				t.Fatalf("expected rejection of parent swap, got %v", err)
 			}
 			requireEntries(t, outside, 0)
-			for _, name := range []string{"fixtures", "rules"} {
+			for i, name := range []string{"fixtures", "rules"} {
 				path := filepath.Join(dir, name)
 				if folder == "." {
 					path = filepath.Join(moved, name)
 				} else if folder == name {
 					path = moved
 				}
-				requireEntries(t, path, 0)
+				requireStage(t, path, name, 1, pair[i].Data, err)
 			}
 		})
 	}
@@ -232,7 +253,7 @@ func TestPublishCreateOnlyMovedFixtureParent(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "fixtures/f.txt") {
 		t.Fatalf("missing residual path: %v", err)
 	}
-	requireEntries(t, filepath.Join(dir, "rules"), 0)
+	requireStage(t, filepath.Join(dir, "rules"), "rules", 1, pair[1].Data, err)
 	for _, path := range []string{fixtures, moved} {
 		requireEntries(t, path, 1)
 		if got, err := os.ReadFile(filepath.Join(path, "f.txt")); err != nil || string(got) != "private" {
@@ -290,19 +311,24 @@ func TestPublishCreateOnlyCleanupFailure(t *testing.T) {
 	fixtures := filepath.Join(dir, "fixtures")
 	var replacement string
 	err := publish(dir, pair, func(index int) error {
-		if index == 1 {
-			for _, entry := range requireEntries(t, fixtures, 2) {
-				if entry.Name() != "f.txt" {
-					replacement = filepath.Join(fixtures, entry.Name())
-				}
-			}
-			movePinnedFile(t, replacement)
-			mustPublishSetup(t, os.WriteFile(replacement, []byte("foreign"), 0o600))
+		if index == 0 {
+			replacement = filepath.Join(fixtures, requireEntries(t, fixtures, 1)[0].Name())
+		} else {
+			// Success consumes the stage. A new entry may reuse its name.
+			requireEntries(t, fixtures, 1)
+			file, err := os.OpenFile(replacement, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			mustPublishSetup(t, err)
+			_, err = file.WriteString("foreign")
+			mustPublishSetup(t, err)
+			mustPublishSetup(t, file.Close())
 		}
 		return nil
 	})
 	if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "foreign") {
 		t.Fatalf("expected safe cleanup error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "fixtures/"+filepath.Base(replacement)) {
+		t.Fatal(err)
 	}
 	if got, readErr := os.ReadFile(replacement); readErr != nil || string(got) != "foreign" {
 		t.Fatal("lost replacement during cleanup")
@@ -391,5 +417,52 @@ func TestPublishCreateOnlyWriterError(t *testing.T) {
 	if !errors.Is(got, os.ErrClosed) || !strings.Contains(got.Error(), "write") || !strings.Contains(got.Error(), "\"fixtures/f.txt\"") ||
 		strings.Contains(got.Error(), dir) || strings.Contains(got.Error(), ".#stage") || strings.Contains(got.Error(), "private") {
 		t.Fatalf("expected relative destination, operation and cause, got %v", got)
+	}
+}
+
+func TestPublishCreateOnlyAfterVerification(t *testing.T) {
+	for _, kind := range []string{"Fixture", "stage"} {
+		for _, data := range []string{"foreign", "private"} {
+			t.Run(kind+"/"+data, func(t *testing.T) {
+				dir, pair := publishPair(t)
+				service, err := os.OpenRoot(dir)
+				mustPublishSetup(t, err)
+				defer service.Close()
+				root, err := service.OpenRoot("fixtures")
+				mustPublishSetup(t, err)
+				defer root.Close()
+				f := stagedFile{NewFile: pair[0], root: root}
+				mustPublishSetup(t, f.stage())
+				defer f.pin.Close()
+				name := f.temp
+				if kind == "Fixture" {
+					name = f.Name
+					mustPublishSetup(t, f.promote(service))
+				}
+				path := filepath.Join(dir, "fixtures", name)
+				var replacement os.FileInfo
+				err = f.residual(name, func(checked string) bool {
+					if !f.unchanged(service, checked) {
+						t.Fatal("expected verification to succeed")
+					}
+					// Swap the verified entry before cleanup can act on that result.
+					movePinnedFile(t, path)
+					mustPublishSetup(t, os.WriteFile(path, []byte(data), 0o600))
+					replacement, err = os.Lstat(path)
+					mustPublishSetup(t, err)
+					return true
+				})
+				got, statErr := os.Lstat(path)
+				if statErr != nil || replacement == nil || !os.SameFile(replacement, got) {
+					t.Fatalf("lost replacement: %v", statErr)
+				}
+				if b, readErr := os.ReadFile(path); readErr != nil || string(b) != data {
+					t.Fatal("replacement contents changed")
+				}
+				if err == nil || !strings.Contains(err.Error(), "fixtures/"+name) || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), data) {
+					t.Fatalf("unsafe or missing residual: %v", err)
+				}
+			})
+		}
 	}
 }

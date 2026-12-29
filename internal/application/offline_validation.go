@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/czen/specmoor/internal/config"
 	"github.com/czen/specmoor/internal/validation"
@@ -23,6 +22,7 @@ type Message struct {
 
 // CheckReport carries the outcome of strict offline Contract validation.
 type CheckReport struct {
+	Warnings        []string               `json:"-"`
 	Passed          bool                   `json:"passed"`
 	OperationAnchor string                 `json:"operationAnchor,omitempty"`
 	Violations      []validation.Violation `json:"violations"`
@@ -35,7 +35,7 @@ func CheckRequest(in Input, msg Message, skipSecurity bool) (CheckReport, error)
 	if msg.Body != nil {
 		body = bytes.NewReader(msg.Body)
 	}
-	request, err := http.NewRequest(strings.ToUpper(msg.Method), msg.Path, body)
+	request, err := http.NewRequest(msg.Method, msg.Path, body)
 	if err != nil {
 		return CheckReport{}, errors.New("invalid request method or path")
 	}
@@ -60,7 +60,7 @@ func CheckRequest(in Input, msg Message, skipSecurity bool) (CheckReport, error)
 	if result.Match.Operation != nil {
 		anchor = result.Match.Operation.Anchor()
 	}
-	return newCheckReport(anchor, result.Violations, result.Problem), nil
+	return newCheckReport(c.Warnings, anchor, result.Violations, result.Problem), nil
 }
 
 // CheckResponse validates the supplied status, headers and body for one Operation.
@@ -82,14 +82,14 @@ func CheckResponse(in Input, anchor string, status int, msg Message) (CheckRepor
 	if result.Err != nil {
 		return CheckReport{}, result.Err
 	}
-	return newCheckReport(op.Anchor(), result.Violations, result.Problem), nil
+	return newCheckReport(c.Warnings, op.Anchor(), result.Violations, result.Problem), nil
 }
 
-func newCheckReport(anchor string, violations []validation.Violation, problem *validation.Problem) CheckReport {
+func newCheckReport(warnings []string, anchor string, violations []validation.Violation, problem *validation.Problem) CheckReport {
 	if violations == nil {
 		violations = []validation.Violation{}
 	}
 	return CheckReport{
-		Passed: problem == nil, OperationAnchor: anchor, Violations: violations, Problem: problem,
+		Warnings: warnings, Passed: problem == nil, OperationAnchor: anchor, Violations: violations, Problem: problem,
 	}
 }

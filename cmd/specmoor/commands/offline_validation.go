@@ -31,6 +31,7 @@ func validateRequestCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printWarnings(cmd.ErrOrStderr(), report.Warnings)
 			return writeCheckReport(cmd.OutOrStdout(), format, report)
 		},
 	}
@@ -67,6 +68,7 @@ func validateResponseCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printWarnings(cmd.ErrOrStderr(), report.Warnings)
 			return writeCheckReport(cmd.OutOrStdout(), format, report)
 		},
 	}

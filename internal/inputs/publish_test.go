@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/czen/specmoor/internal/inputs"
@@ -138,9 +139,24 @@ func TestPublishCreateOnlyConcurrent(t *testing.T) {
 		t.Fatalf("expected one winner, got %v and %v", a.err, b.err)
 	}
 	if a.err != nil {
-		a = b
+		a, b = b, a
 	}
-	checkFiles(t, dir, a.file)
+	want := []inputs.NewFile{a.file}
+	// If both writers staged before one won, the loser must report its
+	// complete residual. Nothing else may survive the race.
+	entries, err := os.ReadDir(filepath.Join(dir, "rules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 2 {
+		stage := entries[0].Name()
+		if !strings.HasPrefix(stage, ".#specmoor-") || !strings.HasSuffix(stage, ".tmp") || !strings.Contains(b.err.Error(), "rules/"+stage) {
+			t.Fatalf("unexpected race residue: %v, %v", entries, b.err)
+		}
+		b.file.Name = stage
+		want = []inputs.NewFile{b.file, a.file}
+	}
+	checkFiles(t, dir, want...)
 }
 
 func TestPublishCreateOnlyInvalid(t *testing.T) {

@@ -20,12 +20,79 @@ type NewFile struct {
 
 // Publish creates one Fixture or Rule, or a Fixture followed by a Rule.
 // Each file appears complete and exclusively. A pair is not a transaction:
-// if compensation cannot establish ownership, the error reports the residue.
+// a failure preserves and reports any residual names for inspection.
 func Publish(serviceDir string, files []NewFile) error {
 	return publish(serviceDir, files, nil)
 }
 
-func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (err error) {
+func publish(serviceDir string, files []NewFile, beforePublish func(int) error) (err error) {
+	selected, err := OpenServiceDirectory(serviceDir)
+	if err != nil {
+		return errors.New("cannot verify Service directory")
+	}
+	defer selected.Close()
+	return selected.publish(files, beforePublish)
+}
+
+// ServiceDirectory pins the selected Service for the lifetime of a creation
+// command. Keep both spellings because cleaning "link/.." can change its target.
+type ServiceDirectory struct {
+	root     *os.Root
+	selector string
+}
+
+func OpenServiceDirectory(selector string) (*ServiceDirectory, error) {
+	root, err := openDirectory(filepath.Clean(selector), os.Lstat, os.OpenRoot)
+	if err != nil {
+		return nil, err
+	}
+	dir := &ServiceDirectory{root: root, selector: selector}
+	if !dir.Current() {
+		dir.Close()
+		return nil, errors.New("Service directory changed")
+	}
+	return dir, nil
+}
+
+func (d *ServiceDirectory) Close() error { return d.root.Close() }
+func (d *ServiceDirectory) Path() string { return filepath.Clean(d.selector) }
+
+func (d *ServiceDirectory) Current() bool {
+	original, err := os.Lstat(d.selector)
+	if err != nil || !sameDirectory(d.root, original) {
+		return false
+	}
+	clean, err := os.Lstat(d.Path())
+	return err == nil && sameDirectory(d.root, clean)
+}
+
+// ReadConfig reads service.yaml through the pinned directory, even if another
+// directory temporarily occupies the selected pathname.
+func (d *ServiceDirectory) ReadConfig() ([]byte, error) {
+	info, err := d.root.Stat("service.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("service.yaml must be a regular file")
+	}
+	return d.root.ReadFile("service.yaml")
+}
+
+func (d *ServiceDirectory) HasConfig() error {
+	_, err := d.root.Stat("service.yaml")
+	return err
+}
+
+func (d *ServiceDirectory) Publish(files []NewFile) error {
+	return d.publish(files, nil)
+}
+
+func (d *ServiceDirectory) publish(files []NewFile, beforePublish func(int) error) (err error) {
+	if !d.Current() {
+		return errors.New("Service directory changed")
+	}
+	service := d.root
 	pair := len(files) == 2 && files[0].Directory == "fixtures" && files[1].Directory == "rules"
 	if len(files) != 1 && !pair {
 		return errors.New("expected one Service file or a Fixture followed by a Rule")
@@ -36,18 +103,6 @@ func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (er
 			strings.ContainsAny(f.Name, "/\\:") || strings.ContainsFunc(f.Name, unicode.IsControl) {
 			return errors.New("invalid Service file destination")
 		}
-	}
-
-	// Lstat follows a final symlink with a trailing slash. Check the clean
-	// spelling too, without silently changing what a path with ".." selects.
-	service, err := openDirectory(filepath.Clean(serviceDir), os.Lstat, os.OpenRoot)
-	if err != nil {
-		return errors.New("cannot verify Service directory")
-	}
-	defer service.Close()
-	selected, err := os.Lstat(serviceDir)
-	if err != nil || !sameDirectory(service, selected) {
-		return errors.New("Service directory changed")
 	}
 
 	// Preflight the entire set before creating even a temporary file.
@@ -70,7 +125,7 @@ func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (er
 		}
 		if cleanupErr != nil && err == nil {
 			// Publication succeeded. Make every final name explicit so a
-			// caller can distinguish this from a failed link and rollback.
+			// caller can distinguish this from a failed promotion.
 			for _, f := range staged {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("published %q", f.path()))
 			}
@@ -87,10 +142,10 @@ func publish(serviceDir string, files []NewFile, beforeLink func(int) error) (er
 		}
 	}
 
-	return linkFiles(service, staged, beforeLink)
+	return promoteFiles(service, staged, beforePublish)
 }
 
-func linkFiles(service *os.Root, staged []stagedFile, beforeLink func(int) error) (err error) {
+func promoteFiles(service *os.Root, staged []stagedFile, beforePublish func(int) error) (err error) {
 	published := 0
 	defer func() {
 		if err != nil {
@@ -100,8 +155,8 @@ func linkFiles(service *os.Root, staged []stagedFile, beforeLink func(int) error
 		}
 	}()
 	for i := range staged {
-		if beforeLink != nil {
-			if err := beforeLink(i); err != nil {
+		if beforePublish != nil {
+			if err := beforePublish(i); err != nil {
 				return err
 			}
 		}
@@ -112,16 +167,13 @@ func linkFiles(service *os.Root, staged []stagedFile, beforeLink func(int) error
 			}
 		}
 		f := &staged[i]
-		if !f.unchanged(service, f.temp) {
-			return fmt.Errorf("staged file changed for %q", f.path())
-		}
-		// Link is no-replace even if another writer won after preflight.
-		// Never fall back to a replacing rename or writing the final name.
-		if err := f.root.Link(f.temp, f.Name); err != nil {
+		// Consume the stage atomically without replacing a racing destination.
+		// Hard-linking would require a separate, unsafe unlink of the stage.
+		if err := f.promote(service); err != nil {
 			return fmt.Errorf("publish %q: %w", f.path(), err)
 		}
 		published++
-		if !f.confined(service) || !f.owns(f.Name) {
+		if !f.unchanged(service, f.Name) {
 			return fmt.Errorf("destination changed for %q", f.path())
 		}
 	}
@@ -130,7 +182,10 @@ func linkFiles(service *os.Root, staged []stagedFile, beforeLink func(int) error
 
 func openDirectory(name string, lstat func(string) (os.FileInfo, error), open func(string) (*os.Root, error)) (*os.Root, error) {
 	expected, err := lstat(name)
-	if err != nil || !expected.IsDir() {
+	if err != nil {
+		return nil, err
+	}
+	if !expected.IsDir() {
 		return nil, errors.New("expected a real directory")
 	}
 	root, err := open(name + directoryOpenSuffix)
@@ -236,14 +291,28 @@ func (f *stagedFile) unchanged(service *os.Root, name string) bool {
 		f.confined(service) && f.owns(name)
 }
 
+func (f *stagedFile) promote(service *os.Root) error {
+	// The native calls take one directory handle and two local leaf names.
+	// Open "." via the pinned child, never by resolving its path again.
+	dir, err := f.root.Open(".")
+	if err != nil {
+		return errors.New("cannot open publication directory")
+	}
+	defer dir.Close()
+	// Unix still resolves the source by name. Check immediately before
+	// promotion, then verify the final identity and bytes in promoteFiles.
+	if !f.unchanged(service, f.temp) {
+		return errors.New("staged file changed")
+	}
+	return renameExclusive(dir, f)
+}
+
 func (f *stagedFile) rollback(service *os.Root) error {
 	if f.confined(service) {
 		if _, err := f.root.Lstat(f.Name); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if f.unchanged(service, f.Name) && f.root.Remove(f.Name) == nil {
-			return nil
-		}
+		return f.residual(f.Name, func(name string) bool { return f.unchanged(service, name) })
 	}
 	return fmt.Errorf("could not safely remove %q", f.path())
 }
@@ -258,8 +327,15 @@ func (f *stagedFile) cleanup() error {
 	if _, err := f.root.Lstat(f.temp); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if !f.owns(f.temp) || f.root.Remove(f.temp) != nil {
-		return fmt.Errorf("could not safely remove %q", f.Directory+"/"+f.temp)
+	return f.residual(f.temp, f.owns)
+}
+
+func (f *stagedFile) residual(name string, verify func(string) bool) error {
+	// Evidence can help diagnose a failure, but even a pinned inode cannot
+	// make a subsequent unlink conditional. Never remove either pathname.
+	path := f.Directory + "/" + name
+	if f.identity != nil && verify(name) {
+		return fmt.Errorf("preserved %q for inspection", path)
 	}
-	return nil
+	return fmt.Errorf("could not verify ownership of %q", path)
 }

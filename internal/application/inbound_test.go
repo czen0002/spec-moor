@@ -486,7 +486,8 @@ paths:
 	}{
 		{"required body without media", "/required?q=present", "", "", 400, 1},
 		{"required body without schema", "/required", "application/json", "", 400, 2},
-		{"required body present", "/required?q=present", "application/json", "payload", 0, 0},
+		{"required body present", "/required?q=present", "application/json", `"payload"`, 0, 0},
+		{"unquoted string without schema", "/required?q=present", "application/json", "payload", 400, 1},
 		{"optional body absent", "/optional", "application/json", "", 0, 0},
 		{"optional body present without media", "/optional", "", "{}", 415, 1},
 		{"optional body present with unsupported media", "/optional", "text/plain", "{}", 415, 1},
@@ -498,6 +499,7 @@ paths:
 		{"declared HTML uses its specific schema", "/standard", "text/html", "allowed", 400, 1},
 		{"declared text range matches", "/standard", "text/markdown", "allowed", 0, 0},
 		{"declared text range fails its schema", "/standard", "text/markdown", "private-text", 400, 1},
+		{"legacy text JSON rejects invalid UTF-8", "/standard", "text/x-json", "{\"label\":\"private-\xff\"}", 400, 1},
 		{"legacy text JSON matches", "/standard", "text/x-json", `{"label":"allowed"}`, 0, 0},
 		{"declared XML matches", "/standard", "application/xml", "<record><label>allowed</label></record>", 0, 0},
 		{"declared XML is malformed", "/standard", "application/xml", "<private-xml", 400, 1},

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"mime"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,26 +30,34 @@ var ErrUnrepresentableResponse = errors.New("cannot represent the generated resp
 
 // ScaffoldRule creates a disabled Rule, optionally paired with a new Fixture.
 func ScaffoldRule(in Input, opt GenerationOptions, withFixture bool) (Created, error) {
-	return createFiles(in, opt, true, withFixture)
+	return createFiles(in, opt, true, withFixture, openSelectedContract)
 }
 
 // GenerateFixture publishes one response without loading any Rules.
 func GenerateFixture(in Input, opt GenerationOptions) (Created, error) {
-	return createFiles(in, opt, false, true)
+	return createFiles(in, opt, false, true, openSelectedContract)
 }
 
-func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (Created, error) {
+type loadSelectedContract func(*inputs.ServiceDirectory, *inputs.Capture) (*compiledContract, error)
+
+func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool, load loadSelectedContract) (Created, error) {
 	if in.ContractPath != "" {
 		return Created{}, errors.New("creating Rules and Fixtures requires a Service")
 	}
-	c, err := openContract(in)
+	directory, err := config.SelectServiceDirectory(in.StartDir, in.ConfigDir)
+	if err != nil {
+		return Created{}, err
+	}
+	defer directory.Close()
+	// Once selected, never repeat discovery or fall back to an ancestor.
+	var capture inputs.Capture
+	c, err := load(directory, &capture)
 	if err != nil {
 		return Created{}, err
 	}
 	defer c.Close()
-	directory, err := publicationDirectory(in, c.Config.Directory)
-	if err != nil {
-		return Created{}, err
+	if !directory.Current() {
+		return Created{}, errors.New("Service directory changed while loading")
 	}
 	g, err := c.generate(opt)
 	result := Created{Warnings: g.Warnings}
@@ -70,13 +76,16 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (C
 		files = append(files, inputs.NewFile{Directory: "fixtures", Name: fixture, Data: g.Body})
 	}
 	if withRule {
-		file, err := c.starterFile(g, id, fixture)
+		file, err := c.starterFile(g, id, fixture, &capture)
 		if err != nil {
 			return result, err
 		}
 		files = append(files, file)
 	}
-	if err := inputs.Publish(directory, files); err != nil {
+	if !capture.Current() {
+		return result, errors.New("Service inputs changed before publication")
+	}
+	if err := directory.Publish(files); err != nil {
 		return result, err
 	}
 	if withRule {
@@ -86,28 +95,6 @@ func createFiles(in Input, opt GenerationOptions, withRule, withFixture bool) (C
 		result.Paths = append(result.Paths, file.Directory+"/"+file.Name)
 	}
 	return result, nil
-}
-
-// Discovery cleans explicit selectors. A parent component after a symlink
-// can select a different Service, so compare the original spelling with the
-// loaded directory and keep it for the publisher's own identity check.
-func publicationDirectory(in Input, loaded string) (string, error) {
-	if in.ConfigDir == "" {
-		return loaded, nil
-	}
-	selected := in.ConfigDir
-	if !filepath.IsAbs(selected) && in.StartDir != "" {
-		selected = in.StartDir + string(filepath.Separator) + selected
-	}
-	original, err := os.Lstat(selected)
-	if err != nil || !original.IsDir() {
-		return "", errors.New("cannot verify selected Service directory")
-	}
-	actual, err := os.Lstat(loaded)
-	if err != nil || !os.SameFile(original, actual) {
-		return "", errors.New("selected Service directory differs from the loaded Service")
-	}
-	return selected, nil
 }
 
 var (
@@ -139,8 +126,8 @@ func fixtureExtension(contentType string) string {
 	}
 }
 
-func (c *compiledContract) starterFile(g Generated, id, fixture string) (inputs.NewFile, error) {
-	defs, err := config.LoadRules(c.Config.Directory)
+func (c *compiledContract) starterFile(g Generated, id, fixture string, capture *inputs.Capture) (inputs.NewFile, error) {
+	defs, err := config.LoadRuleInputs(c.Config.Directory, capture)
 	if err != nil {
 		return inputs.NewFile{}, err
 	}

@@ -20,7 +20,7 @@ var errGeneration = errors.New("the response candidate could not be rendered")
 
 func (v *requestValidator) Render(target generator.Target, seed int64) ([]byte, error) {
 	mediaType, _, _ := mime.ParseMediaType(target.MediaType)
-	if !isResponseJSON(mediaType) && mediaType != "text/plain" {
+	if !isJSONMediaType(mediaType) && mediaType != "text/plain" {
 		return nil, generator.ErrUnsupportedMedia
 	}
 	media, schema := v.generationMedia(target)
@@ -288,7 +288,7 @@ func exampleBytes(node *yaml.Node, mediaType string) []byte {
 	if node == nil {
 		return nil
 	}
-	if !isResponseJSON(mediaType) && mediaType != "text/plain" {
+	if !isJSONMediaType(mediaType) && mediaType != "text/plain" {
 		var value any
 		if node.Decode(&value) == nil {
 			if text, ok := value.(string); ok {

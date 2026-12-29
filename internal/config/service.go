@@ -76,6 +76,21 @@ func LoadServiceInputs(startDir, explicitDir string, capture *inputs.Capture) (S
 	}
 	path := filepath.Join(dir, "service.yaml")
 	data, err := capture.ReadFile(path)
+	return serviceFromFile(dir, data, err)
+}
+
+// LoadSelectedService reads a creation command's pinned configuration.
+func LoadSelectedService(dir *inputs.ServiceDirectory, capture *inputs.Capture) (Service, error) {
+	data, err := dir.ReadConfig()
+	if !dir.Current() {
+		return Service{}, errors.New("Service directory changed while loading")
+	}
+	capture.Record(inputs.Path{Name: filepath.Join(dir.Path(), "service.yaml")}, data, err, dir.ReadConfig)
+	return serviceFromFile(dir.Path(), data, err)
+}
+
+func serviceFromFile(dir string, data []byte, err error) (Service, error) {
+	path := filepath.Join(dir, "service.yaml")
 	if err != nil {
 		return Service{}, fmt.Errorf("load Service configuration %q: %w", path, err)
 	}

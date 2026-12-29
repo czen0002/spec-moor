@@ -174,7 +174,7 @@ func (v *requestValidator) checkResponseContent(op *contract.Operation, status i
 func (v *requestValidator) checkResponseMedia(media *v3.MediaType, schema responseSchema, contentType string, headers http.Header, body []byte) ([]validation.Violation, error) {
 	if !schema.declared {
 		mediaType, _ := content.NormalizeMediaType(contentType)
-		invalidJSON := isResponseJSON(mediaType) && (!utf8.Valid(body) || !json.Valid(body))
+		invalidJSON := isJSONMediaType(mediaType) && (!utf8.Valid(body) || !json.Valid(body))
 		invalidXML := isResponseXML(mediaType) && !readResponseXML(body, nil)
 		if invalidJSON || invalidXML {
 			return []validation.Violation{v.responseBodyViolation("The response body could not be decoded.", media.GoLow().GetRootNode())}, nil
@@ -243,7 +243,7 @@ func (schema responseSchema) validateValue(value any, contentType string) (any, 
 
 func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *base.Schema, contentType string, headers http.Header, body []byte) (any, error) {
 	decoder, mediaType, parameters := v.responseDecoders.Decoder(contentType)
-	if isResponseJSON(mediaType) {
+	if isJSONMediaType(mediaType) {
 		if !utf8.Valid(body) {
 			return nil, errors.New("invalid UTF-8 in JSON response")
 		}
@@ -277,7 +277,7 @@ func (v *requestValidator) decodeResponseContent(media *v3.MediaType, schema *ba
 	})
 }
 
-func isResponseJSON(mediaType string) bool {
+func isJSONMediaType(mediaType string) bool {
 	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 

@@ -2,13 +2,16 @@ package libopenapi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/czen/specmoor/internal/contract"
 	"github.com/czen/specmoor/internal/generator"
@@ -190,12 +193,29 @@ func (v *requestValidator) validateBody(request *http.Request, pathItem *v3.Path
 		return []validation.Violation{item}
 	}
 
+	contentType := request.Header.Get("Content-Type")
+	media, _ := helpers.FindMediaType(body.Content, contentType)
+	mediaType, _ := content.NormalizeMediaType(contentType)
+	// Include the legacy forms handled by recordDecoded and replayDecodedJSON.
+	jsonBody := isJSONMediaType(mediaType) || mediaType == "text/json" || mediaType == "text/x-json" || mediaType == "application/x-json"
+	if media != nil && jsonBody {
+		// A schema may be absent. Even when present, decoding can replace
+		// invalid UTF-8 or accept whitespace. Check the wire bytes first.
+		const limit = 10 << 20
+		raw, err := io.ReadAll(io.LimitReader(request.Body, limit+1))
+		request.Body = bufferedBody{Reader: bytes.NewReader(raw), Closer: request.Body}
+		if err != nil || len(raw) > limit || !utf8.Valid(raw) || !json.Valid(raw) {
+			item := newViolation(validation.BodyViolation, "The request body must be a single UTF-8 JSON value.")
+			item.Pointer = bodyPointer(nil)
+			v.locations.set(&item, media.GoLow().GetRootNode())
+			return []validation.Violation{item}
+		}
+	}
+
 	var data requestBodyInstance
 	decodingRequest := request.WithContext(context.WithValue(request.Context(), requestBodyInstanceKey{}, &data))
 	_, failures := v.validator.GetRequestBodyValidator().ValidateRequestBodyWithPathItem(decodingRequest, pathItem, path)
 	request.Body, request.GetBody = decodingRequest.Body, decodingRequest.GetBody
-	contentType := request.Header.Get("Content-Type")
-	media, _ := helpers.FindMediaType(body.Content, contentType)
 	if media != nil && media.Schema != nil && !data.decoded &&
 		strings.Contains(strings.ToLower(contentType), helpers.JSONType) {
 		// The pin also falls back to its JSON decoder for legacy JSON media types.

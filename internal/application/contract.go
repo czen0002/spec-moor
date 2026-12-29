@@ -57,6 +57,14 @@ func openContract(in Input) (*compiledContract, error) {
 	return compileCapabilities(cfg, (libopenapi.Loader{}).CompileInputs, nil)
 }
 
+func openSelectedContract(dir *inputs.ServiceDirectory, capture *inputs.Capture) (*compiledContract, error) {
+	cfg, err := config.LoadSelectedService(dir, capture)
+	if err != nil {
+		return nil, err
+	}
+	return compileCapabilities(cfg, (libopenapi.Loader{}).CompileInputs, capture)
+}
+
 func compileCapabilities(cfg config.Service, compile compileContract, capture *inputs.Capture) (*compiledContract, error) {
 	c, validator, release, err := compile(cfg.Contract, capture)
 	if err != nil {

@@ -508,3 +508,29 @@ rules:
 		t.Fatalf("expected successful outbound validation of the Rule response: %s", out)
 	}
 }
+
+func TestOfflineSimulationRequestJSON(t *testing.T) {
+	for _, tc := range []struct {
+		mode, source, inbound, outbound string
+		status                          int
+	}{
+		{"strict", "error", "failed", "bypassed", 400},
+		{"warning", "rule", "warned", "passed", 200},
+		{"disabled", "rule", "bypassed", "passed", 200},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := copyFlightContract(t)
+			installFlightRules(t, dir)
+			cfg := filepath.Join(dir, ".specmoor", "service.yaml")
+			write(t, cfg, strings.Replace(read(t, cfg), "validationMode: strict", "validationMode: "+tc.mode, 1))
+			api := filepath.Join(dir, "openapi", "api.yaml")
+			write(t, api, strings.Replace(read(t, api), "application/json:\n            schema:\n              $ref: './schemas.json#/BookingRequest'", "application/json: {}", 1))
+			server := startCLI(t, dir, "--port", "0", "--watch=false")
+			address := server.event(t, "listener-ready").Address
+			got := compareLiveSimulation(t, dir, address, simulationCase{tc.mode, "POST", "/bookings", "private-body", http.Header{"Content-Type": {"application/json"}}, url.Values{"api_key": {"private-query"}}, tc.status, tc.source, tc.inbound, tc.outbound})
+			if got.InboundMode != tc.mode || (len(got.Violations) == 0) != (tc.mode == "disabled") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
