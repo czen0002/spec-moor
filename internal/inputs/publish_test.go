@@ -88,6 +88,20 @@ func TestPublishCreateOnlySingle(t *testing.T) {
 
 func TestPublishCreateOnlyVisibleBytes(t *testing.T) {
 	dir, pair := serviceFiles(t)
+	fixtures, err := inputs.OpenFixtureRoot(filepath.Join(dir, "fixtures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixtures.Close()
+	// Observe the two names through the same readers as a Service reload.
+	// Ordinary os.ReadFile on Windows denies a still-open rename handle.
+	var capture inputs.Capture
+	read := func(f inputs.NewFile) ([]byte, error) {
+		if f.Directory == "fixtures" {
+			return fixtures.ReadFile(f.Name)
+		}
+		return capture.ReadFile(filepath.Join(dir, f.Directory, f.Name))
+	}
 	pair[0].Data = bytes.Repeat([]byte{0, 1, 0xff}, 1<<19)
 	pair[1].Data = append(pair[1].Data, bytes.Repeat([]byte("# comment\n"), 1<<17)...)
 	done := make(chan error, 1)
@@ -97,13 +111,16 @@ func TestPublishCreateOnlyVisibleBytes(t *testing.T) {
 		var visible bool
 		for i := 1; i >= 0; i-- {
 			f := pair[i]
-			got, err := os.ReadFile(filepath.Join(dir, f.Directory, f.Name))
+			got, err := read(f)
 			if errors.Is(err, os.ErrNotExist) && !visible {
 				continue
 			}
 			visible = true
-			if err != nil || !bytes.Equal(got, f.Data) {
-				t.Fatalf("incomplete %s (%d bytes, %v)", f.Name, len(got), err)
+			if err != nil {
+				t.Fatalf("read visible %s: %v", f.Name, err)
+			}
+			if !bytes.Equal(got, f.Data) {
+				t.Fatalf("incomplete %s (%d bytes)", f.Name, len(got))
 			}
 		}
 		select {
