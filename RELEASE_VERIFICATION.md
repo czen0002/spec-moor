@@ -2,11 +2,12 @@
 
 ## 1.24.1 (2026-12-29)
 
-**The [integrated candidate](#integrated-candidate-2026-12-30) passed local verification.**
-Use the rebuilt binaries for `7b4e7bc`. All five match the checksums for
-the [Windows fix](#windows-fix-follow-up-2026-12-30) at `561ee37`, which
-passed the three-platform smoke tests and both Windows regressions
-50 times each. No tag or release was published.
+**The [release smoke tests on main](#release-smoke-tests-on-main-2026-12-30)
+passed on macOS, Linux and Windows at `9a6141e`.** All five binaries match
+the [integrated candidate](#integrated-candidate-2026-12-30) at `7b4e7bc`
+and the [Windows fix](#windows-fix-follow-up-2026-12-30) at `561ee37`.
+Both Windows regressions passed 50 times each on the fix commit.
+No tag or release was published.
 
 The original candidate was
 `28b50b3ec38f604ef3b2485946c6778098728775`, including the review fixes
@@ -266,6 +267,26 @@ See `merge.log`, `results.log`, `native.log`, `linux.log`, `mac-cli.log`,
 `shasum -a 256 -c SHA256SUMS` verifies all five binaries. Include
 `LICENSE`, `THIRD_PARTY_NOTICES.md` and the full `licenses/` directory
 with each binary.
+
+### Release smoke tests on main (2026-12-30)
+
+The [manual run on `main`](https://github.com/czen0002/spec-moor/actions/runs/52635741010)
+targeted `9a6141e91b26bd4cc9dd8aab4a966230495d3584`. Only this verification
+record changed after `7b4e7bc`. A clean rebuild on `9a6141e` reproduced all
+five binaries and license files byte for byte. The local macOS smoke tests
+passed. See `final.log` and `final-native.log` in the integrated archive.
+
+| Hosted runner | Watcher | SQLite WAL |
+| --- | --- | --- |
+| [macOS 15 arm64](https://github.com/czen0002/spec-moor/actions/runs/52635741010/job/162884928809) | Pass (0.49 s) | Pass (0.03 s) |
+| [Ubuntu 24.04 amd64](https://github.com/czen0002/spec-moor/actions/runs/52635741010/job/162884929347) | Pass (0.49 s) | Pass (0.03 s) |
+| [Windows Server 2025 amd64](https://github.com/czen0002/spec-moor/actions/runs/52635741010/job/162884929076) | Pass (0.40 s) | Pass (0.11 s) |
+
+All three jobs passed on the first attempt. Each downloaded log confirmed
+Go 1.27.0, `CGO_ENABLED=0` and both tests passing without skips.
+The workflow covers the watcher and SQLite WAL. The separate publication
+and scaffolding checks are recorded above. Run metadata and logs are in
+`dist/evidence/1.24.1/9a6141e-52635741010/` under `smoke.json` and `smoke/`.
 
 ## 1.15.0 · 2026-12-25
 

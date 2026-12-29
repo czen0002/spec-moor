@@ -526,7 +526,21 @@ Use a clean checkout of the revision you want to verify and the Go version in [`
 
 Run `sh scripts/test-cross-build.sh` to check failure handling and rebuild all five targets. The deliberate exit `17` tests a failed dependency listing. Check that the real build passes and the script exits `0`. Record SHA-256 checksums of the final binaries and check `--version` on matching hosts.
 
-At the same commit, run `make native-smoke` on macOS and Linux and `sh scripts/native-smoke.sh` in Git Bash on Windows. Save each host's `dist/native-smoke.log` with the commit SHA. The [Release smoke tests workflow](.github/workflows/release-smoke.yml) covers the watcher and SQLite WAL only. Verify Rule and Fixture creation separately on each platform.
+### Before each milestone release
+
+Run [Release smoke tests](https://github.com/czen0002/spec-moor/actions/workflows/release-smoke.yml) on the exact commit you plan to tag. A push triggers this [workflow](.github/workflows/release-smoke.yml) only when the workflow file or [native smoke script](scripts/native-smoke.sh) changes.
+
+1. Record the candidate SHA with `git rev-parse HEAD` in the clean checkout used for the build. Confirm the remote branch points to that SHA.
+2. If there is no run for that commit, select **Run workflow** in GitHub Actions and choose the candidate branch. For a candidate on `main`, you can also use GitHub CLI.
+
+   ```sh
+   gh workflow run release-smoke.yml --repo czen0002/spec-moor --ref main
+   ```
+
+3. Match the run's head SHA to the candidate. Wait for macOS, Ubuntu and Windows to pass. Download each `native-smoke-*` artifact and check its `native-smoke.log` for both the file watcher and SQLite WAL test results.
+4. Record the SHA, run and job links, and results in [RELEASE_VERIFICATION.md](RELEASE_VERIFICATION.md). Keep the logs with the build evidence. Hold tagging and publication until all three jobs pass on the candidate SHA.
+
+To reproduce a job locally, run `make native-smoke` on macOS or Linux, or `sh scripts/native-smoke.sh` in Git Bash on Windows. The log is `dist/native-smoke.log`. Verify Rule and Fixture creation separately on each platform.
 
 See [1.24.1 verification](RELEASE_VERIFICATION.md#1241-2026-12-29) for checksums, platform results and outstanding checks.
 
