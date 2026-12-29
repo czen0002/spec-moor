@@ -16,7 +16,7 @@ func (c *Capture) ReadFile(path string) ([]byte, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("input %q must be a regular file", path)
 		}
-		return os.ReadFile(path)
+		return readCapturedFile(path)
 	}
 	data, err := read()
 	c.Record(Path{Name: path}, data, err, read)
