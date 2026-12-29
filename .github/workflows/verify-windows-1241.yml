@@ -15,7 +15,7 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE: 28b50b3ec38f604ef3b2485946c6778098728775
+      CANDIDATE: 561ee37fca6e0fc0a5d850a925522e6f0288c1b0
       CGO_ENABLED: '0'
       GOWORK: 'off'
       GOFLAGS: '-buildvcs=false -mod=readonly'
@@ -39,73 +39,73 @@ jobs:
             go version
             go env GOHOSTOS GOHOSTARCH CGO_ENABLED
             test "$(git rev-parse HEAD)" = "$CANDIDATE"
+            test "$(git rev-parse 'HEAD^{tree}')" = 'a5ed0fe66e95fa693992310a52894a47c766e365'
             test "$(go version)" = 'go version go1.27.0 windows/amd64'
             git -c core.autocrlf=false archive "$CANDIDATE" | tar -xf - -C candidate
             test "$(cat candidate/VERSION)" = 1.24.1
           } 2>&1 | tee evidence/host.log
-      - name: Exercise the unmodified reader with the rename handle still open
+      - name: Test exclusive publication
         working-directory: candidate
         run: |
           set -euo pipefail
-          cat >internal/inputs/publish_windows_test.go <<'GOTEST'
-          package inputs_test
-
-          import (
-          	"bytes"
-          	"path/filepath"
-          	"testing"
-
-          	"github.com/czen/specmoor/internal/inputs"
-          	"golang.org/x/sys/windows"
-          )
-
-          // Windows exposes the new name before the rename handle closes. Hold the
-          // same access rights open to test that interval without depending on timing.
-          func TestPublishCreateOnlyReadDuringRename(t *testing.T) {
-          	dir, pair := serviceFiles(t)
-          	if err := inputs.Publish(dir, pair); err != nil {
-          		t.Fatal(err)
-          	}
-          	for _, f := range pair {
-          		t.Run(f.Directory, func(t *testing.T) {
-          			path := filepath.Join(dir, f.Directory, f.Name)
-          			name, err := windows.UTF16PtrFromString(path)
-          			if err != nil {
-          				t.Fatal(err)
-          			}
-          			handle, err := windows.CreateFile(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
-          				windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-          				windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-          			if err != nil {
-          				t.Fatal(err)
-          			}
-          			defer windows.CloseHandle(handle)
-
-          			if f.Directory == "fixtures" {
-          				root, err := inputs.OpenFixtureRoot(filepath.Dir(path))
-          				if err != nil {
-          					t.Fatal(err)
-          				}
-          				defer root.Close()
-          				got, err := root.ReadFile(f.Name)
-          				if err != nil || !bytes.Equal(got, f.Data) {
-          					t.Fatalf("read Fixture during rename: got %d bytes, %v", len(got), err)
-          				}
-          				return
-          			}
-          			var capture inputs.Capture
-          			got, err := capture.ReadFile(path)
-          			if err != nil || !bytes.Equal(got, f.Data) {
-          				t.Fatalf("read during rename: got %d bytes, %v", len(got), err)
-          			}
-          			if !capture.Current() {
-          				t.Fatal("unchanged input could not be rechecked during rename")
-          			}
-          		})
-          	}
-          }
-          GOTEST
-          go test -count=1 -v -run '^TestPublishCreateOnlyReadDuringRename$' ./internal/inputs 2>&1 | tee ../evidence/regression.log
+          CGO_ENABLED=0 go test -count=1 -v -run '^TestPublishCreateOnly' ./internal/inputs 2>&1 | tee ../evidence/publication.log
+          grep '^--- PASS: TestPublishCreateOnly ' ../evidence/publication.log
+          grep '^--- PASS: TestPublishCreateOnlyVisibleBytes ' ../evidence/publication.log
+          grep '^--- PASS: TestPublishCreateOnlyConcurrent ' ../evidence/publication.log
+      - name: Repeat held-handle and concurrent-read regressions
+        if: ${{ !cancelled() }}
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          go test -count=50 -v -run '^TestPublishCreateOnly(ReadDuringRename|VisibleBytes)$' ./internal/inputs 2>&1 | tee ../evidence/regression.log
+          for test in TestPublishCreateOnlyReadDuringRename TestPublishCreateOnlyVisibleBytes; do
+            test "$(grep -c "^--- PASS: $test " ../evidence/regression.log)" = 50
+          done
+      - name: Test Rule and Fixture creation
+        if: ${{ !cancelled() }}
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -count=1 -v -run '^TestScaffold' ./internal/application ./cmd/specmoor/commands 2>&1 | tee ../evidence/scaffold.log
+          grep '^--- PASS: TestScaffoldResponse ' ../evidence/scaffold.log
+          grep '^--- PASS: TestScaffold ' ../evidence/scaffold.log
+      - name: Verify release binary and retry on a disposable Service
+        if: ${{ !cancelled() }}
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          {
+            bin="$PWD/specmoor-windows-amd64.exe"
+            go build -trimpath -ldflags '-X main.version=1.24.1' -o "$bin" ./cmd/specmoor
+            sha256sum specmoor-windows-amd64.exe
+            go version -m specmoor-windows-amd64.exe
+            "$bin" --version | tee version.txt
+            printf 'specmoor version 1.24.1\n' | cmp - version.txt
+            cp -R testdata/e2e/flight-service demo
+            (
+              cd demo
+              "$bin" rules init getStatus --with-fixture --format json >result.json
+              echo 'rules init exit 0'
+              cat result.json
+              printf '%s\n' '{"ruleId":"get-status-200","paths":["fixtures/get-status-200.json","rules/get-status-200.yaml"]}' | cmp - result.json
+              f=.specmoor/fixtures/get-status-200.json
+              r=.specmoor/rules/get-status-200.yaml
+              printf '"ready"' | cmp - "$f"
+              grep 'enabled: false' "$r"
+              grep 'fixture: get-status-200.json' "$r"
+              sha256sum "$f" "$r" >before
+              rc=0
+              "$bin" rules init getStatus --with-fixture --format json >retry.json 2>err || rc=$?
+              echo "retry exit $rc"
+              cat err
+              test "$rc" = 2
+              test ! -s retry.json
+              sha256sum -c before
+              test -z "$(find .specmoor -name '.#specmoor-*' -print)"
+              "$bin" validate --format json
+            )
+            echo '0b63f4300212b9bc12ce51043af357dcb062ab69a7118637d164b8c33fe7e5ca  specmoor-windows-amd64.exe' | sha256sum -c -
+          } 2>&1 | tee ../evidence/cli.log
       - name: Preserve verification logs
         if: always()
         uses: actions/upload-artifact@v6
