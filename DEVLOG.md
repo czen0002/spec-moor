@@ -1,5 +1,19 @@
 # Development log
 
+## 1.24.1 (2026-12-29)
+
+Resolved Milestone 1.1 final-review findings F01–F05 and the Unix publication race found during re-review (`9130c84`, `3522d50`).
+
+- `rules init` and `fixtures generate` keep the selected Service directory open from discovery through publication. Previously, a replacement directory could receive another Service’s files. Keep `service.yaml` inside the configuration directory. Replace absolute or escaping symlinks with a local file or a relative link that stays inside it.
+- Publication uses a verified file descriptor or handle so swapping a staging name cannot redirect a write. The Fixture still appears before the Rule. On failure, SpecMoor preserves files it cannot safely remove because deletion by name could remove another writer’s replacement. Inspect the relative paths on stderr before retrying.
+- Strict inbound validation rejects malformed JSON, invalid UTF-8 and multiple JSON values even without a schema. Send one UTF-8 JSON value. `validate-request` now preserves method case, so use `GET` for a Contract that declares GET. Both strict commands report unresolved Operation overrides on stderr without changing JSON stdout.
+
+For creation on macOS, keep the Service, `.local/` and destinations on one APFS volume. SpecMoor clones each file with `fclonefileat`, verifies the clone and retains a private copy under `.local/`. Success exits 0 and reports each retained path on stderr. These copies can contain response data. Keep them out of version control and remove them only after inspection when no writer is active.
+
+Linux requires `O_TMPFILE` and exclusive hard links, with procfs at `/proc/self/fd` when descriptor-only linking is unavailable. Windows requires an exclusive rename by handle. Unsupported filesystems fail with exit 2. Existing Rule and Fixture formats are unchanged. No stored data conversion is required.
+
+`make check`, `go vet ./...`, both audit and cross-build self-tests, and native watcher and SQLite WAL smoke tests passed after integration on macOS arm64 with Go 1.27.0. The native CLI reported `specmoor version 1.24.1`. All five release targets built with CGO disabled. Linux, Windows and macOS amd64 were cross-compiled only.
+
 ## 1.24.0 (2026-12-29)
 
 Completed Milestone 1.1 with ticket 09, Scaffold disabled Rules and independent Fixtures (`b00bd74`, `30523e5`). All ten offline commands are now available for Contract discovery, message validation, response generation, simulation and Rule and Fixture management.
